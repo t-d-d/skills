@@ -26,6 +26,12 @@ rules and who merges.
 
 ## 3. Review the diff
 
+Commit your work before the review starts, so the working tree is
+clean and anything in it afterwards came from the review. If you cannot
+commit yet, save `git diff` to a file outside the repo and note the
+untracked files `git status` lists. That is your own work, and the
+review must not cost you it.
+
 The session that wrote the code does not review it. Start one sub-agent
 with a fresh context, give it no part of this conversation, and have it
 run the `code-review` skill at `high` over `git diff origin/main...HEAD`
@@ -37,15 +43,20 @@ angles inline in the session that calls it, that session is the
 sub-agent, not yours. If you cannot start a sub-agent, stop and say so:
 do not review your own diff and push.
 
-When it reports, run `git status` and revert any change it left in the
-working tree. At high effort the skill also reports findings it is
+When it reports, run `git status` and revert only what is new since the
+review started. With a clean tree before it, that is every change. With
+uncommitted work, it is any file not in your note, and in a file you had
+changed, whatever differs from the diff you saved. Your own work stays.
+At high effort the skill also reports findings it is
 unsure of. It reads neither the issue nor the repo's written rules.
 Judge each finding against both, and make the fixes you keep yourself.
 
 If the skill is not available, start two sub-agents with a fresh context
 over the same range, one for correctness and one for conventions and test
 quality. Give both the issue text and the written rules from step 2.
-Judge their findings and apply the ones you fix yourself.
+Commit or note your work before they start, as above, and afterwards
+revert only what they left. Judge their findings and apply the ones you
+fix yourself.
 
 The review does not make two checks. Make them yourself over the same
 diff:
