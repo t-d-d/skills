@@ -36,7 +36,7 @@ A change that only this repo wants goes in the repo's own sections. A change any
 ## Update a copy
 
 1. **Find the copies.** Each `SKILL.md` under `.claude/skills/` with a `credits` block is one.
-2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. A change to the skill's `README.md` may ask for another change in the repo. Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, pin the copy to the commit that added it there, and update from that.
+2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. A change to the skill's `README.md` may ask for another change in the repo. Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, first take what changed up to its last commit in the old one. Then pin the copy to the commit that added it there, and update from that.
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
 5. **Run the skill's test**, if it has one.
