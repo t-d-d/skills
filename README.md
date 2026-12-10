@@ -41,6 +41,7 @@ A session without it reads the file.
 - Code ships with its test in the same folder. It needs nothing beyond its runtime, and the skill names the one command that runs the test.
 - A skill that came from another author keeps its credits and its licence.
 - The repo will be public. No file names a private repo or holds an account id.
+- A repo with a copy may be public and scan its files for another repo's issue numbers. No file under `skills/` holds a `#` and four or more digits, or an issue or pull request path with as many.
 - [`writing-for-agents`](skills/writing-for-agents/SKILL.md) is the guide to the wording.
 
 ## What moves here
@@ -56,5 +57,5 @@ After a skill has moved:
 ## How this repo is run
 
 - [Governor](https://github.com/t-d-d/gh-governor) serves it, so a change raised as an issue is built and reviewed here.
-- `npm test` checks that no file names a private repo or holds an account id, that each skill is a folder a repo can copy, and that the marketplace names folders that exist. It also runs each skill's own tests.
+- `npm test` checks that no file names a private repo or holds an account id, that no file under `skills/` reads as an issue number to a copy's scan, that each skill is a folder a repo can copy, and that the marketplace names folders that exist. It also runs each skill's own tests.
 - Governor will gain an example loop, `skill-update`, which runs "Update a copy" on a schedule.
