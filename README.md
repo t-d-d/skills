@@ -4,7 +4,7 @@ Skills to copy into a repo. Each one describes a way of working: how to write a 
 
 A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. Nothing loads a skill at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
-**Status: starting.** `vendor-skills` is here. [What moves here](#what-moves-here) lists the skills that follow.
+**Status: starting.** `vendor-skills`, `unslop` and `pr-description` are here. [What moves here](#what-moves-here) lists the skills that follow.
 
 ## What belongs here
 
@@ -46,7 +46,6 @@ A session without it reads the file.
 
 First:
 
-- `unslop` and `pr-description`, from the `common-skills` plugin in t-d-d/claude-plugins.
 - `stamped-tests`, from its plugin in t-d-d/claude-plugins, with its script and the script's tests. Its composite action is dropped: a workflow runs the repo's own copy of the script.
 - `fetch-ticket`, from governor's examples.
 - `writing-for-agents`, copied from [mattpocock/skills](https://github.com/mattpocock/skills).
