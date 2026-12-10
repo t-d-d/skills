@@ -12,7 +12,8 @@ rules and who merges.
 ## 1. Catch up
 
 `git fetch origin main`, merge it in, and resolve conflicts until
-`git diff --check` is clean.
+`git diff --check` is clean. Don't squash for its own sake. Rebase only
+when commits back each other out or churn the same lines.
 
 ## 2. Run the checks on the merged tree
 
@@ -85,15 +86,27 @@ Every finding ends one of three ways:
   request body is lost at merge.
 
 If you fixed code, commit the fixes and run the check command again.
+If a fix that run forces changes the design rather than a line or two,
+that fix goes back through the review.
 
 ## 4. Push
 
-Fetch `origin/main` again. If it moved and touches anything your diff
-touches, go back to step 1. Then push the branch. Never push to main.
+Run `git fetch origin main`, then, as a separate command with no
+`git push` in it, `git merge-base --is-ancestor origin/main HEAD`. A
+fetch can fail with exit 1 too: run it again. After a fetch that
+succeeded, exit 0 from the ancestry test means main has not moved. Exit
+1 means it moved: go back to step 1, and skip the re-run of the checks
+only when the new commits touch nothing your diff touches. If the pull
+request is already open, set it to draft before you push, and back to
+ready once every run step 5 waits for is green. Then push the branch.
+Never push to main.
 
 ## 5. Raise the pull request
 
 - Ready for review, not draft.
+- Raise it only once every run you started on the branch is green at the
+  head you raise. A red run is a fix and a re-run, a cancelled one is a
+  re-run, and a new push needs its runs again.
 - Title and body: the `pr-description` skill. On an existing pull request,
   run it again over the final diff.
 - Confirm the pull request is mergeable. Where a check runs on the pull
