@@ -62,5 +62,6 @@ After a skill has moved:
 
 ## How this repo is run
 
-- Governor will serve it, so a change raised as an issue is built and reviewed here.
+- [Governor](https://github.com/t-d-d/gh-governor) serves it, so a change raised as an issue is built and reviewed here.
+- `npm test` checks that no file names a private repo or holds an account id, that each skill is a folder a repo can copy, and that the marketplace names folders that exist. It also runs each skill's own tests.
 - Governor will gain an example loop, `skill-update`, which runs "Update a copy" on a schedule.
