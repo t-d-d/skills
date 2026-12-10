@@ -613,7 +613,7 @@ describe('stamp.mjs: the trace parser', () => {
 
   test('an O_TMPFILE open of a folder reads nothing', async () => {
     const t = await parse(
-      open(100, 'tmp', 'O_RDWR|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_TMPFILE, 0600', `7<${ROOT}/tmp/#719078>(deleted)`),
+      open(100, 'tmp', 'O_RDWR|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_TMPFILE, 0600', `7<${ROOT}/tmp/#719>(deleted)`),
       open(100, 'gone', 'O_RDWR|O_CLOEXEC|O_TMPFILE, 0600', ENOENT),
     );
     assert.deepEqual([...t.reads], []);

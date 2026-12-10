@@ -29,6 +29,17 @@ export function publicFindings(path, text) {
   return found;
 }
 
+// A repo with a copy may be public and scan its files for references to
+// another repo's issues: a `#` and four or more digits, or an issue or pull
+// request path with as many. A copy stays the same as the file here, so no
+// file under skills/ holds one. A `#` and digits followed by a letter, such
+// as a hex colour, is not a reference.
+const ISSUE_LIKE = /#\d{4,}(?![0-9A-Za-z])|\/(?:issues|pull)\/\d{4,}(?!\d)/g;
+
+export function copyFindings(path, text) {
+  return (text.match(ISSUE_LIKE) ?? []).map((found) => `${path}: reads as an issue number to a copy's scan, ${found}`);
+}
+
 const PINNED = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[0-9a-f]{40}\/.+/;
 
 /** What is wrong with a skill's SKILL.md, given the folder it sits in. */
@@ -92,6 +103,23 @@ describe('each skill is a folder a repo can copy', () => {
       assert.ok(existsSync(join(ROOT, path)), `${path} exists`);
       assert.deepEqual(skillFindings(folder, read(path)), []);
     }
+  });
+});
+
+describe('a copied file passes a public repo\'s scan for issue numbers', () => {
+  test('the check fails on a hash and four digits and on an issue or pull request path, and passes a hex colour and a short number', () => {
+    const number = ['71', '90'].join('');
+    assert.notDeepEqual(copyFindings('skills/a/x.mjs', `tmp/#${number}>(deleted)`), []);
+    assert.notDeepEqual(copyFindings('skills/a/SKILL.md', `see o/r/issues/${number}`), []);
+    assert.notDeepEqual(copyFindings('skills/a/SKILL.md', `see o/r/pull/${number}.`), []);
+    assert.deepEqual(copyFindings('skills/a/x.css', `color: #${number}ab; border: #0a0`), []);
+    assert.deepEqual(copyFindings('skills/a/SKILL.md', 'Closes #719, and see issues/12'), []);
+  });
+
+  test('no file under skills/ fails it', () => {
+    const files = repoFiles().filter((path) => path.startsWith('skills/') && existsSync(join(ROOT, path)));
+    assert.ok(files.length > 0);
+    assert.deepEqual(files.flatMap((path) => copyFindings(path, read(path))), []);
   });
 });
 
