@@ -76,8 +76,9 @@ The script carries a format version that is part of every input hash. It rises o
 
 3. **Commit the stamp with the change that made it stale.** The pleasant version is: edit, `run`, commit code and stamp together. A pre-commit hook or CI step running `check` catches a forgotten stamp.
 
-4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. It has three jobs:
+4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
    - `stamp` on PRs and manual dispatch: runs stale tasks under a trace, commits the stamps onto the same branch, then verifies. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets a traced, trusted run.
+   - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check --require-traced`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check --require-traced --require-author=stamp-bot`.
    - `audit` nightly: reruns everything with stamps ignored. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run.
 
