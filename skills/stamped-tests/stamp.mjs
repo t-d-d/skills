@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 2;
+export const FORMAT = 3;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
@@ -220,6 +220,15 @@ function splitArgs(args) {
       i += str.length - 1;
       continue;
     }
+    // The path strace -y prints after a descriptor is taken whole: a bracket or a comma in a
+    // folder's name is not syntax. strace escapes a '>' in the name, so the next one ends it.
+    if (c === '<' && /^(?:AT_FDCWD|-?\d+)$/.test(cur.trim())) {
+      const end = args.indexOf('>', i);
+      const fd = end < 0 ? args.slice(i) : args.slice(i, end + 1);
+      cur += fd;
+      i += fd.length - 1;
+      continue;
+    }
     if ('[{(<'.includes(c)) depth++;
     else if (']})>'.includes(c)) depth--;
     else if (c === ',' && depth === 0) {
@@ -243,7 +252,8 @@ function splitArgs(args) {
  * not, so `existed` says which paths were there before the run. Without it, every one was.
  *
  * A file renamed, linked or symlinked is followed: a read of the new name is a read of the
- * old one, so a file the task wrote and renamed is still its own output.
+ * old one, so a file the task wrote and renamed is still its own output. A file moved away
+ * and back is the file it was. An O_TMPFILE open reads nothing.
  */
 export function parseTrace(text, root, { existed = () => true } = {}) {
   const cwd = new Map();
@@ -320,8 +330,13 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         ? path.posix.resolve(path.posix.dirname(toAbs), from)
         : path.posix.resolve(dirOf(fromDir), from);
       const fromRel = toRel(fromAbs);
-      aliases.set(toRelPath, fromRel === null ? null : target(fromRel));
-      writes.add(toRelPath);
+      const held = fromRel === null ? null : target(fromRel);
+      // A file moved away and back holds what it held before, so a read of it is still a read.
+      if (held === toRelPath) aliases.delete(toRelPath);
+      else {
+        aliases.set(toRelPath, held);
+        writes.add(toRelPath);
+      }
       continue;
     }
 
@@ -347,6 +362,8 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     } else if (OPEN.has(sys)) {
       const flags = sys === 'creat' ? 'O_WRONLY|O_CREAT|O_TRUNC' : argText;
       const has = (f) => new RegExp(`\\bO_${f}\\b`).test(flags);
+      // O_TMPFILE names a folder and makes an unnamed file in it: a write that reads nothing.
+      if (has('TMPFILE')) continue;
       const writeIntent = ['WRONLY', 'RDWR', 'CREAT', 'TRUNC', 'APPEND'].some(has);
       if (ok) {
         if (has('DIRECTORY')) continue;

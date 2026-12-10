@@ -487,6 +487,38 @@ describe('stamp.mjs: the trace parser', () => {
     assert.deepEqual([...t.reads].sort(), ['src/a.txt', 'src/b.txt', 'src/c.txt']);
     assert.ok(['out/a', 'out/b', 'out/c', 'out/d', 'out/e'].every((f) => t.writes.has(f)));
   });
+
+  test('a file moved away and back, then read, is a read', async () => {
+    const t = await parse(
+      `100 rename("config.json", "config.json.bak") = 0`,
+      `100 rename("config.json.bak", "config.json") = 0`,
+      open(100, 'config.json'),
+      `100 renameat2(AT_FDCWD<${ROOT}>, "a.cfg", AT_FDCWD<${ROOT}>, "x", 0) = 0`,
+      `100 renameat2(AT_FDCWD<${ROOT}>, "x", AT_FDCWD<${ROOT}>, "y", 0) = 0`,
+      `100 renameat2(AT_FDCWD<${ROOT}>, "y", AT_FDCWD<${ROOT}>, "a.cfg", 0) = 0`,
+      open(100, 'a.cfg'),
+    );
+    assert.deepEqual([...t.reads].sort(), ['a.cfg', 'config.json']);
+  });
+
+  test('an O_TMPFILE open of a folder reads nothing', async () => {
+    const t = await parse(
+      open(100, 'tmp', 'O_RDWR|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_TMPFILE, 0600', `7<${ROOT}/tmp/#719078>(deleted)`),
+      open(100, 'gone', 'O_RDWR|O_CLOEXEC|O_TMPFILE, 0600', ENOENT),
+    );
+    assert.deepEqual([...t.reads], []);
+    assert.deepEqual([...t.probes], []);
+  });
+
+  test("a bracket or a comma in a descriptor's folder name does not split the arguments", async () => {
+    const t = await parse(
+      `100 openat(3<${ROOT}/odd(dir>, "f.txt", O_RDONLY|O_CLOEXEC) = 4<${ROOT}/odd(dir/f.txt>`,
+      `100 openat(3<${ROOT}/x]y>, "g.txt", O_RDONLY) = 4`,
+      `100 openat(3<${ROOT}/a,b{>, "h.txt", O_RDONLY) = 4`,
+      `100 openat(3<${ROOT}/a\\76b>, "i.txt", O_RDONLY) = 4`,
+    );
+    assert.deepEqual([...t.reads].sort(), ['a,b{/h.txt', 'a>b/i.txt', 'odd(dir/f.txt', 'x]y/g.txt']);
+  });
 });
 
 describe('stamp.mjs: the coverage check', () => {
@@ -566,6 +598,34 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
     assert.equal(stampOf(repo, 't').traced, true);
+  });
+
+  const noPython = skip || (spawnSync('python3', ['-c', '']).status === 0 ? false : 'python3 is absent');
+
+  test('a file moved away and back, then read, is a read, and blocks the stamp', { skip }, () => {
+    const run = 'cat src/a.txt; mv config.json config.json.bak; mv config.json.bak config.json; cat config.json';
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'] } }, { 'config.json': '{}\n' });
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.match(blocked.out, /READ BUT NOT DECLARED[^\n]*\n\s+config\.json\n/);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('a task that makes an O_TMPFILE file in a folder is stamped', { skip: noPython }, () => {
+    const run = `python3 -c "import tempfile; tempfile.TemporaryFile(dir='tmp')" && cat src/a.txt`;
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'] } }, { 'tmp/.keep': '' });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
+  });
+
+  test('a read through a descriptor for a folder with a bracket in its name is a read', { skip: noPython }, () => {
+    const run = `python3 -c "import os; d=os.open('odd(dir', os.O_RDONLY); os.read(os.open('f.txt', os.O_RDONLY, dir_fd=d), 9)"; cat src/a.txt`;
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'] } }, { 'odd(dir/f.txt': 'f\n' });
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.match(blocked.out, /READ BUT NOT DECLARED[\s\S]*odd\(dir\/f\.txt/);
+    assert.ok(!hasStamp(repo, 't'));
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {
