@@ -2,13 +2,15 @@
 // stamp.mjs: record a slow check's passing result in git, and rerun the check only when its
 // input files change.
 //
-//   check  [task...] [--require-traced] [--require-author=<name>]
+//   check  [task...] [--require-traced] [--require-author=<name or email>]
 //                                  Do the committed stamps still match the inputs? Cheap.
 //   run    [task...] [--force] [--no-trace] [--strict]
 //                                  Run stale tasks under a file-access trace, check that the
 //                                  declared globs cover what was read, and write stamps.
+//                                  --strict refuses --no-trace.
 //   audit  [task...]               Rerun fresh tasks and write nothing. Fail if a stamp says
-//                                  pass and the rerun fails.
+//                                  pass and the rerun fails, or a task's stamp is stale or
+//                                  missing, so it could not be audited.
 //   list                           Show each task's state.
 //
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed.
@@ -75,6 +77,12 @@ function loadTasks(root) {
     if (!/^[\w.-]+$/.test(name)) die(`task name "${name}" must match [A-Za-z0-9_.-]+`);
     if (typeof t.run !== 'string') die(`task "${name}" needs a "run" command`);
     if (!Array.isArray(t.inputs) || t.inputs.length === 0) die(`task "${name}" needs "inputs" globs`);
+    for (const key of ['inputs', 'covered', 'env', 'tools']) {
+      const v = t[key];
+      if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) {
+        die(`task "${name}": "${key}" must be a list of strings`);
+      }
+    }
   }
   return tasks;
 }
@@ -428,19 +436,21 @@ function cli(root, argv) {
     }
   };
 
-  // Who last committed the stamp file. This catches a stamp written outside CI by accident.
-  // A git author name can be set to anything, so it does not stop a deliberate liar.
+  // Who last committed the stamp file: its whole author name or its whole email must be the
+  // one wanted. This catches a stamp written outside CI by accident. A git author name can be
+  // set to anything, so it does not stop a deliberate liar.
   const stampAuthorProblem = (name, wanted) => {
     const rel = `.stamps/${name}.json`;
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
     if (git('status', '--porcelain', '--', rel)) return 'the stamp has uncommitted changes';
-    const author = git('log', '-1', '--format=%an <%ae>', '--', rel);
-    return author.includes(wanted) ? null : `the stamp was last committed by "${author}", not "${wanted}"`;
+    const [authorName, email] = git('log', '-1', '--format=%an%x00%ae', '--', rel).split('\0');
+    if (authorName === wanted || email === wanted) return null;
+    return `the stamp was last committed by "${authorName} <${email}>", not "${wanted}"`;
   };
 
   const check = (tasks, flags) => {
     let bad = 0;
-    const wantAuthor = [...flags].find((f) => f.startsWith('--require-author='))?.split('=')[1];
+    const wantAuthor = flags.get('--require-author');
     if (wantAuthor) {
       const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], { cwd: root, encoding: 'utf8' }).trim();
       if (shallow === 'true') die('--require-author needs full history (fetch-depth: 0 in actions/checkout)');
@@ -468,6 +478,7 @@ function cli(root, argv) {
 
   const run = (tasks, flags) => {
     const strict = flags.has('--strict');
+    if (strict && flags.has('--no-trace')) die('--strict refuses to stamp an untraced run, so it cannot take --no-trace');
     const canTrace = !flags.has('--no-trace') && straceAvailable();
     if (!canTrace && !flags.has('--no-trace')) {
       const msg = 'strace is unavailable (it needs Linux with ptrace allowed)';
@@ -533,12 +544,17 @@ function cli(root, argv) {
     return failed ? 1 : 0;
   };
 
+  // A task whose stamp is stale or missing cannot be audited, and that fails the audit too:
+  // a hash that differs here, as when an env value is set only where stamps are written,
+  // would otherwise pass with nothing rerun.
   const audit = (tasks) => {
     let lies = 0;
+    let unaudited = 0;
     for (const [name, task] of tasks) {
       const { state, stamp } = stateOf(name, task);
       if (state !== 'fresh') {
-        console.log(`${state.padEnd(8)} ${name}  (nothing to audit)`);
+        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: the stamp does not match the inputs here)`);
+        unaudited++;
         continue;
       }
       console.log(`AUDIT    ${name}: ${task.run}`);
@@ -552,7 +568,8 @@ function cli(root, argv) {
       const then = JSON.stringify(stamp.result ?? null);
       console.log(`agree    ${name}${now !== then ? `\n    the result differs: stamped ${then}\n                        now     ${now}` : ''}`);
     }
-    return lies ? 1 : 0;
+    if (unaudited) console.log(`\n${unaudited} task(s) not audited. Each needs "stamp run", or the same env and tools as where it was stamped.`);
+    return lies || unaudited ? 1 : 0;
   };
 
   const list = (tasks) => {
@@ -564,14 +581,30 @@ function cli(root, argv) {
     return 0;
   };
 
+  // Each command's flags. A flag that takes a value is written --flag=value.
+  const FLAGS = {
+    check: { '--require-traced': false, '--require-author': true },
+    run: { '--force': false, '--no-trace': false, '--strict': false },
+    audit: {},
+    list: {},
+  };
   const [cmd, ...rest] = argv;
-  const flags = new Set(rest.filter((a) => a.startsWith('--')));
-  const names = rest.filter((a) => !a.startsWith('--'));
   const commands = { check, run, audit, list };
   if (!commands[cmd]) {
-    console.error('usage: stamp.mjs <check|run|audit|list> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-author=<name>]');
+    console.error('usage: stamp.mjs <check|run|audit|list> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-author=<name or email>]');
     return 2;
   }
+  const flags = new Map();
+  for (const a of rest.filter((x) => x.startsWith('--'))) {
+    const eq = a.indexOf('=');
+    const flag = eq < 0 ? a : a.slice(0, eq);
+    const takesValue = FLAGS[cmd][flag];
+    if (takesValue === undefined) die(`${cmd} does not take ${a}`);
+    if (takesValue && (eq < 0 || eq === a.length - 1)) die(`${flag} needs a value: ${flag}=<value>`);
+    if (!takesValue && eq >= 0) die(`${flag} takes no value`);
+    flags.set(flag, takesValue ? a.slice(eq + 1) : true);
+  }
+  const names = rest.filter((a) => !a.startsWith('--'));
   const all = loadTasks(root);
   const selected = names.length === 0 ? Object.entries(all) : names.map((n) => (all[n] ? [n, all[n]] : die(`unknown task "${n}"`)));
   return commands[cmd](selected, flags);

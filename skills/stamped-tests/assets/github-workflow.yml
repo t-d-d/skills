@@ -6,8 +6,8 @@
 #   fork   pull requests from a fork: check every stamp, read-only.
 #   gate   pushes to main: every stamp must be fresh, traced and committed by
 #          stamp-bot.
-#   audit  nightly: rerun every task with its stamp ignored, and fail if a
-#          stamp no longer reproduces.
+#   audit  nightly: rerun every task, and fail if a stamp no longer
+#          reproduces, or reads stale or missing here.
 #
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
