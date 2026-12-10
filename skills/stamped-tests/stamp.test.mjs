@@ -830,14 +830,24 @@ describe('the example workflow', () => {
     for (const name of ['Run stale tasks', 'Commit stamps', "Report the run's status"]) assert.doesNotMatch(step(name), /\$\{\{/);
   });
 
-  test('the run step runs as the ci runner and records the exit status without failing', () => {
+  // The step runs `run --strict`, which needs strace. Where strace cannot
+  // trace, it refuses with 2 before any task runs, so only the refusal is
+  // checked there; the stamps are checked only where strace traces.
+  test('the run step runs as the ci runner and records the exit status without failing', async () => {
     assert.match(text(), /^env:\n(?:  .*\n)*  STAMP_RUNNER: ci$/m);
+    const { straceAvailable } = await lib();
     const repo = makeRepo({ t: PASS, bad: { run: 'false', inputs: ['src/**'] } });
     const out = githubOutput();
     const r = runStep('Run stale tasks', { STAMP: SCRIPT, STAMP_RUNNER: 'ci', GITHUB_OUTPUT: out, HOME: repo }, repo);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
-    assert.equal(stampOf(repo, 't').runner, 'ci');
+    if (straceAvailable()) {
+      assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
+      assert.equal(stampOf(repo, 't').runner, 'ci');
+    } else {
+      assert.equal(readFileSync(out, 'utf-8'), 'status=2\n');
+      assert.match(r.stderr, /strace is unavailable.*--strict refuses/);
+      assert.ok(!hasStamp(repo, 't'));
+    }
     assert.ok(!hasStamp(repo, 'bad'));
   });
 
