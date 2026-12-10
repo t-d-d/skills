@@ -15,24 +15,19 @@ A vendored skill is a copy in this repo's `.claude/skills/<name>/`, credited to 
 
    ```yaml
    metadata:
+     # A copy. Before editing it, read https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md
      credits:
        - skill: <name>
          url: "https://github.com/<owner>/<repo>/blob/<commit>/<path>/SKILL.md"
    ```
 
-   The first credit names what this copy was copied from, and covers the whole folder. Any below it say where that came from: leave them as they are.
+   The first credit names what this copy was copied from, and covers the whole folder. Any below it say where that came from: leave them as they are. The comment is for a session that opens the copy to edit it, so the repo's `CLAUDE.md` needs no line about copies.
 4. **Fit it to the repo.** Make each change the README lists. Change as little as the repo needs, so a diff against a later upstream version stays easy to read.
    - Rewrite in place only what upstream leaves for the repo, such as a "Running it here" section.
    - Put anything the repo adds in a section of its own, at the end.
    - Leave upstream's wording, order and line wrapping alone, even where you would write it differently.
    - Where the skill has a script, add its test to the repo's test command, and leave the folder out of the repo's lint and type checks.
-5. **Add this line to the repo's `CLAUDE.md`**, unless it is there:
-
-   ```
-   Before editing a skill that has a `credits` block, run the `vendor-skills` skill.
-   ```
-
-6. **Open a pull request** that names the skill, links the upstream file, and lists each change from upstream.
+5. **Open a pull request** that names the skill, links the upstream file, and lists each change from upstream.
 
 ## Edit a copy
 
