@@ -1,12 +1,19 @@
 # Copy to .github/workflows/stamp.yml and adjust the lines marked ADJUST.
 #
-# Three jobs:
+# Four jobs:
 #   stamp  pull requests and manual runs: run stale tasks under a trace, and
 #          commit the stamps to the same branch.
+#   fork   pull requests from a fork: check every stamp, read-only.
 #   gate   pushes to main: every stamp must be fresh, traced and committed by
 #          stamp-bot.
 #   audit  nightly: rerun every task with its stamp ignored, and fail if a
 #          stamp no longer reproduces.
+#
+# A stamp's hash covers the output of its task's `tools` and the values of its
+# `env`, so every job must set up the same tools and the same variables, or a
+# job reads a fresh stamp as stale. Each job runs the same setup steps (the
+# lines marked ADJUST: setup), and the variables go in the top-level env below,
+# not on one step. Change the setup in one job and change it in all four.
 #
 # Each job runs the repo's own copy of stamp.mjs, the one a session runs.
 # stamp.test.mjs runs the named steps below, from the skill's copy of this
@@ -34,11 +41,14 @@ env:
   # A named runner reruns a stamp another runner wrote, so a stamp from a
   # laptop is replaced by a traced one the first time its branch gets here.
   STAMP_RUNNER: ci
+  # ADJUST: each variable a task names in `env`, set here so every job hashes
+  # the same value. Keep secrets out of a task's `env`: a fork's job gets none.
+  # EVAL_MODEL: ${{ vars.EVAL_MODEL }}
 
 jobs:
   stamp:
     # A pull request from a fork gets a read-only token, so it cannot take a
-    # stamp commit. It is skipped here, and its author runs the tasks.
+    # stamp commit. The fork job checks it instead, and its author runs the tasks.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
@@ -58,8 +68,8 @@ jobs:
           token: ${{ secrets.STAMP_PUSH_TOKEN || github.token }}
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc   # ADJUST
-      - run: npm ci                   # ADJUST: whatever the tasks need
+          node-version-file: .nvmrc   # ADJUST: setup
+      - run: npm ci                   # ADJUST: setup, whatever the tasks need
       - name: Install strace
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
@@ -67,7 +77,9 @@ jobs:
       # that passed keep their stamps when another task failed.
       - name: Run stale tasks
         id: run
-        # ADJUST: secrets the tasks need, such as a model API key for evals
+        # ADJUST: secrets the tasks need, such as a model API key for evals.
+        # A variable set only here is not seen by check, so it must not be
+        # one a task names in `env`. Those go in the top-level env.
         # env:
         #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
@@ -94,6 +106,27 @@ jobs:
       - name: Verify
         run: node "$STAMP" check --require-traced
 
+  fork:
+    # The stamp job skips a fork's pull request, and GitHub shows a skipped job
+    # as passed. This job checks the fork's stamps without writing any, so a
+    # stale stamp fails here and not on main. Its author makes the stamps on
+    # Linux, where the run is traced. Where the gate keeps --require-author, a
+    # fork's new stamp still fails on main: a maintainer pushes its commits to
+    # a branch here, and the stamp job restamps them as stamp-bot.
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc   # ADJUST: setup
+      - run: npm ci                   # ADJUST: setup, whatever the tasks need
+      - name: Check every stamp
+        run: node "$STAMP" check --require-traced
+
   gate:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -103,10 +136,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the author check needs history
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc   # ADJUST: setup
+      - run: npm ci                   # ADJUST: setup, whatever the tasks need
       # A squash merge rewrites the author to the pull request's author. In a
       # repo that squashes, drop --require-author here and make the stamp job
       # a required check on pull requests.
-      - name: Check every stamp
+      - name: Check the stamps on main
         run: node "$STAMP" check --require-traced --require-author=stamp-bot
 
   audit:
@@ -118,8 +155,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc   # ADJUST
-      - run: npm ci                   # ADJUST
+          node-version-file: .nvmrc   # ADJUST: setup
+      - run: npm ci                   # ADJUST: setup, whatever the tasks need
       - name: Audit
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)

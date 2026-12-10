@@ -416,7 +416,7 @@ describe('stamp.mjs: a traced run, end to end', async () => {
   });
 });
 
-// The example workflow runs the script in three jobs. Its steps are bash, so
+// The example workflow runs the script in four jobs. Its steps are bash, so
 // these cases run each one the way a GitHub runner does and assert what it
 // does. A repo that changes a step in its own copy of the workflow changes
 // the example here to match, so the step stays tested.
@@ -514,5 +514,38 @@ describe('the example workflow', () => {
     assert.match(text(), /node "\$STAMP" check --require-traced$/m);
     assert.match(text(), /node "\$STAMP" audit$/m);
     assert.match(text(), /fetch-depth: 0/);
+  });
+
+  /** Each job under `jobs:`, by name, as its lines, read without a YAML parser. */
+  const jobs = () => {
+    const out = {};
+    let name = null;
+    for (const l of text().split('\n').slice(text().split('\n').indexOf('jobs:') + 1)) {
+      const m = l.match(/^  ([\w-]+):$/);
+      if (m) out[(name = m[1])] = [];
+      else if (name) out[name].push(l);
+    }
+    return out;
+  };
+
+  // A stamp hashes its task's tools and env, so a job set up unlike the stamp
+  // job reads the stamp job's stamps as stale.
+  test('every job that runs the script sets up what the stamp job sets up', () => {
+    const setup = (lines) => lines.filter((l) => /ADJUST: setup/.test(l) || /^\s+- uses: actions\/setup-/.test(l)).join('\n');
+    const all = jobs();
+    assert.deepEqual(Object.keys(all), ['stamp', 'fork', 'gate', 'audit']);
+    const want = setup(all.stamp);
+    assert.match(want, /setup-node/);
+    for (const [name, lines] of Object.entries(all)) assert.equal(setup(lines), want, `the ${name} job's setup differs from the stamp job's`);
+    for (const [name, lines] of Object.entries(all)) assert.doesNotMatch(lines.join('\n'), /^ {4}env:/m, `the ${name} job has an env the other jobs do not see`);
+  });
+
+  test("a fork's pull request is checked read-only, so a stale stamp fails before main", () => {
+    const fork = jobs().fork.join('\n');
+    assert.match(fork, /head\.repo\.full_name != github\.repository/);
+    assert.match(jobs().stamp.join('\n'), /head\.repo\.full_name == github\.repository/);
+    assert.match(fork, /contents: read/);
+    assert.match(fork, /node "\$STAMP" check --require-traced$/m);
+    assert.doesNotMatch(fork, /secrets\.|git push/);
   });
 });
