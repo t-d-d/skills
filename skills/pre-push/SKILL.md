@@ -1,0 +1,108 @@
+---
+name: pre-push
+description: "Catch up to origin/main, run the repo's checks on the merged tree, have the diff reviewed with code-review, then push and raise or update the pull request. Run before every push."
+---
+
+# Pre-push
+
+Order: catch up, check, review, push. A check only counts against the
+merged tree. § Running it here names this repo's checks, its written
+rules and who merges.
+
+## 1. Catch up
+
+`git fetch origin main`, merge it in, and resolve conflicts until
+`git diff --check` is clean.
+
+## 2. Run the checks on the merged tree
+
+- The repo's check command if you touched code. For a docs-only change,
+  skip it.
+- Where the repo has written rules, re-read each one that matches a path
+  in your diff (`git diff --name-only origin/main...HEAD`). Confirm the
+  diff keeps every rule in it.
+- If the diff changes what a rule means, the pull request carries what
+  that takes in this repo. A change of wording only needs nothing.
+
+## 3. Review the diff
+
+The session that wrote the code does not review it. Start one sub-agent
+with a fresh context, give it no part of this conversation, and have it
+run the `code-review` skill at `high` over `git diff origin/main...HEAD`
+and report its findings back to you, changing no file. Without that
+range the skill reviews only the commits since the last push, or
+compares against a local `main` that step 1 did not update. This holds
+whatever the skill would do at that level: if it would run its review
+angles inline in the session that calls it, that session is the
+sub-agent, not yours. If you cannot start a sub-agent, stop and say so:
+do not review your own diff and push.
+
+When it reports, run `git status` and revert any change it left in the
+working tree. At high effort the skill also reports findings it is
+unsure of. It reads neither the issue nor the repo's written rules.
+Judge each finding against both, and make the fixes you keep yourself.
+
+If the skill is not available, start two sub-agents with a fresh context
+over the same range, one for correctness and one for conventions and test
+quality. Give both the issue text and the written rules from step 2.
+Judge their findings and apply the ones you fix yourself.
+
+The review does not make two checks. Make them yourself over the same
+diff:
+
+- A comment the diff adds that states an invariant, such as "keep in
+  sync with" or "must match", describes a check nothing runs. Replace it
+  with a test, a type or a lint rule that fails when the two sides
+  drift, or have the comment say why no check can see it.
+- A change to a field another reader shares, such as a stored attribute,
+  a wire or log field, or a pattern another tool matches, is checked
+  against the field's other readers and writers. Search for the name it
+  has on the wire, in every language the repo holds: a search for the
+  code's own identifier stops at those boundaries. A reader it breaks is
+  fixed here or filed.
+
+Every finding ends one of three ways:
+
+- **Dismissed** as wrong. Dismiss a finding that names a failure only
+  after you have traced it through the code or run it, and it did not
+  happen. Saying it is wrong, or pointing at a line, is not enough.
+- **Fixed** in this branch.
+- **Filed** as an issue, when it is real but the branch did not cause it,
+  or it is too big for a review fix. File it before pushing and link it
+  under *Left for later*, saying that it is real and why it waits, so
+  nobody reads it as declined. A finding that exists only in a pull
+  request body is lost at merge.
+
+If you fixed code, commit the fixes and run the check command again.
+
+## 4. Push
+
+Fetch `origin/main` again. If it moved and touches anything your diff
+touches, go back to step 1. Then push the branch. Never push to main.
+
+## 5. Raise the pull request
+
+- Ready for review, not draft.
+- Title and body: the `pr-description` skill. On an existing pull request,
+  run it again over the final diff.
+- Confirm the pull request is mergeable. Where a check runs on the pull
+  request, wait for it. If it is red, fix it and push again. Finish only
+  when it is green.
+- Do not merge it.
+
+## Running it here
+
+Replace each line with this repo's own. Leave out a line the repo has
+nothing for.
+
+- **Checks:** the command that runs the repo's checks, such as
+  `npm run gate`, and any check one kind of change needs beyond it.
+- **Written rules:** where they are, and what lists the ones that match a
+  diff, such as the `constraints` skill and `docs/constraints/`. Also
+  what a change to a rule's meaning takes, such as a link to the issue
+  where the owner agreed it.
+- **Pull request check:** the check to wait for, by name, or that none
+  runs on a pull request.
+- **Who merges:** such as the owner, or a review that merges what passes.
+- **More:** anything else a push here needs, such as a run to start on
+  the branch, or another way a finding may end.
