@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/t-d-d/gh-governor/1797eadd238113aca030f576a0d80d082dd2c715/schema/governor.schema.json",
+  "runsOn": { "environment": "infra" },
+  "pickup": { "ready": ["mode: afk"], "claim": "claimed" },
+  "summons": {},
+  "prMessages": {},
+  "subscribeMessages": {},
+  "signOff": {}
+}
