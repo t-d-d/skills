@@ -23,7 +23,7 @@ the system now is.
 
 Fill it from the diff, the issue, and any design records or rules the
 change touched. Do not fill it from memory of the session. Read the diff
-once more before writing, and read the issue again: an issue edited after
+once more before writing, and fetch the issue again: an issue edited after
 you picked it up changes what the pull request must meet.
 
 For the step line, read what the issue is part of: the parent its body
