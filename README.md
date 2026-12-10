@@ -4,7 +4,7 @@ Skills to copy into a repo. Each one describes a way of working: how to write a 
 
 A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. Nothing loads a skill at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
-**Status: starting.** `vendor-skills`, `unslop` and `pr-description` are here. [What moves here](#what-moves-here) lists the skills that follow.
+**Status: starting.** `vendor-skills`, `unslop`, `pr-description` and `fetch-ticket` are here. [What moves here](#what-moves-here) lists the skills that follow.
 
 ## What belongs here
 
@@ -14,7 +14,7 @@ A repo copies the skills it wants into its own `.claude/skills/`, fits them, and
 
 ## Layout
 
-- `skills/<name>/SKILL.md` is the skill. A script the skill runs sits beside it, with its test.
+- `skills/<name>/SKILL.md` is the skill. A script the skill runs sits beside it, with its test. So does a `README.md`, where the skill has one.
 - `.claude-plugin/marketplace.json` has one entry, for `vendor-skills`, so a person can install that one skill on their claude.ai account. The entry points at the skill's folder here, so there is one copy of it.
 
 ## Copying a skill
@@ -37,6 +37,7 @@ A session without it reads the file.
 ## Writing a skill for this repo
 
 - Keep everything a repo must change in one closing section, "Running it here". Name no repo, tool or service outside it.
+- A skill may have a `README.md` beside it: what it needs, what a repo changes when fitting it, and any line for the repo's `CLAUDE.md`. A session reads it before copying, and does not copy it.
 - Code ships with its test in the same folder. It needs nothing beyond its runtime, and the skill names the one command that runs the test.
 - A skill that came from another author keeps its credits and its licence.
 - The repo will be public. No file names a private repo or holds an account id.
@@ -47,7 +48,6 @@ A session without it reads the file.
 First:
 
 - `stamped-tests`, from its plugin in t-d-d/claude-plugins, with its script and the script's tests. Its composite action is dropped: a workflow runs the repo's own copy of the script.
-- `fetch-ticket`, from governor's examples.
 - `writing-for-agents`, copied from [mattpocock/skills](https://github.com/mattpocock/skills).
 
 Later:

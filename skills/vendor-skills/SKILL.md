@@ -9,8 +9,9 @@ A vendored skill is a copy in this repo's `.claude/skills/<name>/`, credited to 
 
 ## Copy a skill
 
-1. **Copy the skill's whole folder** to `.claude/skills/<name>/`, with any script, test and `LICENSE` in it.
-2. **Credit it** in the front matter of `SKILL.md`, above any credits already there. `git ls-remote <repo url> HEAD` prints the commit.
+1. **Read the skill's `README.md`**, if it has one. It says what the skill needs and what a repo changes.
+2. **Copy the skill's folder** to `.claude/skills/<name>/`, with any script, test and `LICENSE` in it, and without its `README.md`.
+3. **Credit it** in the front matter of `SKILL.md`, above any credits already there. `git ls-remote <repo url> HEAD` prints the commit.
 
    ```yaml
    metadata:
@@ -20,18 +21,18 @@ A vendored skill is a copy in this repo's `.claude/skills/<name>/`, credited to 
    ```
 
    The first credit names what this copy was copied from, and covers the whole folder. Any below it say where that came from: leave them as they are.
-3. **Fit it to the repo.** Change as little as the repo needs, so a diff against a later upstream version stays easy to read.
+4. **Fit it to the repo.** Make each change the README lists. Change as little as the repo needs, so a diff against a later upstream version stays easy to read.
    - Rewrite in place only what upstream leaves for the repo, such as a "Running it here" section.
    - Put anything the repo adds in a section of its own, at the end.
    - Leave upstream's wording, order and line wrapping alone, even where you would write it differently.
    - Where the skill has a script, add its test to the repo's test command, and leave the folder out of the repo's lint and type checks.
-4. **Add this line to the repo's `CLAUDE.md`**, unless it is there:
+5. **Add this line to the repo's `CLAUDE.md`**, unless it is there:
 
    ```
    Before editing a skill that has a `credits` block, run the `vendor-skills` skill.
    ```
 
-5. **Open a pull request** that names the skill, links the upstream file, and lists each change from upstream.
+6. **Open a pull request** that names the skill, links the upstream file, and lists each change from upstream.
 
 ## Edit a copy
 
@@ -40,7 +41,7 @@ A change that only this repo wants goes in the repo's own sections. A change any
 ## Update a copy
 
 1. **Find the copies.** Each `SKILL.md` under `.claude/skills/` with a `credits` block is one.
-2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, pin the copy to the commit that added it there, and update from that.
+2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. A change to the skill's `README.md` may ask for another change in the repo. Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, pin the copy to the commit that added it there, and update from that.
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
 5. **Run the skill's test**, if it has one.
