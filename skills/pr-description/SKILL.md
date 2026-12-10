@@ -94,14 +94,17 @@ answers yet. The rows come from the issue, never from what the session
 chose to test.
 
 Where an issue is delivered over several pull requests, only the closing
-one carries the table, and its cells may name tests that landed earlier.
-The table describes the issue's state, not this pull request's part. A
-pull request that closes no issue has no table, and says so.
+one carries the table. The table describes the issue's state, not this
+pull request's part, so a cell may name a test that landed earlier, and
+then says which pull request landed it. A pull request that closes no
+issue has no table: it says so, and names in a line any test it adds.
 
 A check the pull request adds for its own reasons, such as a log sweep or
-a metric to watch, goes in a second table, headed "Beyond the issue". Each
-row names the issue that will run it, because a row in a merged body
-schedules nothing. A criterion the issue does not carry goes there too.
+a metric to watch, goes in a second table under the first, labelled
+"Beyond the issue". The label is a line above the table, not a section.
+Each row gives the check and the issue that will run it, because a row in
+a merged body schedules nothing. A criterion the issue does not carry
+goes there too.
 
 `Green at` is one of:
 
@@ -120,9 +123,11 @@ A dash is not a value. Below the table, say what was not checked and why,
 one line each.
 
 A bug reported from where users see it, such as a phone, a browser or a
-live host, is never one of those lines when no test runs on that surface.
-A unit test shows the branch behaves, not that the bug is gone where it
-was seen. Name the issue that checks it there.
+live host, is not settled by a test that runs somewhere else: a unit test
+shows the branch behaves, not that the bug is gone where it was seen. A
+line saying it was not checked there is not enough either. Its row is
+green at a check that sees that surface, or names the issue that will
+check it there.
 
 **Left for later.** One line per issue filed, with its number and why it
 waits. "None" when there is nothing.
@@ -156,7 +161,8 @@ Run the `unslop` skill over the result.
 4. Does every acceptance criterion appear in the table, and does every
    row that is not green at merge say who checks it or which issue owns it?
    Is any row claimed green that is not?
-5. Does every file `git diff --name-only` lists fall under a line in
+5. Does every file the pull request changes
+   (`git diff --name-only origin/main...HEAD`) fall under a line in
    *Adds / removes*?
 
 ## Example
@@ -170,7 +176,8 @@ An illustration of the shape, not a real pull request.
 > parses the table.
 >
 > ## Adds / removes
-> - Adds the `--json` flag to `report`.
+> - Adds the `--json` flag to `report`, with its tests and its README
+>   example.
 > - Net: one flag and one output path. No new dependency.
 >
 > ## Drift
