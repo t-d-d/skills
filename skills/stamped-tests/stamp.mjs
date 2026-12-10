@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 3;
+export const FORMAT = 4;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
@@ -106,19 +106,34 @@ const repoFiles = (root) =>
     .split('\0')
     .filter(Boolean);
 
+// A symlink is hashed by where it points, whatever it points at, so repointing it is drift.
+// When it reaches a regular file, that file's bytes are in the hash too, as they were before
+// links were hashed this way.
+function hashLink(abs) {
+  const h = createHash('sha256').update(`symlink\0${fs.readlinkSync(abs)}\0`);
+  try {
+    if (fs.statSync(abs).isFile()) h.update(fs.readFileSync(abs));
+  } catch {
+    // dangling: the link's text is all there is
+  }
+  return h.digest('hex');
+}
+
 /** The task's inputs as they stand: a hash per file, each tool's output, and one hash over all of it. */
 export function snapshot(root, task, env = process.env) {
   const match = matcher(task.inputs);
   const files = {};
   for (const f of repoFiles(root).sort()) {
     if (ALWAYS_IGNORED(f) || !match(f)) continue;
+    const abs = path.join(root, f);
     let st;
     try {
-      st = fs.statSync(path.join(root, f));
+      st = fs.lstatSync(abs);
     } catch {
       continue; // tracked, and deleted in the working tree
     }
-    if (st.isFile()) files[f] = sha(fs.readFileSync(path.join(root, f)));
+    if (st.isFile()) files[f] = sha(fs.readFileSync(abs));
+    else if (st.isSymbolicLink()) files[f] = hashLink(abs);
   }
   const envHashes = {};
   for (const name of task.env ?? []) envHashes[name] = env[name] === undefined ? null : sha(env[name]);
@@ -267,7 +282,36 @@ function splitArgs(args) {
  * A file renamed, linked or symlinked is followed: a read of the new name is a read of the
  * old one, so a file the task wrote and renamed is still its own output. A file moved away
  * and back is the file it was. An O_TMPFILE open reads nothing.
+ *
+ * A symlink inside the repo is followed too, as the files stand when the log is read. A read
+ * through it is a read of the link and of the file it reaches, whether the link is the file
+ * itself or a folder on the way. When the link leads out of the repo, only the link is a read.
  */
+export function resolveLinks(root, rel) {
+  const links = [];
+  let parts = rel.split('/');
+  let done = [];
+  for (let hops = 0; parts.length > 0; ) {
+    const cur = [...done, parts[0]].join('/');
+    let text = null;
+    try {
+      if (fs.lstatSync(path.join(root, cur)).isSymbolicLink()) text = fs.readlinkSync(path.join(root, cur));
+    } catch {
+      // absent: the rest of the path is taken as written
+    }
+    if (text === null || ++hops > 40) {
+      done.push(parts.shift());
+      continue;
+    }
+    links.push(cur);
+    const abs = path.posix.resolve(root, ...done, text, ...parts.slice(1));
+    if (abs !== root && !abs.startsWith(`${root}/`)) return { path: null, links };
+    parts = abs === root ? [] : abs.slice(root.length + 1).split('/');
+    done = [];
+  }
+  return { path: done.join('/'), links };
+}
+
 export function parseTrace(text, root, { existed = () => true } = {}) {
   const cwd = new Map();
   const pending = new Map();
@@ -287,9 +331,23 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     for (let hops = 0; aliases.has(rel) && hops < 40; hops++) rel = aliases.get(rel);
     return rel;
   };
+  const add = (f) => {
+    if (!writes.has(f) && !ALWAYS_IGNORED(f)) reads.add(f);
+  };
   const read = (rel) => {
     const t = target(rel);
-    if (t !== null && !writes.has(t) && !ALWAYS_IGNORED(t)) reads.add(t);
+    if (t === null) return;
+    const r = resolveLinks(root, t);
+    for (const l of r.links) add(l);
+    if (r.path === null) external++;
+    else if (r.path !== '') add(r.path);
+  };
+  // Where a write or a probe lands, through any symlink on the way.
+  const real = (rel) => resolveLinks(root, rel).path;
+  const probe = (rel) => {
+    const at = real(rel);
+    if (at === null) external++;
+    else if (at !== '' && !ALWAYS_IGNORED(at)) probes.add(at);
   };
 
   for (const raw of text.split('\n')) {
@@ -382,13 +440,15 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         if (has('DIRECTORY')) continue;
         const readIntent = !has('WRONLY') && !has('TRUNC') && !(has('CREAT') && has('EXCL'));
         // A read-write open with O_CREAT reads what was there only if something was.
-        if (readIntent && (!has('CREAT') || writes.has(target(rel)) || existed(rel))) read(rel);
+        const at = real(rel);
+        if (readIntent && (!has('CREAT') || writes.has(target(rel)) || writes.has(at) || existed(at ?? rel))) read(rel);
         if (writeIntent) {
           writes.add(rel);
+          if (at !== null && at !== rel) writes.add(at);
           if (has('TRUNC')) aliases.delete(rel);
         }
-      } else if (errno === 'ENOENT' && !writeIntent) probes.add(rel);
-    } else if (errno === 'ENOENT') probes.add(rel);
+      } else if (errno === 'ENOENT' && !writeIntent) probe(rel);
+    } else if (errno === 'ENOENT') probe(rel);
   }
   for (const w of writes) probes.delete(w);
   return { reads, writes, probes, external };

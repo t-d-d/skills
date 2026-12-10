@@ -1,7 +1,7 @@
 import { after, test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,24 @@ const stampOf = (repo, task) => JSON.parse(readFileSync(join(repo, '.stamps', `$
 const hasStamp = (repo, task) => existsSync(join(repo, '.stamps', `${task}.json`));
 
 const PASS = { run: 'cat src/a.txt', inputs: ['src/**'] };
+
+/**
+ * The repo from issue #36: web/ serves files from shared/ through tracked symlinks, one to a
+ * folder and one to a file. shared2/ holds other text for a link to be repointed at.
+ */
+function makeLinkedRepo(task) {
+  const repo = makeRepo(
+    { t: task },
+    { 'shared/fonts/a.txt': 'font\n', 'shared/app.js': 'app\n', 'shared2/fonts/a.txt': 'other font\n' },
+  );
+  mkdirSync(join(repo, 'web'));
+  symlinkSync('../shared/fonts', join(repo, 'web/fonts'));
+  symlinkSync('../shared/app.js', join(repo, 'web/app.js'));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'links');
+  return repo;
+}
+const LINKED = { run: 'cat web/fonts/a.txt web/app.js > /dev/null', inputs: ['shared/**', 'web/**'] };
 
 describe('stamp.mjs: fresh, stale and missing', () => {
   test('a task never stamped is missing, and check exits 1', () => {
@@ -170,6 +188,33 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     const raised = join(tempDir('stamped-script-'), 'stamp.mjs');
     writeFileSync(raised, source.replace(line, `export const FORMAT = ${FORMAT + 1};`));
     assert.equal(stamp(repo, ['check'], {}, raised).status, 1);
+  });
+});
+
+describe('stamp.mjs: symlinks', () => {
+  test('a symlink to a folder is hashed by where it points, so repointing it makes the stamp stale', () => {
+    const repo = makeLinkedRepo(LINKED);
+    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    assert.ok('web/fonts' in stampOf(repo, 't').files, 'the folder link is in the manifest');
+    assert.equal(stamp(repo, ['check']).status, 0);
+
+    rmSync(join(repo, 'web/fonts'));
+    symlinkSync('../shared2/fonts', join(repo, 'web/fonts'));
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /changed\s+web\/fonts/);
+  });
+
+  test('a symlink to a file is stale when repointed, and when the file it reaches changes', () => {
+    const repo = makeLinkedRepo({ ...LINKED, inputs: ['web/**'] });
+    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    write(repo, 'shared/app.js', 'changed\n');
+    assert.equal(stamp(repo, ['check']).status, 1);
+    write(repo, 'shared/app.js', 'app\n');
+    assert.equal(stamp(repo, ['check']).status, 0);
+    rmSync(join(repo, 'web/app.js'));
+    symlinkSync('../shared2/fonts/a.txt', join(repo, 'web/app.js'));
+    assert.equal(stamp(repo, ['check']).status, 1);
   });
 });
 
@@ -586,6 +631,40 @@ describe('stamp.mjs: the trace parser', () => {
   });
 });
 
+describe('stamp.mjs: the trace parser follows symlinks on disk', () => {
+  test('a read through a symlinked folder or file is a read of the link and of the file it reaches', async () => {
+    const { parseTrace } = await lib();
+    const root = realpathSync(makeLinkedRepo(LINKED));
+    symlinkSync('/etc', join(root, 'web/etc'));
+    const t = parseTrace(
+      [
+        `100 openat(AT_FDCWD<${root}>, "web/fonts/a.txt", O_RDONLY) = 3`,
+        `100 openat(AT_FDCWD<${root}/web>, "app.js", O_RDONLY) = 3`,
+        `100 openat(AT_FDCWD<${root}>, "web/etc/hostname", O_RDONLY) = 3`,
+        `100 openat(AT_FDCWD<${root}>, "web/fonts/b.txt", O_RDONLY) = -1 ENOENT (No such file or directory)`,
+      ].join('\n'),
+      root,
+    );
+    assert.deepEqual([...t.reads].sort(), ['shared/app.js', 'shared/fonts/a.txt', 'web/app.js', 'web/etc', 'web/fonts']);
+    assert.deepEqual([...t.probes], ['shared/fonts/b.txt']);
+    assert.equal(t.external, 1, 'a link out of the repo reaches a file outside it, which is not a read');
+  });
+
+  test('a write through a symlinked folder is a write of the file it reaches, and reading it back is no read', async () => {
+    const { parseTrace } = await lib();
+    const root = realpathSync(makeLinkedRepo(LINKED));
+    const t = parseTrace(
+      [
+        `100 openat(AT_FDCWD<${root}>, "web/fonts/new.txt", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3`,
+        `100 openat(AT_FDCWD<${root}>, "shared/fonts/new.txt", O_RDONLY) = 3`,
+      ].join('\n'),
+      root,
+    );
+    assert.ok(t.writes.has('shared/fonts/new.txt'));
+    assert.deepEqual([...t.reads], []);
+  });
+});
+
 describe('stamp.mjs: the coverage check', () => {
   const task = { run: 'x', inputs: ['src/**', 'package-lock.json'], covered: ['node_modules/**'] };
   const files = { 'src/a.txt': 'h', 'src/b.txt': 'h', 'package-lock.json': 'h' };
@@ -691,6 +770,15 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.equal(blocked.status, 1, blocked.out);
     assert.match(blocked.out, /READ BUT NOT DECLARED[\s\S]*odd\(dir\/f\.txt/);
     assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('a read through tracked symlinks needs no "covered" entry, and the files they reach count as read', { skip }, () => {
+    const repo = makeLinkedRepo(LINKED);
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /NOT DECLARED/);
+    assert.doesNotMatch(r.out, /shared\/(fonts\/a\.txt|app\.js)/, 'neither is reported as never read');
+    assert.equal(stampOf(repo, 't').traced, true);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {
