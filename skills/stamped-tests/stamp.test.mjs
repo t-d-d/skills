@@ -351,6 +351,70 @@ describe('stamp.mjs: the trace parser', () => {
     assert.deepEqual([...t.reads], []);
     assert.equal(t.external, 1);
   });
+
+  test('a read-write open of a file the task did not write is a read and a write', async () => {
+    const t = await parse(open(100, 'secret.cfg', 'O_RDWR|O_CLOEXEC'), open(100, 'fixture.db', 'O_RDWR|O_CREAT|O_CLOEXEC, 0644'));
+    assert.deepEqual([...t.reads].sort(), ['fixture.db', 'secret.cfg']);
+    assert.deepEqual([...t.writes].sort(), ['fixture.db', 'secret.cfg']);
+  });
+
+  test('a read-write open is no read when it truncates, or creates a file that was not there before', async () => {
+    const { parseTrace } = await lib();
+    const existed = (f) => f === 'old.db';
+    const t = parseTrace(
+      [
+        open(100, 'new.db', 'O_RDWR|O_CREAT|O_CLOEXEC, 0644'),
+        open(100, 'old.db', 'O_RDWR|O_CREAT|O_CLOEXEC, 0644'),
+        open(100, 'trunc.txt', 'O_RDWR|O_TRUNC'),
+        open(100, 'excl.txt', 'O_RDWR|O_CREAT|O_EXCL, 0600'),
+        open(100, 'log.txt', 'O_WRONLY|O_APPEND'),
+      ].join('\n'),
+      ROOT,
+      { existed },
+    );
+    assert.deepEqual([...t.reads], ['old.db']);
+    assert.equal(t.writes.size, 5);
+  });
+
+  test('a name strace prints with escapes is decoded, in the path and in the directory', async () => {
+    const t = await parse(
+      `100 openat(AT_FDCWD<${ROOT}>, "src/caf\\303\\251.txt", O_RDONLY) = 3`,
+      `100 openat(AT_FDCWD<${ROOT}/d\\303\\251j\\303\\240>, "vu.txt", O_RDONLY) = 3`,
+      `100 openat(AT_FDCWD<${ROOT}>, "a\\\"b\\\\c\\tx", O_RDONLY) = 3`,
+    );
+    assert.deepEqual([...t.reads].sort(), ['a"b\\c\tx', 'déjà/vu.txt', 'src/café.txt']);
+  });
+
+  test('a file the task wrote and renamed is its own output under the new name', async () => {
+    const t = await parse(
+      open(100, 'out/r.tmp', 'O_WRONLY|O_CREAT|O_TRUNC, 0666'),
+      `100 renameat2(AT_FDCWD<${ROOT}>, "out/r.tmp", AT_FDCWD<${ROOT}>, "out/r.json", RENAME_NOREPLACE) = 0`,
+      open(100, 'out/r.json'),
+      open(100, 'out/s.tmp', 'O_WRONLY|O_CREAT|O_TRUNC, 0666'),
+      `100 rename("out/s.tmp", "out/s.json") = 0`,
+      open(100, 'out/s.json'),
+    );
+    assert.deepEqual([...t.reads], []);
+    assert.ok(t.writes.has('out/r.json') && t.writes.has('out/s.json'));
+  });
+
+  test('a read through a rename, a link or a symlink of a file the task did not write is a read of that file', async () => {
+    const t = await parse(
+      `100 renameat2(AT_FDCWD<${ROOT}>, "src/a.txt", AT_FDCWD<${ROOT}>, "out/a", 0) = 0`,
+      open(100, 'out/a'),
+      `100 linkat(AT_FDCWD<${ROOT}>, "src/b.txt", AT_FDCWD<${ROOT}>, "out/b", 0) = 0`,
+      open(100, 'out/b'),
+      `100 symlinkat("../src/c.txt", AT_FDCWD<${ROOT}>, "out/c") = 0`,
+      open(100, 'out/c'),
+      `100 symlink("/etc/hosts", "out/d") = 0`,
+      open(100, 'out/d'),
+      `100 linkat(AT_FDCWD<${ROOT}>, "src/e.txt", AT_FDCWD<${ROOT}>, "out/e", 0) = 0`,
+      open(100, 'out/e', 'O_WRONLY|O_CREAT|O_TRUNC, 0666'),
+      open(100, 'out/e'),
+    );
+    assert.deepEqual([...t.reads].sort(), ['src/a.txt', 'src/b.txt', 'src/c.txt']);
+    assert.ok(['out/a', 'out/b', 'out/c', 'out/d', 'out/e'].every((f) => t.writes.has(f)));
+  });
 });
 
 describe('stamp.mjs: the coverage check', () => {
@@ -406,6 +470,30 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.equal(ok.status, 0, ok.out);
     assert.equal(stampOf(repo, 't').traced, true);
     assert.equal(stamp(repo, ['check', '--require-traced']).status, 0);
+  });
+
+  test('a tracked file opened read-write and read is a read, and blocks the stamp', { skip }, () => {
+    const rdwr = { run: 'cat 0<>secret.cfg; cat src/a.txt', inputs: ['src/a.txt'] };
+    const repo = makeRepo({ t: rdwr }, { 'secret.cfg': 's\n' });
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.match(blocked.out, /READ BUT NOT DECLARED[^\n]*\n\s+secret\.cfg/);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('a non-ASCII file name is decoded and matched by its glob', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/café.txt', inputs: ['src/**'] } }, { 'src/café.txt': 'c\n' });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
+  });
+
+  test('a file the task wrote, renamed and read is its own output', { skip }, () => {
+    const run = 'mkdir -p out && cat src/a.txt > out/r.tmp && mv out/r.tmp out/r.json && cat out/r.json';
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'] } }, { '.gitignore': 'out/\n' });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {
