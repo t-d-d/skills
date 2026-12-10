@@ -217,6 +217,66 @@ describe('stamp.mjs: audit', () => {
     assert.match(r.out, /DISAGREE\s+t/);
     assert.equal(readFileSync(join(repo, '.stamps/t.json'), 'utf-8'), before);
   });
+
+  test('fails when a task it was asked to audit has a stale or missing stamp, and names it', () => {
+    const repo = makeRepo({ t: PASS, u: { run: 'cat src/b.txt', inputs: ['src/b.txt'] } });
+    stamp(repo, ['run', '--no-trace', 't']);
+    const missing = stamp(repo, ['audit']);
+    assert.equal(missing.status, 1, missing.out);
+    assert.match(missing.out, /MISSING\s+u/);
+    assert.equal(stamp(repo, ['audit', 't']).status, 0);
+    write(repo, 'src/a.txt', 'a2\n');
+    const stale = stamp(repo, ['audit', 't']);
+    assert.equal(stale.status, 1, stale.out);
+    assert.match(stale.out, /STALE\s+t/);
+  });
+});
+
+describe('stamp.mjs: flags and config the script does not take', () => {
+  const stamped = () => {
+    const repo = makeRepo({ t: PASS });
+    stamp(repo, ['run', '--no-trace']);
+    return repo;
+  };
+
+  for (const args of [
+    ['check', '--require-trace'],
+    ['check', '--force'],
+    ['run', '--no-trace', '--forse'],
+    ['audit', '--strict'],
+    ['list', '--x'],
+  ]) {
+    test(`${args.join(' ')} exits 2 and names the flag`, () => {
+      const r = stamp(stamped(), args);
+      assert.equal(r.status, 2, r.out);
+      assert.ok(r.out.includes(args.at(-1)), r.out);
+    });
+  }
+
+  for (const flag of ['--require-author', '--require-author=']) {
+    test(`check ${flag} with no value exits 2 and names the flag`, () => {
+      const r = stamp(stamped(), ['check', flag]);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /--require-author/);
+    });
+  }
+
+  test('run --strict --no-trace exits 2 and writes no stamp', () => {
+    const repo = makeRepo({ t: PASS });
+    const r = stamp(repo, ['run', '--strict', '--no-trace']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /--strict/);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  for (const key of ['inputs', 'covered', 'env', 'tools']) {
+    test(`a string in place of a list for "${key}" exits 2 and names the key`, () => {
+      const repo = makeRepo({ t: { ...PASS, [key]: 'src/a.txt' } });
+      const r = stamp(repo, ['list']);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, new RegExp(`"${key}"`));
+    });
+  }
 });
 
 describe('stamp.mjs: who wrote the stamp', () => {
@@ -252,6 +312,18 @@ describe('stamp.mjs: who wrote the stamp', () => {
     assert.match(r.out, /UNTRUSTED\s+t/);
     assert.match(r.out, /someone/);
     assert.match(r.out, /stamp-bot/);
+  });
+
+  test('it matches the whole name or the whole email, not part of either', () => {
+    const repo = stamped();
+    git(repo, 'add', '-A');
+    commitAs(repo, 'stamp-bot');
+    assert.equal(stamp(repo, ['check', '--require-author=stamp-bot@example.com']).status, 0);
+    for (const part of ['stamp', 'bot', 'example.com', 'stamp-bot <stamp-bot@example.com>']) {
+      const r = stamp(repo, ['check', `--require-author=${part}`]);
+      assert.equal(r.status, 1, `${part}: ${r.out}`);
+      assert.match(r.out, /UNTRUSTED\s+t/);
+    }
   });
 
   test('it rejects a stamp with uncommitted changes', () => {

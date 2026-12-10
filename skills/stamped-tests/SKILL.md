@@ -55,13 +55,15 @@ Below, `stamp` stands for `node` followed by the script's path.
 ```bash
 stamp check                              # gate: is every stamp fresh?
 stamp check --require-traced             # CI gate: also reject untraced stamps
-stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp
+stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp (whole name or email)
 stamp run                                # run stale tasks under a trace, write stamps
 stamp run eval-summaries --force
-stamp run --strict                       # also fail on probes, and refuse to stamp untraced
-stamp audit                              # rerun fresh tasks, fail if a stamp disagrees
+stamp run --strict                       # also fail on probes, and refuse to stamp untraced (so no --no-trace)
+stamp audit                              # rerun fresh tasks, fail if a stamp disagrees or is stale or missing
 stamp list
 ```
+
+A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `env` or `tools` is not a list of strings.
 
 The script carries a format version that is part of every input hash. It rises only when the hashing or coverage rules change, and then every stamp goes stale once. An update of the script that changes neither leaves stamps fresh.
 
@@ -80,7 +82,7 @@ The script carries a format version that is part of every input hash. It rises o
    - `stamp` on PRs and manual dispatch: runs stale tasks under a trace, commits the stamps onto the same branch, then verifies. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets a traced, trusted run.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check --require-traced`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check --require-traced --require-author=stamp-bot`.
-   - `audit` nightly: reruns everything with stamps ignored. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run.
+   - `audit` nightly: reruns every task and compares the result with its stamp. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run. A task whose stamp reads stale or missing there fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
 
 ## Local stamps versus CI stamps
 
