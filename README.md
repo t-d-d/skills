@@ -4,7 +4,7 @@ Skills to copy into a repo. Each one describes a way of working: how to write a 
 
 A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. Nothing loads a skill at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
-**Status: starting.** `vendor-skills`, `unslop`, `pr-description`, `fetch-ticket` and `stamped-tests` are here. [What moves here](#what-moves-here) lists the skills that follow.
+**Status: starting.** `vendor-skills`, `unslop`, `pr-description`, `fetch-ticket`, `stamped-tests` and `writing-for-agents` are here. [What moves here](#what-moves-here) lists the skills that follow.
 
 ## What belongs here
 
@@ -41,15 +41,9 @@ A session without it reads the file.
 - Code ships with its test in the same folder. It needs nothing beyond its runtime, and the skill names the one command that runs the test.
 - A skill that came from another author keeps its credits and its licence.
 - The repo will be public. No file names a private repo or holds an account id.
-- `writing-for-agents` is the guide to the wording.
+- [`writing-for-agents`](skills/writing-for-agents/SKILL.md) is the guide to the wording.
 
 ## What moves here
-
-First:
-
-- `writing-for-agents`, copied from [mattpocock/skills](https://github.com/mattpocock/skills).
-
-Later:
 
 - `constraints`, `pre-push` and `github-tooling`, once the copies in the repos that have them are compared.
 - The skills of governor's example loops, one at a time. A loop's folder in governor keeps its config entry and its README, which links the skill here at a pinned commit.
