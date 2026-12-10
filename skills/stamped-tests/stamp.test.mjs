@@ -230,6 +230,17 @@ describe('stamp.mjs: audit', () => {
     assert.equal(stale.status, 1, stale.out);
     assert.match(stale.out, /STALE\s+t/);
   });
+
+  test('prints a result that differs from the stamped one, and still passes', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], result: 'out.txt' } });
+    write(repo, '.gitignore', 'out.txt\n');
+    write(repo, 'out.txt', 'one\n');
+    stamp(repo, ['run', '--no-trace']);
+    write(repo, 'out.txt', 'two\n');
+    const r = stamp(repo, ['audit']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /agree\s+t\s+the result differs: stamped "one"\s+now\s+"two"/);
+  });
 });
 
 describe('stamp.mjs: flags and config the script does not take', () => {
@@ -275,6 +286,60 @@ describe('stamp.mjs: flags and config the script does not take', () => {
       const r = stamp(repo, ['list']);
       assert.equal(r.status, 2, r.out);
       assert.match(r.out, new RegExp(`"${key}"`));
+    });
+  }
+});
+
+describe('stamp.mjs: a config or a command that would crash', () => {
+  test('a task that is not an object exits 2 and names the task', () => {
+    for (const t of [null, 'x', ['cat src/a.txt']]) {
+      const r = stamp(makeRepo({ t }), ['check']);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /task "t" must be an object/);
+      assert.doesNotMatch(r.out, /\n\s+at /);
+    }
+  });
+
+  test('a "tasks" or a config that is not an object exits 2', () => {
+    for (const text of ['{"tasks": []}', '{"tasks": "t"}', 'null', '[]']) {
+      const repo = makeRepo({ t: PASS });
+      write(repo, 'stamp.config.json', text);
+      const r = stamp(repo, ['check']);
+      assert.equal(r.status, 2, `${text}: ${r.out}`);
+      assert.match(r.out, /stamp\.config\.json/);
+      assert.doesNotMatch(r.out, /\n\s+at /);
+    }
+  });
+
+  test('a config that is not JSON exits 2 and names the file and the fault', () => {
+    const repo = makeRepo({ t: PASS });
+    write(repo, 'stamp.config.json', '{"tasks": {"t": {"run": "true", "inputs": ["src/**"]},}}\n');
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /stamp\.config\.json is not valid JSON: \S/);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  });
+
+  test('a "result" that is not a path exits 2 and names the key', () => {
+    const r = stamp(makeRepo({ t: { ...PASS, result: 1 } }), ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /"result"/);
+  });
+
+  for (const cmd of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    test(`a command named "${cmd}" prints the usage and exits 2`, () => {
+      const r = stamp(makeRepo({ t: PASS }), [cmd]);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /^usage: stamp\.mjs/m);
+      assert.doesNotMatch(r.out, /\n\s+at /);
+    });
+  }
+
+  for (const name of ['constructor', 'toString']) {
+    test(`a task named "${name}" that the config lacks is an unknown task`, () => {
+      const r = stamp(makeRepo({ t: PASS }), ['check', name]);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, new RegExp(`unknown task "${name}"`));
     });
   }
 });
