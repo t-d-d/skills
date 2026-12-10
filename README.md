@@ -4,7 +4,7 @@ Skills to copy into a repo. Each one describes a way of working: how to write a 
 
 A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. Nothing loads a skill at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
-**Status: design.** No skill has moved here yet. [What moves here](#what-moves-here) lists the first ones.
+**Status: starting.** `vendor-skills` is here. [What moves here](#what-moves-here) lists the skills that follow.
 
 ## What belongs here
 
@@ -19,52 +19,20 @@ A repo copies the skills it wants into its own `.claude/skills/`, fits them, and
 
 ## Copying a skill
 
-The `vendor-skills` skill holds the four procedures below. A session follows them by hand. None is scripted.
+The [`vendor-skills`](skills/vendor-skills/SKILL.md) skill holds the procedures. A session follows them by hand. None is scripted.
 
-### Credit the copy
+- **Copy a skill:** copy its folder, credit it in the front matter with the commit it came from, and fit it to the repo with as few changes as the repo needs.
+- **Edit a copy:** a change any repo would want goes upstream.
+- **Update a copy:** read what changed upstream since the pin, apply it, and move the pin.
+- **Send a change upstream:** raise an issue on the upstream repo with the diff.
 
-A copy names what it was copied from, pinned to a commit, in its front matter:
+A session with the skill installed runs it by name. To install it on a claude.ai account, add this repo as a marketplace under Customize, then Plugins. In Claude Code on a machine:
 
-```yaml
-metadata:
-  credits:
-    - skill: unslop
-      url: "https://github.com/t-d-d/skills/blob/<commit>/skills/unslop/SKILL.md"
+```bash
+/plugin install vendor-skills --marketplace t-d-d/skills
 ```
 
-- The credit in `SKILL.md` covers the whole folder.
-- Keep the credits already in the file, and add yours above them. A skill that came here from another author then shows both in every copy, nearest first.
-- A `LICENSE` file beside a skill goes with the copy.
-
-### Fit it to the repo
-
-Change as little as the repo needs, so a diff against a later upstream version stays easy to read.
-
-- Rewrite in place only what upstream leaves for the repo, such as a "Running it here" section.
-- Put anything the repo adds in a section of its own, at the end.
-- Leave upstream's wording, order and line wrapping alone, even where you would write it differently. Send an improvement upstream instead.
-- Where the skill has a script, add its test to the repo's test command, and leave the folder out of the repo's lint and type checks.
-- List each change from upstream in the pull request.
-
-### Update a copy
-
-1. Find the copies: each has a `credits` block.
-2. Follow the first credit only. In a clone of that repo, `git diff <commit> main -- <path>` shows what changed since the pin. Where it shows nothing, leave the copy.
-3. Apply the changes to the copy, and keep the lines the repo changed.
-4. Move the pin to the commit you updated to.
-5. Open a pull request that lists each copy, the changes it took, and any it left out and why.
-
-Any local change the run finds outside the repo's own sections is a change to send upstream.
-
-### Send a change upstream
-
-Change the copy, and see it work in the repo. Then raise an issue on the upstream repo with the diff and what it fixed. A session does not push to another repo. When the change has merged upstream, move the copy's pin to that commit.
-
-A session that edits a copy needs to know this. Add one line to the repo's `CLAUDE.md` when it takes its first skill:
-
-```
-Before editing a skill that has a `credits` block, run the `vendor-skills` skill.
-```
+A session without it reads the file.
 
 ## Writing a skill for this repo
 
@@ -78,7 +46,6 @@ Before editing a skill that has a `credits` block, run the `vendor-skills` skill
 
 First:
 
-- `vendor-skills`, new.
 - `unslop` and `pr-description`, from the `common-skills` plugin in t-d-d/claude-plugins.
 - `stamped-tests`, from its plugin in t-d-d/claude-plugins, with its script and the script's tests. Its composite action is dropped: a workflow runs the repo's own copy of the script.
 - `fetch-ticket`, from governor's examples.

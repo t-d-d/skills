@@ -1,0 +1,16 @@
+{
+  "name": "t-d-d-skills",
+  "owner": { "name": "t-d-d" },
+  "metadata": {
+    "description": "Skills to copy into a repo. This marketplace installs the one that says how."
+  },
+  "plugins": [
+    {
+      "name": "vendor-skills",
+      "description": "Copy a skill from another repo into this one, update a copy, or send a change to a copy upstream.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/vendor-skills"]
+    }
+  ]
+}
