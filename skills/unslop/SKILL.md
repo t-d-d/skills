@@ -27,6 +27,18 @@ ASD-STE100 Simplified Technical English (a fixed approved vocabulary, one
 instruction per sentence, sentences under 20 words). A vocabulary
 constraint holds better than a style instruction does.
 
+Two rules for prose another session will act on, from pstack's own writing
+guidance:
+
+- **Label what you did not measure.** Each claim carries its evidence, or
+  says it is inferred or a guess, in the same sentence. A cause nobody
+  observed is a guess. In an issue or a comment, a count comes with the
+  command that produced it: the next session reads both as fact.
+- **Give each sentence one reading.** Keep "only" and "not" next to the
+  word they change. Give each "it", "this" and "which" one noun to point
+  at. Put the condition before the instruction. When editing a rule, leave
+  the text that did not change as it was.
+
 ## Patterns to detect and fix
 
 Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
