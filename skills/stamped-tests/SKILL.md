@@ -63,7 +63,7 @@ stamp audit                              # rerun fresh tasks, fail if a stamp di
 stamp list
 ```
 
-A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `env` or `tools` is not a list of strings.
+A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `env` or `tools` is not a list of strings, a task that is not an object, and a `stamp.config.json` that is not valid JSON. A command the script does not have prints the usage and exits 2.
 
 The script carries a format version that is part of every input hash. It rises only when the hashing or coverage rules change, and then every stamp goes stale once. An update of the script that changes neither leaves stamps fresh.
 
@@ -82,7 +82,7 @@ The script carries a format version that is part of every input hash. It rises o
    - `stamp` on PRs and manual dispatch: runs stale tasks under a trace, commits the stamps onto the same branch, then verifies. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets a traced, trusted run.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check --require-traced`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check --require-traced --require-author=stamp-bot`.
-   - `audit` nightly: reruns every task and compares the result with its stamp. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run. A task whose stamp reads stale or missing there fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
+   - `audit` nightly: reruns every task whose stamp is fresh, and fails if a rerun fails. Where a task names a `result` file, it prints a result that differs from the stamped one, and that alone does not fail the audit. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run. A task whose stamp reads stale or missing there fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
 
 ## Local stamps versus CI stamps
 
