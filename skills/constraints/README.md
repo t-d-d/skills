@@ -27,3 +27,12 @@ Before any code or test edit, and before it writes a constraint file.
   ```
 
 - Optional: a rule file, `.claude/rules/constraints.md`, whose `paths:` list the code trees. It reminds a session that opens a file there and has not run the skill.
+
+## Limits
+
+- A cloud session does not run the index command when the skill loads. It gets the command in its place, told to run it, and runs it with its own shell. The index then costs one more call.
+- The command reads the checkout the skill loaded from. A session that loads the skill in the main checkout and then works in a git worktree gets the main checkout's index, so a constraint file only the worktree's branch has is missing from it.
+
+## Its test
+
+`index.test.mjs` runs the index command from `SKILL.md` with bash, in a repo whose path holds a space, and checks that it prints one line per constraint file and leaves the shell where it was. Run it with `node --test .claude/skills/constraints/index.test.mjs` in a repo with a copy.
