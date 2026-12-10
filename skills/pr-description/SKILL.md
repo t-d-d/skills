@@ -97,13 +97,14 @@ Where an issue is delivered over several pull requests, only the closing
 one carries the table. The table describes the issue's state, not this
 pull request's part, so a cell may name a test that landed earlier, and
 then says which pull request landed it. A pull request that closes no
-issue has no table, and says so.
+issue has no table: it says so, and names in a line any test it adds.
 
 A check the pull request adds for its own reasons, such as a log sweep or
 a metric to watch, goes in a second table under the first, labelled
 "Beyond the issue". The label is a line above the table, not a section.
-Each row names the issue that will run it, because a row in a merged body
-schedules nothing. A criterion the issue does not carry goes there too.
+Each row gives the check and the issue that will run it, because a row in
+a merged body schedules nothing. A criterion the issue does not carry
+goes there too.
 
 `Green at` is one of:
 
