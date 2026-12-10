@@ -5,6 +5,9 @@ description: "Write or rewrite a pull request title and body that a reviewer can
 
 # Pull request description
 
+§ Running it here names, for this repo, what the sections below describe
+by purpose: its template, its readers, its records and its checks.
+
 ## Who reads it
 
 The person who merges, and anyone reading the repo's history afterwards.
@@ -23,6 +26,10 @@ change touched. Do not fill it from memory of the session. Read the diff
 once more before writing, and read the issue again: an issue edited after
 you picked it up changes what the pull request must meet.
 
+For the step line, read what the issue is part of: the parent its body
+names, its blockers, and the issues it blocks
+(`gh api repos/{owner}/{repo}/issues/<n>/dependencies/blocking`).
+
 ## Title
 
 Imperative and specific. It says what changes, and for whom. "Refuse a
@@ -35,9 +42,28 @@ the comments, and add no sections. Otherwise use the sections below, in
 this order. Aim for about 200 words before *Left for later*. Every
 sentence must make sense to someone who has not opened the diff.
 
-**Outcome.** Two or three sentences. What is true after merge that was not
-before, for a user, an agent or a developer. State the effect, not the
-diagnosis.
+**Outcome.** One sentence, two at most. Most readers skim, and this is
+the sentence they keep, so it carries both halves: what is true after merge
+that was not before, and what that buys. Keep the first sentence near 25
+words, and a second one shorter. State the effect, not the diagnosis, and
+leave how it works to *Adds / removes*. Where the change corrects a
+behaviour, name the old behaviour and the new one.
+
+What it buys is who gains, and what they no longer do, wait for or get
+wrong. "Cleaner" and "more consistent" name no gain. A fixed fault is its
+own gain, so do not say it twice. A change to tests, structure or tooling
+needs the gain most: its effect alone reads as churn.
+
+**Steps.** Where the issue is one step of longer work, add a paragraph of
+its own below that, two short sentences at most. It is a step when it has a
+parent issue or a native blocked-by link, when an open issue is blocked by
+it, or when it finishes what an earlier issue left for later. It names:
+
+- which step this is, and the issue the work started from;
+- the next step, and what is true once the last one merges;
+- anything this step alone leaves worse until then.
+
+An issue that stands alone gets none.
 
 **Adds / removes.** One line per thing the system gains or loses: a
 module, a route, a flag, a dependency, a permission, a stored item, a test
@@ -48,6 +74,11 @@ the complexity buys. Never "nothing" when a new mechanism exists.
 criteria, a design record, or the obvious approach, and why. A criterion
 met differently from its wording goes here, first. "Matches #N as written"
 when there is none.
+
+Found work done in this pull request goes here too: one line each,
+saying what was done and why the pull request would be wrong or
+incomplete without it. Found work that does not meet that test is an
+issue of its own, not a line here.
 
 **Closing keywords.** Only the `Closes #N` line at the top puts a closing
 word next to an issue number. GitHub matches close, fix or resolve plus
@@ -68,6 +99,10 @@ chose to test.
 - an issue number: nothing answers it yet, and that issue owns it. The
   number appears again under *Left for later*.
 
+Where the change corrects a behaviour, the row for it names the test and
+says that it failed on the old behaviour. A reader who has not opened the
+diff reads that to tell a correction from a new feature.
+
 A dash is not a value. Below the table, say what was not checked and why,
 one line each.
 
@@ -76,7 +111,9 @@ waits. "None" when there is nothing.
 
 ## Not in the body
 
-- The story of the work. No "failing test first" or "the review found".
+- The story of the work. No "failing test first" or "the review found". A
+  Verification row saying its test failed on the old behaviour is a fact
+  about the change, not the story.
 - Test counts, line numbers, commit hashes. A number goes in only when it
   changes what the reader decides.
 - A file list. The diff has it.
@@ -90,9 +127,12 @@ Run the `unslop` skill over the result.
 
 1. Could a reader who has not opened the diff say in one sentence what
    this adds to the system and what it costs?
-2. Is the first sentence of *Drift* the thing most likely to make the
+2. Does the first sentence of *Outcome*, read alone, say what changed and
+   why it is worth merging? Where this is a step, does the next line say
+   what follows it?
+3. Is the first sentence of *Drift* the thing most likely to make the
    person merging stop?
-3. Does every acceptance criterion appear in the table, and does every
+4. Does every acceptance criterion appear in the table, and does every
    row that is not green at merge say who checks it or which issue owns it?
 
 ## Example
@@ -102,9 +142,8 @@ An illustration of the shape, not a real pull request.
 > Closes #12
 >
 > ## Outcome
-> `report` can print JSON. A `--json` flag writes the same rows as one
-> JSON array, so scripts no longer parse the table. Without the flag the
-> output is unchanged.
+> `report --json` prints its rows as one JSON array, so a script no longer
+> parses the table.
 >
 > ## Adds / removes
 > - Adds the `--json` flag to `report`.
@@ -122,3 +161,29 @@ An illustration of the shape, not a real pull request.
 >
 > ## Left for later
 > None.
+
+A step's *Outcome*, from a pull request that changes only tests:
+
+> ## Outcome
+> The report tests build their rows with the report's own builder, so a
+> new column no longer needs a helper kept in step.
+>
+> This is step 2 of 3 from #40. After #42, a row with a missing column
+> fails the types in every report test, and until then one passes
+> unnoticed in four files.
+
+## Running it here
+
+Replace each line with this repo's own. Leave out a line the repo has
+nothing for.
+
+- **Template:** the pull request template's path, such as
+  `.github/pull_request_template.md`.
+- **Readers:** who merges, and any review that reads the body and not the
+  diff.
+- **Records:** what the repo calls its design records and written rules,
+  and where they are.
+- **Green at:** what answers a row at `merge`, such as the command CI runs
+  on a pull request, and at `deploy`, such as a check the deploy runs.
+- **More:** anything else a body here must carry, such as a preview link
+  for a changed page.
