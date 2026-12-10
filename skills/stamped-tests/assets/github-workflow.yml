@@ -1,0 +1,126 @@
+# Copy to .github/workflows/stamp.yml and adjust the lines marked ADJUST.
+#
+# Three jobs:
+#   stamp  pull requests and manual runs: run stale tasks under a trace, and
+#          commit the stamps to the same branch.
+#   gate   pushes to main: every stamp must be fresh, traced and committed by
+#          stamp-bot.
+#   audit  nightly: rerun every task with its stamp ignored, and fail if a
+#          stamp no longer reproduces.
+#
+# Each job runs the repo's own copy of stamp.mjs, the one a session runs.
+# stamp.test.mjs runs the named steps below, from the skill's copy of this
+# file (assets/github-workflow.yml). Change a step in both files.
+#
+# A manual run, from a laptop that cannot trace (macOS):
+#   gh workflow run stamp.yml --ref my-branch
+
+name: stamp
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+concurrency:
+  group: stamp-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  STAMP: .claude/skills/stamped-tests/stamp.mjs   # ADJUST: where the repo keeps the script
+  # A named runner reruns a stamp another runner wrote, so a stamp from a
+  # laptop is replaced by a traced one the first time its branch gets here.
+  STAMP_RUNNER: ci
+
+jobs:
+  stamp:
+    # A pull request from a fork gets a read-only token, so it cannot take a
+    # stamp commit. It is skipped here, and its author runs the tasks.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest   # ADJUST: a self-hosted runner must allow ptrace, for strace
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The branch itself, not the merge commit, so the stamp commit can be pushed.
+          ref: ${{ github.head_ref || github.ref_name }}
+          # A push made with the default token starts no workflow, so the stamp
+          # commit would sit on the pull request with no checks. Give a GitHub
+          # App token or a fine-grained token (contents: write) as
+          # STAMP_PUSH_TOKEN and the push starts this workflow again. That run
+          # finds every stamp fresh and commits nothing.
+          token: ${{ secrets.STAMP_PUSH_TOKEN || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc   # ADJUST
+      - run: npm ci                   # ADJUST: whatever the tasks need
+      - name: Install strace
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+      # The exit status is kept for the step after the commit, so the tasks
+      # that passed keep their stamps when another task failed.
+      - name: Run stale tasks
+        id: run
+        # ADJUST: secrets the tasks need, such as a model API key for evals
+        # env:
+        #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        run: |
+          status=0
+          node "$STAMP" run --strict || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: Commit stamps
+        if: always()
+        run: |
+          [ -d .stamps ] || exit 0
+          git add -A -- .stamps
+          if git diff --cached --quiet -- .stamps; then
+            echo "No stamp changed."
+            exit 0
+          fi
+          git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
+            commit -q -m "stamp: update stamps" -- .stamps
+          git push -q
+      - name: Report the run's status
+        env:
+          STATUS: ${{ steps.run.outputs.status }}
+        run: |
+          exit "${STATUS:-1}"
+      - name: Verify
+        run: node "$STAMP" check --require-traced
+
+  gate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the author check needs history
+      # A squash merge rewrites the author to the pull request's author. In a
+      # repo that squashes, drop --require-author here and make the stamp job
+      # a required check on pull requests.
+      - name: Check every stamp
+        run: node "$STAMP" check --require-traced --require-author=stamp-bot
+
+  audit:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc   # ADJUST
+      - run: npm ci                   # ADJUST
+      - name: Audit
+        run: node "$STAMP" audit
+      # Exploratory twins (fresh seeds, the newest model, the newest browser)
+      # go here as further steps. They report, and write no stamp.
