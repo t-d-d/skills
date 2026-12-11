@@ -36,7 +36,7 @@
 // traced `stamp.mjs run`. There it fails, so that it never passes having checked nothing. The
 // skill's README says how a repo with a copy runs it behind a stamp.
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -143,8 +143,13 @@ export function generate(seed) {
   const anyName = () => (used.length && rnd() < 0.4 ? near() : rnd() < 0.7 ? pick(names('f', 'd', 'l')) : pick(FRESH));
   const free = () => (used.length && rnd() < 0.3 ? near() : rnd() < 0.7 ? pick(FRESH) : pick(names('f', 'd', 'l')));
   const FOLDERS = [...new Set([...names('d'), ...FRESH.filter((f) => !/n\d/.test(f))])];
+  // Moves what is at `from`, and under it, to `to`. With no `to`, it is gone.
   const move = (from, to) => {
     const kind = kinds.get(from);
+    if (!to) {
+      for (const n of [...kinds.keys()]) if (n === from || n.startsWith(`${from}/`)) kinds.delete(n);
+      return;
+    }
     for (const n of [...kinds.keys()]) if (n === to || n.startsWith(`${to}/`)) kinds.delete(n);
     for (const n of [...kinds.keys()]) {
       if (n === from || n.startsWith(`${from}/`)) {
@@ -152,7 +157,7 @@ export function generate(seed) {
         kinds.delete(n);
       }
     }
-    if (kind && to) kinds.set(to, kind);
+    if (kind) kinds.set(to, kind);
   };
   const total = OPS.reduce((s, [, w]) => s + w, 0);
   const steps = [];
@@ -249,6 +254,13 @@ function driver(scriptFile) {
   const { steps, repo, out, originals, result } = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
   const inodes = new Map(Object.entries(originals).map(([ino, name]) => [Number(ino), name]));
   const relOf = (abs) => (abs === repo ? '' : abs.startsWith(`${repo}/`) ? abs.slice(repo.length + 1) : null);
+  // The scratch folder holds the repo and the folder outside it. A step whose path leads out
+  // of it, through `..` or a link, is not run, so no step touches anything else on the disk.
+  const base = path.dirname(repo);
+  const within = (abs) => abs === base || abs.startsWith(`${base}/`);
+  // A folder above the scratch folder may be passed through on the way into it.
+  const onWay = (abs) => within(abs) || abs === '/' || base.startsWith(`${abs}/`);
+  let escaped = false;
   const reads = new Set();
   const crossed = new Set();
   const throughRead = new Set();
@@ -274,8 +286,13 @@ function driver(scriptFile) {
   // Walks `p` from the folder the process is in, as the kernel does, with lstat alone. Records
   // each tracked link it crosses and each name it finds absent. Returns the path it reaches.
   const walk = (p, followLast, into, hops = { n: 0 }, from = cwd()) => {
-    if (from === null && !p.startsWith('/')) return null;
+    // In a removed folder the kernel finds nothing, and where `..` leads is not known here.
+    if (from === null && !p.startsWith('/')) {
+      escaped = true;
+      return null;
+    }
     let cur = p.startsWith('/') ? '/' : from;
+    if (!onWay(cur)) escaped = true;
     const parts = p.split('/');
     for (let i = 0; i < parts.length; i++) {
       const c = parts[i];
@@ -283,9 +300,14 @@ function driver(scriptFile) {
       if (c === '' || c === '.') continue;
       if (c === '..') {
         cur = path.posix.dirname(cur);
+        if (!onWay(cur)) escaped = true;
         continue;
       }
       const next = path.posix.join(cur, c);
+      if (!onWay(next) || (last && !within(next))) {
+        escaped = true;
+        return null;
+      }
       let st;
       try {
         st = fs.lstatSync(next);
@@ -307,6 +329,7 @@ function driver(scriptFile) {
       }
       cur = next;
     }
+    if (!within(cur)) escaped = true;
     return cur;
   };
   const touch = (abs) => {
@@ -322,10 +345,12 @@ function driver(scriptFile) {
   };
 
   for (const s of steps) {
+    escaped = false;
     if (s.op === 'read' || s.op === 'readout') {
       const p = s.op === 'readout' ? path.join(out, s.p) : spell(s.p);
       const via = new Set();
       const to = walk(p, true, via);
+      if (escaped) continue;
       for (const l of via) crossed.add(l);
       // A folder is not read, and a read that fails read nothing, so the links on its way
       // count only when the bytes came back.
@@ -338,51 +363,59 @@ function driver(scriptFile) {
     } else if (s.op === 'write' || s.op === 'append' || s.op === 'mkfile') {
       const p = spell(s.p);
       const to = walk(p, true, crossed);
+      if (escaped) continue;
       if (to) touch(to);
       const flag = { write: 'w', append: 'a', mkfile: 'wx' }[s.op];
       quiet(() => fs.writeFileSync(p, `@@NEW:${steps.indexOf(s)}@@\n`, { flag }));
     } else if (s.op === 'mkdir') {
       walk(spell(s.p), false, crossed);
+      if (escaped) continue;
       quiet(() => fs.mkdirSync(spell(s.p)));
     } else if (s.op === 'rm') {
       walk(spell(s.p), false, crossed);
+      if (escaped) continue;
       quiet(() => fs.rmSync(spell(s.p), { recursive: true, force: true }));
     } else if (s.op === 'rename' || s.op === 'hardlink') {
       const from = walk(spell(s.from), false, crossed);
       walk(spell(s.to), false, crossed);
+      if (escaped) continue;
       if (from) touch(from);
       quiet(() => (s.op === 'rename' ? fs.renameSync : fs.linkSync)(spell(s.from), spell(s.to)));
     } else if (s.op === 'out') {
       const from = walk(spell(s.p), false, crossed);
+      if (escaped) continue;
       if (from) touch(from);
       quiet(() => fs.renameSync(spell(s.p), path.join(out, s.k)));
     } else if (s.op === 'in') {
       walk(spell(s.p), false, crossed);
+      if (escaped) continue;
       quiet(() => fs.renameSync(path.join(out, s.k), spell(s.p)));
     } else if (s.op === 'swap') {
-      for (const n of [s.a, s.b]) {
-        const at = walk(spell(n), false, crossed);
-        if (at) touch(at);
-      }
+      const at = [s.a, s.b].map((n) => walk(spell(n), false, crossed));
+      if (escaped) continue;
+      for (const a of at) if (a) touch(a);
       const code = 'import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)';
       quiet(() => execFileSync('python3', ['-I', '-c', code, spell(s.a), spell(s.b)], { stdio: 'ignore' }));
     } else if (s.op === 'symlink') {
       walk(spell(s.p), false, crossed);
+      if (escaped) continue;
       quiet(() => {
         fs.symlinkSync(s.text, spell(s.p));
         madeLinks.set(fs.lstatSync(spell(s.p)).ino, s.text);
       });
     } else if (s.op === 'cd') {
-      const to = walk(spell(s.p), true, crossed);
+      walk(spell(s.p), true, crossed);
+      if (escaped) continue;
+      // The folder the next steps are spelled from changes only when the kernel moves there.
       quiet(() => {
         process.chdir(spell(s.p));
         logical = s.p;
       });
-      if (to === null) logical = s.p;
     } else if (s.op === 'restore' || s.op === 'git') {
       // Git reads a file before it writes over it, unless the file is the one its index
       // names there and nothing has changed it since. It reads `.gitignore` too.
       const p = s.op === 'restore' ? s.p : s.args.at(-1);
+      if (path.isAbsolute(p) || p.split('/').includes('..')) continue;
       const look = (rel) => {
         let st;
         try {
@@ -443,8 +476,20 @@ function listed(out, heading) {
   return items;
 }
 
+/** Runs a program without blocking, so cases run side by side. Resolves to its status and output. */
+function exec(file, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, options);
+    let out = '';
+    child.stdout?.on('data', (d) => (out += d));
+    child.stderr?.on('data', (d) => (out += d));
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, out }));
+  });
+}
+
 /** Runs `steps` as a task in a new scratch repo. Returns what was wrong, or null, and the run's output. */
-export function runCase(steps, { keep = false } = {}) {
+export async function runCase(steps, { keep = false } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
   const handles = [];
   try {
@@ -458,13 +503,8 @@ export function runCase(steps, { keep = false } = {}) {
       originals[fs.statSync(path.join(repo, f)).ino] = f;
     }
     fs.writeFileSync(scriptFile, JSON.stringify({ steps, repo, out: path.join(base, 'out'), originals, result }));
-    const r = spawnSync(process.execPath, [SCRIPT, 'run'], {
-      cwd: repo,
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH ?? '', HOME: base },
-    });
-    const out = `${r.stdout}${r.stderr}`;
-    if (!fs.existsSync(result) || /FAILED|UNSTABLE/.test(out)) throw new Error(`the driver did not finish:\n${out}`);
+    const { out } = await exec(process.execPath, [SCRIPT, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: base } });
+    if (!fs.existsSync(result) || /^(?:FAILED|UNSTABLE)\b/m.test(out)) throw new Error(`the driver did not finish:\n${out}`);
     const truth = JSON.parse(fs.readFileSync(result, 'utf8'));
     const undeclared = listed(out, /^ {4}READ BUT NOT DECLARED/);
     const probed = listed(out, /^ {4}(?:probed|PROBED) but absent/);
@@ -491,14 +531,14 @@ export function runCase(steps, { keep = false } = {}) {
 }
 
 /** Drops steps one at a time, keeping each drop after which the case still fails. */
-export function shrink(steps, fault) {
+export async function shrink(steps, fault) {
   let cur = steps;
   let last = fault;
   for (let changed = true; changed; ) {
     changed = false;
     for (let i = 0; i < cur.length; i++) {
       const fewer = cur.filter((_, j) => j !== i);
-      const r = runCase(fewer);
+      const r = await runCase(fewer);
       if (r.fault) {
         cur = fewer;
         last = r.fault;
@@ -621,6 +661,18 @@ export const KNOWN = [
 // the known faults on, a range of seeds can take this list's place.
 const SEEDS = [...Array.from({ length: 26 }, (_, i) => i + 1), 32, 213, 379, 567];
 
+// The seeds to run: the fixed list, or the range the environment names. A value that is not a
+// whole number fails the run, so a typo never passes having run nothing.
+function seeds() {
+  const first = process.env.STAMP_PROPERTY_SEED || undefined;
+  const count = process.env.STAMP_PROPERTY_CASES || undefined;
+  if (first === undefined && count === undefined) return SEEDS;
+  for (const [name, v, min] of [['STAMP_PROPERTY_SEED', first, 0], ['STAMP_PROPERTY_CASES', count, 1]]) {
+    if (v !== undefined && !(/^\d+$/.test(v) && Number(v) >= min)) throw new Error(`${name} must be a whole number of at least ${min}, not "${v}"`);
+  }
+  return Array.from({ length: Number(count ?? SEEDS.length) }, (_, i) => Number(first ?? 1) + i);
+}
+
 async function cases() {
   const { test, describe } = await import('node:test');
   const assert = (await import('node:assert/strict')).default;
@@ -634,105 +686,105 @@ async function cases() {
   const noPython = spawnSync('python3', ['-c', '']).status === 0 ? false : 'python3 is absent, and the case swaps two names';
   const skipFor = (steps) => skip || (steps.some((s) => s.op === 'swap') && noPython);
 
-  describe('trace.property: the trace is read soundly and exactly', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
-    test('strace can trace here, because no tracer is tracing this file', { skip }, () => {
-      assert.equal(tracer, 0, 'this file runs strace, which cannot trace a traced process: run its stamped task with --no-trace');
-    });
-
-    const { STAMP_PROPERTY_SEED: first, STAMP_PROPERTY_CASES: count } = process.env;
-    const seeds = first || count ? Array.from({ length: Number(count || SEEDS.length) }, (_, i) => Number(first || 1) + i) : SEEDS;
-    for (const seed of seeds) {
-      const steps = generate(seed);
-      test(`seed ${seed}: ${steps.length} steps`, { skip: tracer ? 'traced' : skipFor(steps) }, () => {
-        const r = runCase(steps);
-        if (!r.fault) return;
-        const small = shrink(steps, r.fault);
-        assert.fail(report(seed, small.steps, small.fault));
+  // The three groups run side by side, and so do the cases in each.
+  describe('trace.property', { concurrency: true }, () => {
+    describe('trace.property: the trace is read soundly and exactly', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
+      test('strace can trace here, because no tracer is tracing this file', { skip }, () => {
+        assert.equal(tracer, 0, 'this file runs strace, which cannot trace a traced process: run its stamped task with --no-trace');
       });
-    }
-  });
 
-  // The README gives the task a repo with a copy runs this file with. A run of it from inside
-  // that task would start it again, so the inner run leaves this case out.
-  describe('trace.property: the task in the README', () => {
-    const inner = Boolean(process.env.STAMP_PROPERTY_INNER);
-    test('stamps the file untraced on a few cases, and a traced run of it fails', { skip: inner ? 'run from the task itself' : tracer ? 'traced' : skip }, () => {
-      const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8');
-      const block = readme.split('## Running the property test')[1]?.match(/```json\n([\s\S]*?)```/)?.[1];
-      assert.ok(block, 'README.md gives the task in a json block under "Running the property test"');
-      const tasks = JSON.parse(block);
-      const [name] = Object.keys(tasks);
-      const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
-      try {
-        const repo = path.join(base, 'repo');
-        const skill = path.join(repo, '.claude/skills/stamped-tests');
-        fs.mkdirSync(skill, { recursive: true });
-        for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'README.md', 'SKILL.md']) fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
-        fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
-        fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks }, null, 2));
-        git(repo, ['init', '-q', '-b', 'main']);
-        git(repo, ['add', '-A']);
-        git(repo, ['-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start']);
-        const env = { PATH: process.env.PATH ?? '', HOME: base, STAMP_PROPERTY_INNER: '1', STAMP_PROPERTY_CASES: '2' };
-        const stamp = (...args) => {
-          const r = spawnSync(process.execPath, [path.join(skill, 'stamp.mjs'), ...args], { cwd: repo, encoding: 'utf8', env });
-          return { status: r.status, out: `${r.stdout}${r.stderr}` };
-        };
-        const traced = stamp('run', name);
-        assert.equal(traced.status, 1, traced.out);
-        assert.match(traced.out, /FAILED/);
-        assert.ok(!fs.existsSync(path.join(repo, '.stamps', `${name}.json`)), 'a traced run writes no stamp');
-        const r = stamp('run', name, '--no-trace');
-        assert.equal(r.status, 0, r.out);
-        assert.match(r.out, /STAMPED .*untraced/);
-        assert.equal(stamp('check', name).status, 0);
-      } finally {
-        fs.rmSync(base, { recursive: true, force: true });
+      for (const seed of seeds()) {
+        const steps = generate(seed);
+        test(`seed ${seed}: ${steps.length} steps`, { skip: tracer ? 'traced' : skipFor(steps) }, async () => {
+          const r = await runCase(steps);
+          if (!r.fault) return;
+          const small = await shrink(steps, r.fault);
+          assert.fail(report(seed, small.steps, small.fault));
+        });
       }
     });
-  });
 
-  describe('trace.property: known faults, each expected to fail', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
-    for (const k of KNOWN) {
-      test(k.name, { skip: tracer ? 'traced' : skipFor(k.steps), todo: 'known fault' }, () => {
-        const r = runCase(k.steps);
-        assert.equal(r.fault, null, r.fault && report('none', k.steps, r.fault));
+    // The README gives the task a repo with a copy runs this file with. A run of it from inside
+    // that task would start it again, so the inner run leaves this case out.
+    describe('trace.property: the task in the README', () => {
+      const inner = Boolean(process.env.STAMP_PROPERTY_INNER);
+      test('stamps the file untraced on a few cases, and a traced run of it fails', { skip: inner ? 'run from the task itself' : tracer ? 'traced' : skip }, async () => {
+        const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8');
+        const block = readme.split('## Running the property test')[1]?.match(/```json\n([\s\S]*?)```/)?.[1];
+        assert.ok(block, 'README.md gives the task in a json block under "Running the property test"');
+        const tasks = JSON.parse(block);
+        const [name] = Object.keys(tasks);
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
+        try {
+          const repo = path.join(base, 'repo');
+          const skill = path.join(repo, '.claude/skills/stamped-tests');
+          fs.mkdirSync(skill, { recursive: true });
+          for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'README.md', 'SKILL.md']) fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
+          fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
+          fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks }, null, 2));
+          git(repo, ['init', '-q', '-b', 'main']);
+          git(repo, ['add', '-A']);
+          git(repo, ['-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start']);
+          const env = { PATH: process.env.PATH ?? '', HOME: base, STAMP_PROPERTY_INNER: '1', STAMP_PROPERTY_CASES: '2' };
+          const stamp = (...args) => exec(process.execPath, [path.join(skill, 'stamp.mjs'), ...args], { cwd: repo, env });
+          const traced = await stamp('run', name);
+          assert.equal(traced.status, 1, traced.out);
+          assert.match(traced.out, /FAILED/);
+          assert.ok(!fs.existsSync(path.join(repo, '.stamps', `${name}.json`)), 'a traced run writes no stamp');
+          const r = await stamp('run', name, '--no-trace');
+          assert.equal(r.status, 0, r.out);
+          assert.match(r.out, /STAMPED .*untraced/);
+          assert.equal((await stamp('check', name)).status, 0);
+        } finally {
+          fs.rmSync(base, { recursive: true, force: true });
+        }
       });
-    }
+    });
 
-    // Reading the trace takes time that grows with the square of the renames. A trace of 4,000
-    // renames, from a real run, should take at most eight times as long to read as its first
-    // quarter: four times is linear, sixteen is the square.
-    test('reading a trace of many renames takes time linear in them', { skip: tracer ? 'traced' : skip, todo: 'known fault' }, () => {
-      const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
-      try {
-        const scriptFile = path.join(base, 'script.json');
-        const repo = makeRepo(base, scriptFile);
-        const result = path.join(base, 'result.json');
-        fs.writeFileSync(scriptFile, JSON.stringify({ steps: [{ op: 'renames', n: 4000 }], repo, out: path.join(base, 'out'), originals: {}, result }));
-        const log = path.join(base, 'trace.log');
-        const run = JSON.parse(fs.readFileSync(path.join(repo, 'stamp.config.json'), 'utf8')).tasks.t.run;
-        // The same strace stamp.mjs runs.
-        const r = spawnSync('strace', ['-f', '-qq', '-y', '-e', 'trace=%file,%process', '-o', log, 'sh', '-c', run], { cwd: repo });
-        assert.equal(r.status, 0);
-        const lines = fs.readFileSync(log, 'utf8').split('\n');
-        const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-        const quarter = lines.slice(0, renames[Math.floor(renames.length / 4)] + 1).join('\n');
-        const time = (text) => {
-          let best = Infinity;
-          for (let i = 0; i < 3; i++) {
-            const t = process.hrtime.bigint();
-            lib.parseTrace(text, repo);
-            best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
-          }
-          return best;
-        };
-        const small = time(quarter);
-        const whole = time(lines.join('\n'));
-        assert.ok(whole <= 8 * Math.max(small, 5), `4,000 renames took ${whole.toFixed(0)} ms to read, and 1,000 took ${small.toFixed(0)} ms`);
-      } finally {
-        fs.rmSync(base, { recursive: true, force: true });
+    describe('trace.property: known faults, each expected to fail', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
+      for (const k of KNOWN) {
+        test(k.name, { skip: tracer ? 'traced' : skipFor(k.steps), todo: 'known fault' }, async () => {
+          const r = await runCase(k.steps);
+          assert.equal(r.fault, null, r.fault && report('none', k.steps, r.fault));
+        });
       }
+
+      // Reading the trace takes time that grows with the square of the renames. A trace of 4,000
+      // renames, from a real run, should take at most eight times as long to read as its first
+      // quarter: four times is linear, sixteen is the square.
+      test('reading a trace of many renames takes time linear in them', { skip: tracer ? 'traced' : skip, todo: 'known fault' }, async () => {
+        const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
+        try {
+          const scriptFile = path.join(base, 'script.json');
+          const repo = makeRepo(base, scriptFile);
+          const result = path.join(base, 'result.json');
+          fs.writeFileSync(scriptFile, JSON.stringify({ steps: [{ op: 'renames', n: 4000 }], repo, out: path.join(base, 'out'), originals: {}, result }));
+          const log = path.join(base, 'trace.log');
+          const run = JSON.parse(fs.readFileSync(path.join(repo, 'stamp.config.json'), 'utf8')).tasks.t.run;
+          // The same strace stamp.mjs runs.
+          const r = await exec('strace', ['-f', '-qq', '-y', '-e', 'trace=%file,%process', '-o', log, 'sh', '-c', run], { cwd: repo });
+          assert.equal(r.status, 0);
+          const lines = fs.readFileSync(log, 'utf8').split('\n');
+          const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
+          const quarter = lines.slice(0, renames[Math.floor(renames.length / 4)] + 1).join('\n');
+          // The best of a few runs for the short trace, and one for the long one, which is slow
+          // where the fault is.
+          const time = (text, runs) => {
+            let best = Infinity;
+            for (let i = 0; i < runs; i++) {
+              const t = process.hrtime.bigint();
+              lib.parseTrace(text, repo);
+              best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+            }
+            return best;
+          };
+          const small = time(quarter, 3);
+          const whole = time(lines.join('\n'), 1);
+          assert.ok(whole <= 8 * Math.max(small, 5), `4,000 renames took ${whole.toFixed(0)} ms to read, and 1,000 took ${small.toFixed(0)} ms`);
+        } finally {
+          fs.rmSync(base, { recursive: true, force: true });
+        }
+      });
     });
   });
 }
@@ -740,6 +792,6 @@ async function cases() {
 if (process.argv[2] === '--driver') driver(process.argv[3]);
 else if (process.argv[2] === '--case') {
   // Reruns one printed case, keeps its scratch folder, and prints the run.
-  const r = runCase(JSON.parse(process.argv[3]), { keep: true });
+  const r = await runCase(JSON.parse(process.argv[3]), { keep: true });
   console.log(`${r.out}\n${r.fault ?? 'no fault'}\nscratch folder: ${r.base}`);
 } else await cases();
