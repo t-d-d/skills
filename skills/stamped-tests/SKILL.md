@@ -43,6 +43,7 @@ Coverage is re-verified on every full run, and a full run happens exactly when t
 - `env`: variable names whose values affect the result. Values are hashed, never stored.
 - `tools`: commands whose output pins a version (`node --version`, `npx playwright --version`).
 - `result`: optional file the task writes (scores, counts). It is copied into the stamp so drift shows up in the git diff. Exclude it from `inputs`.
+- `untraceable`: `true` for a task that cannot run under a trace, because it runs strace or a debugger itself and Linux gives a process one tracer. See § A task that cannot be traced.
 
 Stamps live in `.stamps/<task>.json` and are committed. Each holds the input hash, whether the run was traced, the date, the result, and a per-file hash manifest so `check` can say which file changed.
 
@@ -58,7 +59,7 @@ stamp check --require-traced             # CI gate: also reject untraced stamps
 stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp (whole name or email)
 stamp run                                # run stale tasks under a trace, write stamps
 stamp run eval-summaries --force
-stamp run --strict                       # also fail on probes, and refuse to stamp untraced (so no --no-trace)
+stamp run --strict                       # also fail on probes, and refuse to stamp untraced (so no --no-trace), except an untraceable task
 stamp audit                              # rerun fresh tasks, fail if a stamp disagrees or is stale or missing
 stamp list
 ```
@@ -114,6 +115,16 @@ This is the main operational cost of keeping results in git, so explain it when 
 ## Tracing needs Linux
 
 `strace` works on Linux, including most containers and cloud agent sessions. On macOS there is no practical equivalent without sudo and weakened system protection, so `run` there writes a stamp marked `"traced": false`. `check --require-traced` rejects those, and a later `run` on Linux re-executes them under a trace. So a Mac can do the cheap check and quick untraced iterations, and the stamp that main relies on comes from a traced run.
+
+## A task that cannot be traced
+
+Linux lets one tracer trace a process. A task that runs strace or a debugger itself fails under the trace `run` puts on it. Give such a task `"untraceable": true`, and only such a task.
+
+- `run` runs it with no trace on every platform, with and without `--strict`, and its stamp says `"untraceable": true` beside `"traced": false`.
+- `check --require-traced` takes that stamp, and `check` marks it `UNTRACEABLE` so a reader sees which stamps no trace stands behind. The key is part of the hash, so taking it out makes the stamp stale.
+- A task without the key is unchanged: a stamp written with `--no-trace` is still refused by `check --require-traced`.
+
+What it gives up: nothing checks the task's globs against what it reads, so a file the globs miss can change without making the stamp stale. Give such a task whole folders as `inputs`, not a guess at single files.
 
 Where the task's own tooling knows its dependency graph better than syscalls do, prefer that as a second source. Page tests are the main case: a dev server reads everything, so ask the bundler which modules a page imports. See `references/task-types.md`.
 
