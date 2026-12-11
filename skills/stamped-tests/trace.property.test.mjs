@@ -48,8 +48,8 @@
 // its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git
 // and strace, and skips where strace cannot trace. A step that swaps two names needs python3
 // with ctypes and a libc with renameat2, and a case with one skips where a trial swap in a
-// scratch folder fails. A step that runs a program needs `true` at /bin or /usr/bin, and a
-// case with one skips where neither holds it. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a
+// scratch folder fails. A step that runs a program needs a `true` at /bin or /usr/bin that
+// runs under another name, and a case with one skips where there is none. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a
 // case would skip the run fails instead and says why, since a stamp says the cases passed.
 //
 // strace cannot trace a process that is traced already, so this file cannot run inside a
@@ -74,7 +74,19 @@ const FILES = ['a.txt', 'b.txt', 'src/c.txt', 'src/deep/d.txt', 'shared/x', 'tmp
 // so only the exec shows the read. It holds no token: a run that ends well ran the file its
 // inode names.
 const TOOL = 'bin/tool';
-const TRUE = ['/bin/true', '/usr/bin/true'].find((f) => fs.existsSync(f));
+const TRUE = ['/bin/true', '/usr/bin/true'].find((f) => {
+  if (!fs.existsSync(f)) return false;
+  // It has to run under another name, which a multi-call binary such as busybox does not.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-tool-'));
+  try {
+    fs.copyFileSync(f, path.join(dir, 'tool'));
+    return spawnSync(path.join(dir, 'tool')).status === 0;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 // The task's scratch: a folder git ignores, which the config names under "scratch".
 const SCRATCH = 'tmp';
 const under = (rel) => rel === SCRATCH || rel.startsWith(`${SCRATCH}/`);
@@ -982,7 +994,7 @@ async function cases() {
   } catch {}
   const skip = !tracer && !lib.straceAvailable() ? 'strace is absent or cannot trace here' : false;
   const noPython = canSwap() ? false : 'python3 is absent or cannot swap two names, and the case swaps two names';
-  const noTool = TRUE ? false : 'there is no `true` to copy, and the case runs a program';
+  const noTool = TRUE ? false : 'no `true` here runs under another name, and the case runs a program';
   const skipFor = (steps) => skip || (steps.some((s) => s.op === 'swap') && noPython) || (steps.some((s) => s.op === 'run') && noTool);
   // The stamped task in the README sets STAMP_PROPERTY_NO_SKIP, since a stamp says the cases
   // passed. There a case that would skip fails the run instead. `npm test` leaves it unset.
