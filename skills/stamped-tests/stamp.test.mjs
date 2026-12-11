@@ -1012,10 +1012,10 @@ describe('stamp.mjs: the trace parser acts on names the task removes or renames'
     const root = repoAt({ 'out/x': 'o\n', 'staging/x': 's\n' });
     const t = parseTrace(
       [
-        `100 openat(AT_FDCWD<${root}>, "out/x", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3<${root}/out/x>`,
+        `100 openat(AT_FDCWD<${root}>, "out/y", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3<${root}/out/y>`,
         `101 renameat2(AT_FDCWD<${root}>, "out", AT_FDCWD<${root}>, "staging", RENAME_EXCHANGE) = 0`,
         `102 openat(AT_FDCWD<${root}>, "out/x", O_RDONLY) = 3<${root}/out/x>`,
-        `103 openat(AT_FDCWD<${root}>, "staging/x", O_RDONLY) = 3<${root}/staging/x>`,
+        `103 openat(AT_FDCWD<${root}>, "staging/y", O_RDONLY) = 3<${root}/staging/y>`,
       ].join('\n'),
       root,
       tracked(root),
