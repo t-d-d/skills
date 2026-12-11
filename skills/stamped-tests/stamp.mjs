@@ -290,11 +290,13 @@ function splitArgs(args) {
  * Renames, links and symlinks the task makes are followed by what each name holds. A file in
  * the tree before the run is a read when the task reads it under any name, whatever was
  * written or renamed there in between, unless what it reads is the task's own output. A file
- * moved away and back is the file it was. A file in a folder the task renamed is the file
- * under the folder's old name. A name the task removes holds nothing after, so a file made
- * there is the task's own, as is one an O_EXCL open makes, and a folder made there holds
- * nothing from before. A tracked file git writes holds what git tracks, so a read of it is a
- * read of the tracked file. An O_TMPFILE open reads nothing.
+ * moved away and back is the file it was. A rename with RENAME_EXCHANGE swaps what the two
+ * names hold. A file in a folder the task renamed is the file under the folder's old name. A
+ * name the task removes holds nothing after, so a file made there is the task's own, as is
+ * one an O_EXCL open makes, and a folder made there holds nothing from before. A folder the
+ * task makes is a write, so a probe of its name is answered. A tracked file git writes holds
+ * what git tracks, so a read of it is a read of the tracked file. An O_TMPFILE open reads
+ * nothing.
  *
  * A symlink inside the repo is followed too, as the files stand when the log is read, and a
  * `..` after it leads out of the folder it reaches, as the kernel takes it. A read through it
@@ -536,6 +538,28 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         if (!from || !to) continue;
         // Each call acts on the name itself, not on a link it names.
         const toRelPath = toRel(walk(dirOf(toDir), to, []));
+        // RENAME_EXCHANGE swaps the two names: each holds what the other held.
+        if (sys === 'renameat2' && /\bRENAME_EXCHANGE\b/.test(args[4] ?? '')) {
+          const fromRel = toRel(walk(dirOf(fromDir), from, []));
+          const heldFrom = fromRel === null ? OUTSIDE : content(fromRel);
+          const heldTo = toRelPath === null ? OUTSIDE : content(toRelPath);
+          // Two folders swapped swap what is under them too.
+          if (fromRel && toRelPath && fromRel !== toRelPath) {
+            const under = (d) => [...holds].filter(([k]) => k.startsWith(`${d}/`));
+            const fromUnder = under(fromRel);
+            const toUnder = under(toRelPath);
+            for (const [k] of [...fromUnder, ...toUnder]) holds.delete(k);
+            for (const [k, v] of fromUnder) holds.set(toRelPath + k.slice(fromRel.length), v);
+            for (const [k, v] of toUnder) holds.set(fromRel + k.slice(toRelPath.length), v);
+          }
+          for (const [name, held] of [[fromRel, heldTo], [toRelPath, heldFrom]]) {
+            if (!name || ALWAYS_IGNORED(name)) continue;
+            if (held === name) holds.delete(name);
+            else holds.set(name, held);
+            writes.add(name);
+          }
+          continue;
+        }
         let held;
         if (sys.startsWith('symlink')) held = { link: from };
         else {
@@ -591,9 +615,12 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         if (!ok) continue;
         const [dir, at] = MKDIR[sys];
         const name = str(at);
+        // A folder the task makes is its own and empty, and a probe of its name before is
+        // answered.
         const rel = name && toRel(walk(dirOf(dir), name, []));
-        // A folder the task makes is its own, and empty.
-        if (rel && !ALWAYS_IGNORED(rel)) holds.set(rel, OWN);
+        if (!rel || ALWAYS_IGNORED(rel)) continue;
+        holds.set(rel, OWN);
+        writes.add(rel);
         continue;
       }
 
