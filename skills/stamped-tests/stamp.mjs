@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 4;
+export const FORMAT = 5;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
@@ -212,6 +212,7 @@ const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 
 /** Decodes a string as strace prints it. A byte it will not show as itself is a C escape: é is \303\251. */
 export function unescapeStrace(s) {
+  if (!s.includes('\\')) return s;
   const bytes = [];
   for (let i = 0; i < s.length; i++) {
     if (s[i] !== '\\') {
@@ -272,45 +273,29 @@ function splitArgs(args) {
 
 /**
  * Reads the text of an `strace -f -y -e trace=%file,%process` log. Returns repo-relative
- * paths: reads (opened for reading, and not written by the task first), writes, and probes
- * (paths the task looked for that were not there), with a count of paths outside the repo.
+ * paths: reads (opened for reading, of content that was there before the task ran), writes,
+ * and probes (paths the task looked for that were not there), with a count of paths outside
+ * the repo.
  *
  * A read-write open of a file the task has not written is a read too, unless it truncates
  * the file or creates it. An open with O_CREAT and without O_EXCL may find the file there or
  * not, so `existed` says which paths were there before the run. Without it, every one was.
  *
- * A file renamed, linked or symlinked is followed: a read of the new name is a read of the
- * old one, so a file the task wrote and renamed is still its own output. A file moved away
- * and back is the file it was. An O_TMPFILE open reads nothing.
+ * Renames, links and symlinks the task makes are followed by what each name holds. A file in
+ * the tree before the run is a read when the task reads it under any name, whatever was
+ * written or renamed there in between, unless what it reads is the task's own output. A file
+ * moved away and back is the file it was. An O_TMPFILE open reads nothing.
  *
- * A symlink inside the repo is followed too, as the files stand when the log is read. A read
- * through it is a read of the link and of the file it reaches, whether the link is the file
- * itself or a folder on the way. When the link leads out of the repo, only the link is a read.
+ * A symlink inside the repo is followed too, as the files stand when the log is read, and a
+ * `..` after it leads out of the folder it reaches, as the kernel takes it. A read through it
+ * is a read of the link and of the file it reaches, whether the link is the file itself or a
+ * folder on the way. So is a chdir, an open of a folder and a readlink that crosses it, since
+ * the files read after them depend on where it points. When the link leads out of the repo,
+ * only the link is a read.
  */
-export function resolveLinks(root, rel) {
-  const links = [];
-  let parts = rel.split('/');
-  let done = [];
-  for (let hops = 0; parts.length > 0; ) {
-    const cur = [...done, parts[0]].join('/');
-    let text = null;
-    try {
-      if (fs.lstatSync(path.join(root, cur)).isSymbolicLink()) text = fs.readlinkSync(path.join(root, cur));
-    } catch {
-      // absent: the rest of the path is taken as written
-    }
-    if (text === null || ++hops > 40) {
-      done.push(parts.shift());
-      continue;
-    }
-    links.push(cur);
-    const abs = path.posix.resolve(root, ...done, text, ...parts.slice(1));
-    if (abs !== root && !abs.startsWith(`${root}/`)) return { path: null, links };
-    parts = abs === root ? [] : abs.slice(root.length + 1).split('/');
-    done = [];
-  }
-  return { path: done.join('/'), links };
-}
+const OWN = Symbol('written by the task');
+const GONE = Symbol('renamed away');
+const OUTSIDE = Symbol('from outside the repo');
 
 export function parseTrace(text, root, { existed = () => true } = {}) {
   const cwd = new Map();
@@ -318,7 +303,10 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
   const reads = new Set();
   const writes = new Set();
   const probes = new Set();
-  const aliases = new Map(); // a new name -> the repo path it holds, or null when outside the repo
+  // What each name the task renamed, linked or wrote holds: the path of a file that was there
+  // before the run, OWN, GONE, OUTSIDE, or a symlink the task made, as { dir, text }. A name
+  // not in the map holds what it held before the run.
+  const holds = new Map();
   let external = 0;
 
   const toRel = (abs) => {
@@ -326,28 +314,103 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     if (!abs.startsWith(`${root}/`)) return null;
     return abs.slice(root.length + 1);
   };
-  // The file a read of `rel` reaches, following renames and links. Null when it is outside the repo.
-  const target = (rel) => {
-    for (let hops = 0; aliases.has(rel) && hops < 40; hops++) rel = aliases.get(rel);
-    return rel;
+
+  // The disk does not change while the log is read, so each folder is listed once, and a
+  // folder its parent's listing lacks is not looked for.
+  const listed = new Map(); // a folder's rel -> its entries, name -> link text or null
+  const entriesOf = (dir) => {
+    if (listed.has(dir)) return listed.get(dir);
+    const slash = dir.lastIndexOf('/');
+    let entries = null;
+    if (dir === '' || entriesOf(slash < 0 ? '' : dir.slice(0, slash))?.has(dir.slice(slash + 1))) {
+      try {
+        entries = new Map();
+        for (const d of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+          entries.set(d.name, d.isSymbolicLink() ? fs.readlinkSync(path.join(root, dir, d.name)) : null);
+        }
+      } catch {
+        entries = null; // not a folder
+      }
+    }
+    listed.set(dir, entries);
+    return entries;
   };
+  // A link's text, null for anything else, or GONE when nothing is there.
+  const linkAt = (rel) => {
+    const slash = rel.lastIndexOf('/');
+    const v = entriesOf(slash < 0 ? '' : rel.slice(0, slash))?.get(rel.slice(slash + 1));
+    return v === undefined ? GONE : v;
+  };
+
+  // Where `p` leads from the folder `from`, as the kernel walks it: each folder on the way
+  // that is a link inside the repo is followed, and a `..` leaves the folder it reached. The
+  // last part is not followed. Each link crossed goes in `links`. `absent` says whether a
+  // folder on the way was missing, so nothing under it needs looking at.
+  let absent = false;
+  const walk = (from, p, links, hops = { n: 0 }) => {
+    absent = false;
+    if (!p.includes('..')) {
+      const flat = path.posix.resolve(from, p);
+      if (toRel(flat) === null) return flat;
+    }
+    let cur = p.startsWith('/') ? [] : from.split('/').filter(Boolean);
+    const parts = p.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const c = parts[i];
+      if (c === '' || c === '.') continue;
+      if (c === '..') {
+        cur.pop();
+        absent = false;
+        continue;
+      }
+      cur.push(c);
+      if (i === parts.length - 1) break;
+      if (absent) continue;
+      const rel = toRel(`/${cur.join('/')}`);
+      if (!rel) continue;
+      const link = linkAt(rel);
+      if (link === GONE) absent = true;
+      if (link === null || link === GONE || ++hops.n > 40) continue;
+      links.push(rel);
+      cur.pop();
+      const to = locate(walk(`/${cur.join('/')}`, link, links, hops), links, hops);
+      cur = to.split('/').filter(Boolean);
+    }
+    return `/${cur.join('/')}`;
+  };
+
+  // Follows the last part of `abs` too: a symlink the task made, or one on disk it left alone.
+  const locate = (abs, links, hops = { n: 0 }) => {
+    while (hops.n++ <= 40) {
+      const rel = toRel(abs);
+      if (!rel) return abs;
+      const v = holds.get(rel);
+      if (v !== undefined && typeof v !== 'object') return abs;
+      const dir = path.posix.dirname(abs);
+      if (v !== undefined) abs = walk(v.dir, v.text, links, hops);
+      else {
+        if (absent) return abs;
+        const link = linkAt(rel);
+        if (link === null || link === GONE) return abs;
+        links.push(rel);
+        abs = walk(dir, link, links, hops);
+      }
+    }
+    return abs;
+  };
+
+  // What a read of `rel` reads: the path of a file there before the run, or a symbol.
+  const content = (rel) => (holds.has(rel) ? holds.get(rel) : rel);
   const add = (f) => {
-    if (!writes.has(f) && !ALWAYS_IGNORED(f)) reads.add(f);
+    if (!ALWAYS_IGNORED(f)) reads.add(f);
   };
-  const read = (rel) => {
-    const t = target(rel);
-    if (t === null) return;
-    const r = resolveLinks(root, t);
-    for (const l of r.links) add(l);
-    if (r.path === null) external++;
-    else if (r.path !== '') add(r.path);
+  // A link the task made or renamed is its own, and no read.
+  const addLinks = (links) => {
+    for (const l of links) if (!holds.has(l)) add(l);
   };
-  // Where a write or a probe lands, through any symlink on the way.
-  const real = (rel) => resolveLinks(root, rel).path;
-  const probe = (rel) => {
-    const at = real(rel);
-    if (at === null) external++;
-    else if (at !== '' && !ALWAYS_IGNORED(at)) probes.add(at);
+  const readAt = (rel, held = content(rel)) => {
+    if (typeof held === 'string') add(held);
+    else if (held === OUTSIDE) external++;
   };
 
   for (const raw of text.split('\n')) {
@@ -374,6 +437,7 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       continue;
     }
     const isExec = sys === 'execve' || sys === 'execveat';
+    const isReadlink = sys === 'readlink' || sys === 'readlinkat';
     if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys]) continue;
 
     const args = splitArgs(argText);
@@ -393,21 +457,21 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       const from = str(fromPath);
       const to = str(toPath);
       if (!from || !to) continue;
-      const toAbs = path.posix.resolve(dirOf(toDir), to);
+      // Each call acts on the name itself, not on a link it names.
+      const toAbs = walk(dirOf(toDir), to, []);
       const toRelPath = toRel(toAbs);
-      if (toRelPath === null || toRelPath === '' || ALWAYS_IGNORED(toRelPath)) continue;
-      // A symlink's target is relative to the folder the link is in.
-      const fromAbs = sys.startsWith('symlink')
-        ? path.posix.resolve(path.posix.dirname(toAbs), from)
-        : path.posix.resolve(dirOf(fromDir), from);
-      const fromRel = toRel(fromAbs);
-      const held = fromRel === null ? null : target(fromRel);
-      // A file moved away and back holds what it held before, so a read of it is still a read.
-      if (held === toRelPath) aliases.delete(toRelPath);
+      let held;
+      if (sys.startsWith('symlink')) held = { dir: path.posix.dirname(toAbs), text: from };
       else {
-        aliases.set(toRelPath, held);
-        writes.add(toRelPath);
+        const fromRel = toRel(walk(dirOf(fromDir), from, []));
+        held = fromRel === null ? OUTSIDE : content(fromRel);
+        if (sys.startsWith('rename') && fromRel) holds.set(fromRel, GONE);
       }
+      if (!toRelPath || ALWAYS_IGNORED(toRelPath)) continue;
+      // A file moved away and back holds what it held before.
+      if (held === toRelPath) holds.delete(toRelPath);
+      else holds.set(toRelPath, held);
+      writes.add(toRelPath);
       continue;
     }
 
@@ -415,21 +479,34 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     const isAt = /^(?:AT_FDCWD|-?\d+)(?:<.*>)?$/.test(args[0]);
     const p = str(isAt ? 1 : 0);
     if (!p) continue;
-    const abs = path.posix.resolve(dirOf(isAt ? 0 : -1), p);
+    const links = [];
+    const parent = walk(dirOf(isAt ? 0 : -1), p, links);
+    // readlink reads the link it names; every other call here goes through it.
+    const abs = isReadlink ? parent : locate(parent, links);
 
     if (sys === 'chdir') {
-      if (ok) cwd.set(pid, abs);
+      if (ok) {
+        cwd.set(pid, abs);
+        addLinks(links);
+      }
       continue;
     }
     const rel = toRel(abs);
     if (rel === null) {
+      if (ok) addLinks(links);
       external++;
       continue;
     }
     if (rel === '' || ALWAYS_IGNORED(rel)) continue;
 
-    if (isExec) {
-      if (ok) read(rel);
+    if (isReadlink) {
+      if (ok) addLinks([...links, rel]);
+      else if (errno === 'ENOENT') probes.add(rel);
+    } else if (isExec) {
+      if (ok) {
+        addLinks(links);
+        readAt(rel);
+      }
     } else if (OPEN.has(sys)) {
       const flags = sys === 'creat' ? 'O_WRONLY|O_CREAT|O_TRUNC' : argText;
       const has = (f) => new RegExp(`\\bO_${f}\\b`).test(flags);
@@ -437,18 +514,26 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       if (has('TMPFILE')) continue;
       const writeIntent = ['WRONLY', 'RDWR', 'CREAT', 'TRUNC', 'APPEND'].some(has);
       if (ok) {
-        if (has('DIRECTORY')) continue;
-        const readIntent = !has('WRONLY') && !has('TRUNC') && !(has('CREAT') && has('EXCL'));
+        // A link crossed on the way to a folder, or to a file read, is read. One crossed only
+        // to write a file is not: where the output went is the task's own business.
+        if (has('DIRECTORY')) {
+          addLinks(links);
+          continue;
+        }
         // A read-write open with O_CREAT reads what was there only if something was.
-        const at = real(rel);
-        if (readIntent && (!has('CREAT') || writes.has(target(rel)) || writes.has(at) || existed(at ?? rel))) read(rel);
+        const held = holds.has(rel) ? holds.get(rel) : has('CREAT') && !existed(rel) ? GONE : rel;
+        const readIntent = !has('WRONLY') && !has('TRUNC') && !(has('CREAT') && has('EXCL'));
+        if (readIntent) {
+          addLinks(links);
+          readAt(rel, held);
+        }
         if (writeIntent) {
           writes.add(rel);
-          if (at !== null && at !== rel) writes.add(at);
-          if (has('TRUNC')) aliases.delete(rel);
+          // Writing over what was there, or where nothing was, makes it the task's own.
+          if (has('TRUNC') || held === GONE) holds.set(rel, OWN);
         }
-      } else if (errno === 'ENOENT' && !writeIntent) probe(rel);
-    } else if (errno === 'ENOENT') probe(rel);
+      } else if (errno === 'ENOENT' && !writeIntent) probes.add(rel);
+    } else if (errno === 'ENOENT') probes.add(rel);
   }
   for (const w of writes) probes.delete(w);
   return { reads, writes, probes, external };

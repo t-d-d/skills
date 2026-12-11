@@ -126,7 +126,7 @@ State these limits to the user when setting the tier up, because they decide wha
 - **Stat-only checks** of existing files are not treated as reads.
 - **An ignored file opened read-write that may create it**, as SQLite opens a database, is taken as the task's own output. A file git tracks, or sees as untracked and not ignored, is a read.
 - **Files outside the repo** are ignored, on the basis that `tools` pins them.
-- **Symlinks** are followed as they stand when the run ends. A read through a link inside the repo is a read of the link and of the repo file it reaches, so declare both. A link is hashed by where it points, and by the file's bytes when it reaches a file. A link that leads out of the repo is a read of the link only.
+- **Symlinks** are followed as they stand when the run ends. A read through a link inside the repo is a read of the link and of the repo file it reaches, so declare both. So is a `cd` into a linked folder, an open of one, and a `readlink` or `realpath` of one, as Node does to load a module. A `..` after a linked folder leads out of the folder the link reaches, as the kernel takes it. A link is hashed by where it points, and by the file's bytes when it reaches a file. A link that leads out of the repo is a read of the link only.
 - **Nondeterminism.** A flaky pass gets frozen. Only `audit` finds this.
 
 ## Keeping it honest
