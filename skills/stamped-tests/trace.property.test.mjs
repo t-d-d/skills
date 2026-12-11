@@ -726,11 +726,13 @@ async function cases() {
       }
     });
 
-    // The README gives the task a repo with a copy runs this file with. A run of it from inside
-    // that task would start it again, so the inner run leaves this case out.
+    // The README gives the task a repo with a copy runs this file with. A copy has no README,
+    // since the vendor-skills procedure leaves it out, so there this case skips. The scratch repo
+    // it builds is such a copy, so the run it makes there is the run a copying repo makes, and
+    // that run skips this case too rather than start it again.
     describe('trace.property: the task in the README', () => {
-      const inner = Boolean(process.env.STAMP_PROPERTY_INNER);
-      test("passes the example workflow's run and check steps on a few cases, and fails a traced run without its key", { skip: inner ? 'run from the task itself' : tracer ? 'traced' : skip }, async () => {
+      const noReadme = fs.existsSync(path.join(HERE, 'README.md')) ? false : "it checks this repo's README, and a copy has none";
+      test("passes the example workflow's run and check steps on a few cases, and fails a traced run without its key", { skip: noReadme || (tracer ? 'traced' : skip) }, async () => {
         const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8');
         const block = readme.split('## Running the property test')[1]?.match(/```json\n([\s\S]*?)```/)?.[1];
         assert.ok(block, 'README.md gives the task in a json block under "Running the property test"');
@@ -741,8 +743,9 @@ async function cases() {
         try {
           const repo = path.join(base, 'repo');
           const skill = path.join(repo, '.claude/skills/stamped-tests');
+          // A copy as the procedure makes one: the skill's folder without its README.
           fs.mkdirSync(path.join(skill, 'assets'), { recursive: true });
-          for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'README.md', 'SKILL.md', 'assets/github-workflow.yml']) {
+          for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'SKILL.md', 'assets/github-workflow.yml']) {
             fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
           }
           fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
@@ -752,7 +755,7 @@ async function cases() {
           git(repo, ['init', '-q', '-b', 'main']);
           git(repo, ['add', '-A']);
           git(repo, ['-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start']);
-          const env = { PATH: process.env.PATH ?? '', HOME: base, STAMP_PROPERTY_INNER: '1', STAMP_PROPERTY_CASES: '2' };
+          const env = { PATH: process.env.PATH ?? '', HOME: base, STAMP_PROPERTY_CASES: '2' };
 
           // Without the key the task runs under a trace, and the file fails there.
           const traced = await exec(process.execPath, [path.join(skill, 'stamp.mjs'), 'run', name], { cwd: repo, env });
