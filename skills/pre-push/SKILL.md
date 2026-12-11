@@ -87,40 +87,43 @@ Every finding ends one of three ways:
   nobody reads it as declined. A finding that exists only in a pull
   request body is lost at merge.
 
-If you fixed code, commit## 4. Push
+If you fixed code, commit the fixes and run the check command again.
+If that second run of the check command fails, and the fix it needs
+changes the design rather than a line or two, that fix goes back through
+the review.
+
+## 4. Push
 
 Run `git fetch origin main`. If it fails, run it again, up to three
 tries in all. If the third try fails, stop: do not push, and report the
 fetch's error.
 
 After a fetch that succeeded, run `git merge-base --is-ancestor
-origin/main HEAD` as a separate command with no `git push` in it. A
-failed fetch also exits 1, so read this test only after a fetch that
-succeeded. Exit 0 means main has not moved: go on to the push. Exit 1
-means it moved: go back to step 1 and merge it in. Then, if the new
-commits from main touch any file your diff touches, or the merge had
-conflicts, run step 2 and step 3 again, the checks and the review. If
-they touch no such file, skip both and come back here.
+origin/main HEAD` as a separate command with no `git push` in it. Read
+this test only after a fetch that succeeded: a failed fetch leaves
+`origin/main` where it was. Exit 0 means main has not moved: go on to
+the push. Exit 1 means it moved: go back to step 1 and merge it in.
+Then, if the new commits from main touch any file your diff touches, or
+the merge had conflicts, run step 2 and step 3 again, the checks and the
+review. If they touch no such file, skip both. Either way, come back to
+the start of this step.
 
-Then, in this order:
+Then push, in this order:
 
-1. If the pull request is already open, set it to draft.
-2. Push the branch. Never push to main.
-3. If you set it to draft, set it back to ready. Do that once every run
-   you started on the branch is green at the head you pushed, and, where
-   the pull request check runs on a draft, once that check is green too.
-   Where the check does not run on a draft, or no check runs on the pull
-   request, the runs you started are all you wait for. Where you started
-   none either, set it ready straight after the push.
+- **Draft:** if the pull request is already open and ready, set it to
+  draft.
+- **Push** the branch. Never push to main.
+- **Ready:** if the pull request is open and in draft, set it back to
+  ready. Do that once every run you started on the branch is green at
+  the head you pushed, and, where the pull request check runs on a
+  draft, once that check is green too. Where the check does not run on a
+  draft, or no check runs on the pull request, the runs you started are
+  all you wait for, and where § Running it here does not say, take it
+  that the check does not run on a draft. Where you started no run
+  either, set it ready straight after the push.
 
-The session does not end with its pull request in draft. If a run stays
-red and you cannot fix it, set the pull request ready and say in it
-which run is red and why.
-
-thing your diff touches. If the pull
-request is already open, set it to draft before you push, and back to
-ready once every run step 5 waits for is green. Then push the branch.
-Never push to main.
+The session does not end with its pull request in draft, even when it
+stops on a run it cannot make green.
 
 ## 5. Raise the pull request
 
