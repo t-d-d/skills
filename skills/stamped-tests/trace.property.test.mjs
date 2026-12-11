@@ -24,7 +24,9 @@
 //
 // A failing case is cut down by dropping steps one at a time, then printed with its seed and
 // the command that reruns it: `node trace.property.test.mjs --case '<steps>'`, which keeps the
-// scratch repo and prints where it is.
+// scratch repo and prints where it is. The command names STAMP_PROPERTY_SCRIPT where it was
+// set. A shorter case that cannot be run is not kept, and the report counts such cases and
+// prints what the first said. A case that cannot be run at all is reported as it is.
 //
 // Run plainly, it takes a fixed list of seeds, so a pass means the same each time. Set
 // STAMP_PROPERTY_CASES, STAMP_PROPERTY_SEED or both to run that many seeds from that one in
@@ -548,6 +550,9 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     const extraProbes = ranGit ? [] : probed.filter((f) => !truth.probes.includes(f));
     if (extraProbes.length) faults.push(`exact: listed as probed and not looked for: ${extraProbes.join(', ')}`);
     return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
+  } catch (e) {
+    if (keep) e.message += `\nscratch folder: ${base}`;
+    throw e;
   } finally {
     for (const h of handles) fs.closeSync(h);
     if (!keep) fs.rmSync(base, { recursive: true, force: true });
@@ -561,13 +566,16 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
 export async function shrink(steps, fault, script = SCRIPT) {
   let cur = steps;
   let last = fault;
-  let unrun = 0;
+  const unrun = { count: 0, first: null };
   for (let changed = true; changed; ) {
     changed = false;
     for (let i = 0; i < cur.length; i++) {
       const fewer = cur.filter((_, j) => j !== i);
-      const r = await runCase(fewer, { script }).catch(() => null);
-      if (!r) unrun++;
+      const r = await runCase(fewer, { script }).catch((e) => {
+        unrun.count++;
+        unrun.first ??= e.message;
+        return null;
+      });
       if (r?.fault) {
         cur = fewer;
         last = r.fault;
@@ -580,12 +588,19 @@ export async function shrink(steps, fault, script = SCRIPT) {
 }
 
 // A word for the shell, in single quotes.
-const quote = (w) => `'${w.replaceAll("'", "'\\''")}'`;
+export const quote = (w) => `'${w.replaceAll("'", "'\\''")}'`;
 
-export const report = (seed, steps, fault, script = SCRIPT, unrun = 0) =>
+// The report of a failing case. `unrun` counts the shorter cases that could not be run while
+// cutting it down, and holds what the first of them said.
+export const report = (seed, steps, fault, script = SCRIPT, unrun = { count: 0, first: null }) =>
   [
     `seed ${seed}: ${fault}`,
-    ...(unrun ? [`${unrun} shorter case${unrun === 1 ? '' : 's'} could not be run, so ${unrun === 1 ? 'it was' : 'they were'} not kept`] : []),
+    ...(unrun.count
+      ? [
+          `${unrun.count} shorter case${unrun.count === 1 ? '' : 's'} could not be run, so ${unrun.count === 1 ? 'it was' : 'they were'} not kept. The first said:`,
+          ...unrun.first.trimEnd().split('\n').map((l) => `    ${l}`),
+        ]
+      : []),
     'cut down to:',
     ...steps.map((s, i) => `  ${i + 1}. ${show(s)}`),
     `to rerun it: ${script === path.join(HERE, 'stamp.mjs') ? '' : `STAMP_PROPERTY_SCRIPT=${quote(script)} `}node ${quote(SELF)} --case ${quote(JSON.stringify(steps))}`,
@@ -855,8 +870,8 @@ async function cases() {
           const kept = [{ op: 'read', p: 'b.txt' }];
           assert.match(failure, /^seed planted: sound: /);
           assert.ok(failure.includes(`cut down to:\n  1. ${show(kept[0])}\n`), failure);
-          assert.ok(failure.includes('1 shorter case could not be run'), failure);
-          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT='${planted}' node '${SELF}' --case '${JSON.stringify(kept)}'`), failure);
+          assert.ok(failure.includes('1 shorter case could not be run, so it was not kept. The first said:\n    the driver did not finish:\n    FAILED  t (planted)'), failure);
+          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT=${quote(planted)} node ${quote(SELF)} --case '${JSON.stringify(kept)}'`), failure);
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });
         }
@@ -872,8 +887,8 @@ async function cases() {
           const failure = await check('planted', steps, planted);
           assert.match(failure ?? '', /^seed planted: the case could not be run: the driver did not finish:\nFAILED {2}t \(planted\)/);
           assert.ok(failure.includes(`cut down to:\n  1. ${show(steps[0])}\n`), failure);
-          const quoted = `'${planted.replaceAll("'", "'\\''")}'`;
-          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT=${quoted} node '${SELF}' --case '${JSON.stringify(steps)}'`), failure);
+          assert.ok(planted.includes("'"), 'the folder name holds a quote');
+          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT='${planted.replaceAll("'", "'\\''")}' node ${quote(SELF)} --case '${JSON.stringify(steps)}'`), failure);
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });
         }
@@ -930,7 +945,12 @@ async function cases() {
 
 if (process.argv[2] === '--driver') driver(process.argv[3]);
 else if (process.argv[2] === '--case') {
-  // Reruns one printed case, keeps its scratch folder, and prints the run.
-  const r = await runCase(JSON.parse(process.argv[3]), { keep: true });
-  console.log(`${r.out}\n${r.fault ?? 'no fault'}\nscratch folder: ${r.base}`);
+  // Reruns one printed case, keeps its scratch folder, and prints the run, or why it could not run.
+  try {
+    const r = await runCase(JSON.parse(process.argv[3]), { keep: true });
+    console.log(`${r.out}\n${r.fault ?? 'no fault'}\nscratch folder: ${r.base}`);
+  } catch (e) {
+    console.log(`the case could not be run: ${e.message}`);
+    process.exitCode = 1;
+  }
 } else await cases();
