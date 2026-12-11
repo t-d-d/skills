@@ -111,19 +111,26 @@ the start of this step.
 Then push, in this order:
 
 - **Draft:** if the pull request is already open and ready, set it to
-  draft.
+  draft. If it is open and already in draft, leave it in draft: its
+  owner may be holding it. Do not set it ready in this step, and say in
+  your reply that you left it in draft.
 - **Push** the branch. Never push to main.
-- **Ready:** if the pull request is open and in draft, set it back to
-  ready. Do that once every run you started on the branch is green at
-  the head you pushed, and, where the pull request check runs on a
-  draft, once that check is green too. Where the check does not run on a
-  draft, or no check runs on the pull request, the runs you started are
-  all you wait for, and where § Running it here does not say, take it
-  that the check does not run on a draft. Where you started no run
-  either, set it ready straight after the push.
+- **Description:** if the pull request is open, run the `pr-description`
+  skill over the final diff and update its title and body, while it is
+  still in draft. A review that starts on ready then reads the new
+  description.
+- **Ready:** if you set the pull request to draft in this step, set it
+  back to ready. This is the last thing the step does. Do it once every
+  run you started on the branch is green at the head you pushed, and,
+  where the pull request check runs on a draft, once that check is green
+  too. Where the check does not run on a draft, or no check runs on the
+  pull request, the runs you started are all you wait for, and where
+  § Running it here does not say, take it that the check does not run
+  on a draft. Where you started no run either, set it ready straight
+  after the description.
 
-The session does not end with its pull request in draft, even when it
-stops on a run it cannot make green.
+The session does not end with a pull request it set to draft still in
+draft, even when it stops on a run it cannot make green.
 
 ## 5. Raise the pull request
 
@@ -131,8 +138,8 @@ stops on a run it cannot make green.
 - Raise it only once every run you started on the branch is green at the
   head you raise. A red run is a fix and a re-run, a cancelled one is a
   re-run, and a new push needs its runs again.
-- Title and body: the `pr-description` skill. On an existing pull request,
-  run it again over the final diff.
+- Title and body: the `pr-description` skill. An existing pull request
+  had its description rewritten in step 4, before it was set ready.
 - Confirm the pull request is mergeable. Where a check runs on the pull
   request, wait for it. If it is red, fix it and push again. Finish only
   when it is green.
@@ -153,7 +160,8 @@ nothing for.
   runs on a pull request. Also whether it runs on a draft.
 - **Draft and ready:** how a session sets an open pull request to draft
   and back to ready, such as a REST call where `gh pr ready` is refused.
-  The session sets it ready before it ends, as step 4 says.
+  The session sets ready, before it ends, a pull request it set to
+  draft, as step 4 says.
 - **Who merges:** such as the owner, or a review that merges what passes.
 - **More:** anything else a push here needs, such as a run to start on
   the branch, or another way a finding may end.
