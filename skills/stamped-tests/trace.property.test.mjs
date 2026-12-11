@@ -14,10 +14,16 @@
 //   freed and reused, and an inode number names one file. Git reads a file before it writes
 //   over it when the file's inode, times or name differ from git's index; the driver uses the
 //   inode at the time to say which file that was.
+// - After each step the driver looks at every name from before the run with lstat. A name
+//   that is gone, or holds another inode, was changed by that step, and so was a file or a
+//   link whose change time or link count differs.
 //
-// Two properties, on every case:
-// - Sound: each file from before the run that the task read, and each tracked link a read went
-//   through, is listed as read but not declared, so the task gets no stamp.
+// Three properties, on every case:
+// - The rule: a task that changed anything from before the run gets no stamp, and the script
+//   names a path the first such step changed. A task that changed nothing is not refused.
+// - Sound: where the task changed nothing, each file from before the run that it read, and
+//   each tracked link a read went through, is listed as read but not declared, so the task
+//   gets no stamp.
 // - Exact: each file listed as read is one the task read or went through, and each path
 //   listed as probed is one the task looked for and found absent. Git looks for files of its
 //   own, so a case that runs git is held to the first half alone.
@@ -58,6 +64,8 @@ const FILES = ['a.txt', 'b.txt', 'src/c.txt', 'src/deep/d.txt', 'shared/x', 'tmp
 const LINKS = { lnk: './././././././././shared/x', web: './././././././././././././shared' };
 const LINK_MIN = Math.min(...Object.values(LINKS).map((t) => t.length));
 const TRACKED = ['a.txt', 'b.txt', 'src', 'src/c.txt', 'src/deep', 'src/deep/d.txt', 'shared', 'shared/x', 'lnk', 'web'];
+// Every name in the repo before the run: the files, the links and the folders above them.
+const FOLDERS_BEFORE = [...new Set(FILES.flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))))];
 const token = (name) => `@@ORIG:${name}@@`;
 const TOKENS = /@@ORIG:([^@]+)@@/g;
 // The one input. No step touches it, nor `.gitignore` or the config.
@@ -128,12 +136,24 @@ const OPS = [
 /**
  * A script of one to eight steps. The generator keeps a rough idea of which names hold what,
  * only so that most steps name something there. What the steps really do is the kernel's.
+ *
+ * A task that changes what was there before the run is refused at its first such call, and
+ * nothing after that call is read. So half the seeds make a careful script, whose steps
+ * remove, rename and write only names the task made, and read anything. Most of those get as
+ * far as the checks on what was read.
  */
 export function generate(seed) {
   const rnd = prng(seed);
   const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
   const kinds = new Map([...FILES.map((f) => [f, 'f']), ...Object.keys(LINKS).map((l) => [l, 'l'])]);
   for (const f of FILES) for (let d = path.posix.dirname(f); d !== '.'; d = path.posix.dirname(d)) kinds.set(d, 'd');
+  const careful = rnd() < 0.5;
+  const old = new Set(kinds.keys());
+  // A name the task made, or one nothing is at yet.
+  const made = () => {
+    const mine = [...kinds.keys()].filter((n) => !old.has(n));
+    return mine.length && rnd() < 0.7 ? pick(mine) : pick(FRESH);
+  };
   const slots = new Map();
   const names = (...ks) => [...kinds].filter(([, k]) => ks.includes(k)).map(([n]) => n);
   // Names earlier steps used, and what sits under them, so that a step often acts on what
@@ -144,8 +164,8 @@ export function generate(seed) {
     const under = names('f', 'd', 'l').filter((m) => m.startsWith(`${n}/`));
     return under.length && rnd() < 0.5 ? pick(under) : n;
   };
-  const anyName = () => (used.length && rnd() < 0.4 ? near() : rnd() < 0.7 ? pick(names('f', 'd', 'l')) : pick(FRESH));
-  const free = () => (used.length && rnd() < 0.3 ? near() : rnd() < 0.7 ? pick(FRESH) : pick(names('f', 'd', 'l')));
+  const anyName = () => (careful ? made() : used.length && rnd() < 0.4 ? near() : rnd() < 0.7 ? pick(names('f', 'd', 'l')) : pick(FRESH));
+  const free = () => (careful ? made() : used.length && rnd() < 0.3 ? near() : rnd() < 0.7 ? pick(FRESH) : pick(names('f', 'd', 'l')));
   const FOLDERS = [...new Set([...names('d'), ...FRESH.filter((f) => !/n\d/.test(f))])];
   // Moves what is at `from`, and under it, to `to`. With no `to`, it is gone.
   const move = (from, to) => {
@@ -171,7 +191,7 @@ export function generate(seed) {
     const op = OPS.find(([, w]) => (r -= w) < 0)[0];
     if (op === 'read') steps.push({ op, p: rnd() < 0.85 ? pick(names('f', 'l')) : anyName() });
     else if (op === 'write' || op === 'append') {
-      const p = rnd() < 0.5 ? pick(names('f', 'l')) : pick(FRESH);
+      const p = careful ? made() : rnd() < 0.5 ? pick(names('f', 'l')) : pick(FRESH);
       if (!kinds.has(p)) kinds.set(p, 'f');
       steps.push({ op, p });
     } else if (op === 'mkfile') {
@@ -213,9 +233,9 @@ export function generate(seed) {
       if (!kinds.has(p)) kinds.set(p, 'l');
       steps.push({ op, text, p });
     } else if (op === 'hardlink') {
-      const from = pick(names('f', 'l'));
+      const from = careful ? made() : pick(names('f', 'l'));
       const to = free();
-      if (!kinds.has(to)) kinds.set(to, kinds.get(from));
+      if (!kinds.has(to) && kinds.has(from)) kinds.set(to, kinds.get(from));
       steps.push({ op, from, to });
     } else if (op === 'cd') {
       steps.push({ op, p: rnd() < 0.3 ? '' : pick(names('d', 'l')) });
@@ -370,8 +390,29 @@ function driver(scriptFile) {
       f();
     } catch {}
   };
+  // What lstat says of each name from before the run: its inode, and for a file or a link its
+  // change time and link count. A folder's times change when a name is added to it, so a folder
+  // is held to its inode alone. A step that leaves a name saying something else changed it.
+  const look = (name) => {
+    try {
+      const st = fs.lstatSync(path.join(repo, name), { bigint: true });
+      return st.isDirectory() ? `folder ${st.ino}` : `${st.ino} ${st.ctimeNs} ${st.nlink}`;
+    } catch {
+      return null;
+    }
+  };
+  const unchanged = new Map([...FILES, INPUT, '.gitignore', 'stamp.config.json', ...Object.keys(LINKS), ...FOLDERS_BEFORE].map((n) => [n, look(n)]));
+  const changed = [];
+  let firstChanged = null;
+  const settle = () => {
+    const now = [...unchanged].filter(([n, was]) => look(n) !== was).map(([n]) => n);
+    for (const n of now) unchanged.delete(n);
+    changed.push(...now);
+    if (now.length) firstChanged ??= now;
+  };
 
   for (const s of steps) {
+    settle();
     escaped = false;
     if (s.op === 'read' || s.op === 'readout') {
       const p = s.op === 'readout' ? path.join(out, s.p) : spell(s.p);
@@ -470,10 +511,13 @@ function driver(scriptFile) {
       }
     }
   }
+  settle();
   const list = (set) => [...set].sort();
   fs.writeFileSync(
     result,
     JSON.stringify({
+      changed: list(changed),
+      firstChanged: list(firstChanged ?? []),
       reads: list(reads),
       throughRead: list(throughRead),
       crossed: list(crossed),
@@ -603,6 +647,19 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     const stamped = /^STAMPED/m.test(out);
 
     const faults = [];
+    const refusal = out.match(/^CHANGED\s+t: (.*)$/m)?.[1] ?? null;
+    if (truth.changed.length) {
+      // The reading ends at the first call that breaks the rule, so no read is listed, and the
+      // script names a path that the first step to change anything changed.
+      const named = refusal?.match(/^the task (?:removed|renamed|replaced|wrote|made a hard link to) (.+), which was there before the run \(\w+\)\. No stamp written\.$/)?.[1];
+      if (stamped) faults.push(`rule: stamped, and the task changed ${truth.changed.join(', ')}`);
+      else if (!refusal) faults.push(`rule: no line says the task changed ${truth.changed.join(', ')}`);
+      else if (!named) faults.push(`rule: the trace named no call for the change to ${truth.firstChanged.join(', ')}: ${refusal}`);
+      else if (!truth.firstChanged.includes(named)) faults.push(`rule: named ${named}, and the first step to change anything changed ${truth.firstChanged.join(', ')}`);
+      return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
+    }
+    if (refusal) faults.push(`rule: refused, and the task changed nothing from before the run: ${refusal}`);
+    if (/^UNFOLLOWED\b/m.test(out)) faults.push('exact: a read was refused as one the trace cannot follow');
     const must = [...new Set([...truth.reads, ...truth.throughRead])].filter((f) => f !== INPUT);
     const missed = must.filter((f) => !undeclared.includes(f));
     if (missed.length) faults.push(`sound: read and not listed: ${missed.join(', ')}`);
@@ -687,11 +744,13 @@ export async function check(seed, steps, script = SCRIPT) {
 
 // ---------- the cases ----------
 
-// Faults known in how stamp.mjs reads a trace, each a case expected to fail. When a fix makes
-// one pass, take its `todo` off.
+// Cases an older stamp.mjs read wrongly: it listed a read the task did not make, or missed one
+// it made. Each changes what was there before the run, so each now ends as a run with no
+// stamp, at the call that first changed `names`, with no read listed.
 export const KNOWN = [
   {
-    name: 'a file moved out of a folder, and back into the folder made again, is read',
+    name: 'a file moved out of a folder, and back into the folder made again',
+    names: 'src/c.txt',
     steps: [
       { op: 'rename', from: 'src/c.txt', to: 'n1' },
       { op: 'rm', p: 'src' },
@@ -701,7 +760,8 @@ export const KNOWN = [
     ],
   },
   {
-    name: 'a tracked folder moved out of the repo and back, then read under, is read',
+    name: 'a tracked folder moved out of the repo and back, then read under',
+    names: 'src',
     steps: [
       { op: 'out', p: 'src', k: 'o1' },
       { op: 'in', k: 'o1', p: 'src' },
@@ -709,7 +769,8 @@ export const KNOWN = [
     ],
   },
   {
-    name: 'a read made while the folder is outside the repo is read',
+    name: 'a read made while the folder is outside the repo',
+    names: 'src',
     steps: [
       { op: 'out', p: 'src', k: 'o1' },
       { op: 'readout', p: 'o1/c.txt' },
@@ -717,7 +778,8 @@ export const KNOWN = [
     ],
   },
   {
-    name: 'a file made in a renamed folder is no read under the old name',
+    name: 'a file made in a renamed folder',
+    names: 'src',
     steps: [
       { op: 'rename', from: 'src', to: 'd1' },
       { op: 'append', p: 'd1/log' },
@@ -725,7 +787,8 @@ export const KNOWN = [
     ],
   },
   {
-    name: 'a link made at a name the task filled and emptied is not followed for calls before it',
+    name: 'a link made at a name the task filled and emptied',
+    names: 'src',
     steps: [
       { op: 'read', p: 'd1/c.txt' },
       { op: 'rename', from: 'src', to: 'd1' },
@@ -734,52 +797,51 @@ export const KNOWN = [
     ],
   },
   {
-    name: 'a file git writes from another branch is no read of the file that was there',
+    name: 'a file git writes from another branch',
+    names: 'a.txt',
     steps: [
       { op: 'git', args: ['checkout', '-q', 'other', '--', 'a.txt'] },
       { op: 'read', p: 'a.txt' },
     ],
   },
   {
-    name: 'a tracked link the task removes and git puts back is read as the tracked link',
+    name: 'a tracked link the task removes and git puts back',
+    names: 'lnk',
     steps: [
       { op: 'rm', p: 'lnk' },
       { op: 'restore', p: 'lnk' },
       { op: 'read', p: 'lnk' },
     ],
   },
-  // Found by this file, and not in the list above it came from.
+  { name: 'a link renamed onto an absent name', names: 'lnk', steps: [{ op: 'rename', from: 'lnk', to: 'd2' }] },
+  { name: 'a link hard linked at an absent name', names: 'web', steps: [{ op: 'hardlink', from: 'web', to: 'n2' }] },
   {
-    name: 'a link renamed onto an absent name is not followed by a call before the rename',
-    steps: [{ op: 'rename', from: 'lnk', to: 'd2' }],
-  },
-  {
-    name: 'a link hard linked at an absent name is not followed by a call before the link',
-    steps: [{ op: 'hardlink', from: 'web', to: 'n2' }],
-  },
-  {
-    name: 'a read through a tracked link the task then removes reads what the link reached',
+    name: 'a read through a tracked link the task then removes',
+    names: 'lnk',
     steps: [
       { op: 'read', p: 'lnk' },
       { op: 'rm', p: 'lnk' },
     ],
   },
   {
-    name: 'a read through a tracked link the task then renames a file onto reads what the link reached',
+    name: 'a read through a tracked link the task then renames a file onto',
+    names: 'a.txt',
     steps: [
       { op: 'read', p: 'lnk' },
       { op: 'rename', from: 'a.txt', to: 'lnk' },
     ],
   },
   {
-    name: 'a read of a file the task then renames a link onto is not followed through the link',
+    name: 'a read of a file the task then renames a link onto',
+    names: 'web',
     steps: [
       { op: 'read', p: 'b.txt' },
       { op: 'rename', from: 'web', to: 'b.txt' },
     ],
   },
   {
-    name: 'a read of a file the task later replaces with a link is not followed through the link',
+    name: 'a read of a file the task later replaces with a link',
+    names: 'a.txt',
     steps: [
       { op: 'read', p: 'a.txt' },
       { op: 'rm', p: 'a.txt' },
@@ -788,10 +850,8 @@ export const KNOWN = [
   },
 ];
 
-// The seeds `npm test` runs. Each passes on the script as it is now, other than through a
-// fault named above, and the last four each find a fault in an older one. When a fix turns
-// the known faults on, a range of seeds can take this list's place.
-const SEEDS = [...Array.from({ length: 26 }, (_, i) => i + 1), 32, 213, 379, 567];
+// The seeds `npm test` runs.
+const SEEDS = Array.from({ length: 30 }, (_, i) => i + 1);
 
 // The seeds to run: the fixed list, or the range the environment names. A value that is not a
 // whole number fails the run, so a typo never passes having run nothing.
@@ -858,7 +918,7 @@ async function cases() {
 
       // The task with one of this file's needs taken away: a run that would skip a case writes
       // no stamp, and says why. None needs strace to work, so each runs where `npm test` skips
-      // the cases. Where strace works, the python3 ones run the known faults under it.
+      // the cases. Where strace works, the python3 ones run the cases under it.
       const withoutNeeds = async (bin, extraEnv, why) => {
         const { tasks, name } = readmeTask();
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
@@ -891,9 +951,9 @@ async function cases() {
           'strace is absent or cannot trace here',
         ));
 
-      // Seed 4 has a step that swaps two names.
+      // Seed 5 has a step that swaps two names.
       test('writes no stamp where python3 is absent', { skip: noReadme || traced }, () =>
-        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' }, 'python3 is absent'));
+        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' }, 'python3 is absent'));
 
       // A python3 that starts and runs nothing else, as one without ctypes or on a libc with no
       // renameat2 would. The swap cannot run there, so a case with one skips under the test
@@ -909,16 +969,16 @@ async function cases() {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const { repo, skill } = copyRepo(base, tasks);
-          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^seed 4:', path.join(skill, 'trace.property.test.mjs')], {
+          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^seed 5:', path.join(skill, 'trace.property.test.mjs')], {
             cwd: repo,
-            env: { PATH: startsOnly(base), HOME: base, STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' },
+            env: { PATH: startsOnly(base), HOME: base, STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' },
           });
           assert.equal(r.status, 0, r.out);
-          assert.match(r.out, new RegExp(`ok \\d+ - seed 4: \\d+ steps # SKIP ${skip || cannotSwap}`), r.out);
+          assert.match(r.out, new RegExp(`ok \\d+ - seed 5: \\d+ steps # SKIP ${skip || cannotSwap}`), r.out);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }
-        await withoutNeeds(startsOnly, { STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' }, cannotSwap);
+        await withoutNeeds(startsOnly, { STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' }, cannotSwap);
       });
 
       // The variable points the file at another stamp.mjs, so a stamp written with it set is
@@ -1041,46 +1101,51 @@ async function cases() {
       });
     });
 
-    describe('trace.property: known faults, each expected to fail', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
+    describe('trace.property: cases an older script read wrongly, each a run with no stamp', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
       for (const k of KNOWN) {
-        test(k.name, { skip: tracer ? 'traced' : skipFor(k.steps), todo: 'known fault' }, async () => {
+        test(k.name, { skip: tracer ? 'traced' : skipFor(k.steps) }, async () => {
           const r = await runCase(k.steps);
           assert.equal(r.fault, null, r.fault && report('none', k.steps, r.fault));
+          assert.ok(r.out.includes(` ${k.names}, which was there before the run (`), r.out);
+          assert.doesNotMatch(r.out, /STAMPED|READ BUT NOT DECLARED|PROBED/);
         });
       }
 
-      // Reading the trace takes time that grows with the square of the renames. A trace of 4,000
-      // renames, from a real run, should take at most eight times as long to read as its first
-      // quarter: four times is linear, sixteen is the square.
-      test('reading a trace of many renames takes time linear in them', { skip: tracer ? 'traced' : skip, todo: 'known fault' }, async () => {
+      // Reading a trace takes time in step with its length. A trace of 8,000 renames, from a real
+      // run, takes about twice as long to read as its first half, and four times where the time
+      // grows with the square. Under three times passes.
+      test('reading a trace of 8,000 renames takes under three times as long as one of 4,000', { skip: tracer ? 'traced' : skip }, async () => {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const scriptFile = path.join(base, 'script.json');
           const repo = makeRepo(base, scriptFile);
           const result = path.join(base, 'result.json');
-          fs.writeFileSync(scriptFile, JSON.stringify({ steps: [{ op: 'renames', n: 4000 }], repo, out: path.join(base, 'out'), originals: {}, result }));
+          fs.writeFileSync(scriptFile, JSON.stringify({ steps: [{ op: 'renames', n: 8000 }], repo, out: path.join(base, 'out'), originals: {}, result }));
           const log = path.join(base, 'trace.log');
           const run = JSON.parse(fs.readFileSync(path.join(repo, 'stamp.config.json'), 'utf8')).tasks.t.run;
+          const before = lib.scanTree(repo);
           // The same strace stamp.mjs runs.
           const r = await exec('strace', ['-f', '-qq', '-y', '-e', 'trace=%file,%process', '-o', log, 'sh', '-c', run], { cwd: repo });
           assert.equal(r.status, 0);
           const lines = fs.readFileSync(log, 'utf8').split('\n');
           const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-          const quarter = lines.slice(0, renames[Math.floor(renames.length / 4)] + 1).join('\n');
-          // The best of a few runs for the short trace, and one for the long one, which is slow
-          // where the fault is.
-          const time = (text, runs) => {
+          assert.ok(renames.length >= 8000, `the trace holds ${renames.length} renames`);
+          const half = lines.slice(0, renames[3999] + 1).join('\n');
+          // The best of a few runs of each. A reading that ended early would be quick, so each
+          // must reach its last line with nothing refused.
+          const time = (text) => {
             let best = Infinity;
-            for (let i = 0; i < runs; i++) {
+            for (let i = 0; i < 5; i++) {
               const t = process.hrtime.bigint();
-              lib.parseTrace(text, repo);
+              const parsed = lib.parseTrace(text, repo, before);
               best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+              assert.equal(parsed.refused, null);
             }
             return best;
           };
-          const small = time(quarter, 3);
-          const whole = time(lines.join('\n'), 1);
-          assert.ok(whole <= 8 * Math.max(small, 5), `4,000 renames took ${whole.toFixed(0)} ms to read, and 1,000 took ${small.toFixed(0)} ms`);
+          const small = time(half);
+          const whole = time(lines.join('\n'));
+          assert.ok(whole < 3 * small, `8,000 renames took ${whole.toFixed(0)} ms to read, and 4,000 took ${small.toFixed(0)} ms`);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }

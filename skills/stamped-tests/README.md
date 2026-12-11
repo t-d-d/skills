@@ -8,6 +8,7 @@ A stamped task's passing result is committed to git as a stamp, and the task rer
 
 - The stamp is a file in the repo, so it is valid on a laptop, on a pull request and on main. There is no cache server.
 - A task declares its inputs as globs. Each full run is traced, and a task that read a file its globs do not cover gets no stamp.
+- A traced task may make new files. One that changes a file from before the run gets no stamp, unless the task names the file as scratch.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 
 ## When a session runs it
@@ -34,9 +35,21 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
   Slow checks are stamped. Before adding one, or when a stamp is stale, run the `stamped-tests` skill.
   ```
 
+## Updating a copy made before the `scratch` key
+
+A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in the skill's "What a traced task may not change". After updating such a copy:
+
+- Every stamp reads stale once, since the script's format version rose. Run the stale tasks under a trace and commit the stamps, as the `stamp` job does on a pull request.
+- A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**", "**/__pycache__/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
+- A task that then shows scratch files as read but not declared read under a scratch glob that held files before the run. Add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
+- A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
+- A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there.
+- CI runners start from a clean checkout, so a task can pass there and end `CHANGED` on a laptop that holds an earlier run's files. Run each task twice in a row locally to find its scratch. Two tasks that one `run` executes and that share a cache are the same case in CI: the second finds the first one's files there.
+- Nothing changes in the workflow file, the commands or the stamps' layout.
+
 ## Running the property test
 
-`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tests/`:
+`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task changed and read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tests/`:
 
 ```json
 {
