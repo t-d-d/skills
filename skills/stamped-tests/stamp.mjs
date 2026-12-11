@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 7;
+export const FORMAT = 8;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
@@ -209,6 +209,10 @@ const RENAME = {
 };
 // Calls that take a name away. For each, [dirfd index or -1, path index].
 const UNLINK = { unlink: [-1, 0], unlinkat: [0, 1], rmdir: [-1, 0] };
+// Calls that make a folder. For each, [dirfd index or -1, path index].
+const MKDIR = { mkdir: [-1, 0], mkdirat: [0, 1] };
+// The git program, which may write a tracked file back as git has it.
+const GIT = /(?:^|\/)git(?:-core\/[^/]*)?$/;
 const UNFINISHED = '<unfinished ...>';
 const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 
@@ -286,9 +290,11 @@ function splitArgs(args) {
  * Renames, links and symlinks the task makes are followed by what each name holds. A file in
  * the tree before the run is a read when the task reads it under any name, whatever was
  * written or renamed there in between, unless what it reads is the task's own output. A file
- * moved away and back is the file it was. A name the task removes holds nothing after, so a
- * file made there is the task's own, as is one an O_EXCL open makes. An O_TMPFILE open reads
- * nothing.
+ * moved away and back is the file it was. A file in a folder the task renamed is the file
+ * under the folder's old name. A name the task removes holds nothing after, so a file made
+ * there is the task's own, as is one an O_EXCL open makes, and a folder made there holds
+ * nothing from before. A tracked file git writes holds what git tracks, so a read of it is a
+ * read of the tracked file. An O_TMPFILE open reads nothing.
  *
  * A symlink inside the repo is followed too, as the files stand when the log is read, and a
  * `..` after it leads out of the folder it reaches, as the kernel takes it. A read through it
@@ -297,8 +303,8 @@ function splitArgs(args) {
  * the files read after them depend on where it points. When the link leads out of the repo,
  * only the link is a read, and a stat that crosses it reads nothing. A link the task renames
  * is followed under its new name and read under its old one. A link the task makes, at a
- * path where nothing was before the run, is not followed by a call that comes before the
- * task makes it: that call named the path as it stood then.
+ * path where nothing was before the run, or where the task removed a folder, is not followed
+ * by a call that comes before the task makes it: that call named the path as it stood then.
  */
 const OWN = Symbol('written by the task');
 const GONE = Symbol('renamed away');
@@ -366,18 +372,22 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       continue;
     }
     const isExec = sys === 'execve' || sys === 'execveat';
-    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys] && !UNLINK[sys]) continue;
+    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys] && !UNLINK[sys] && !MKDIR[sys]) continue;
     if (sys.startsWith('symlink') && ok) makesLinks = true;
-    if ((RENAME[sys] || UNLINK[sys]) && ok) changesNames = true;
+    if ((RENAME[sys] || UNLINK[sys] || MKDIR[sys]) && ok) changesNames = true;
     calls.push({ pid, sys, ok, errno, args: splitArgs(argText) });
   }
 
   // Runs the calls in order. `made` holds the paths where the task makes a symlink and nothing
   // was there before, so a call before that does not follow the link the run left there.
   // `final` is what each name holds when the run ends, so what a name held before the run is
-  // found on disk where the task moved it.
-  const run = (made, final) => {
+  // found on disk where the task moved it. `folders` holds the names that were folders before
+  // the run and that the task removed, so a link the run left at one is not followed before.
+  const run = (made, final, folders) => {
     const cwd = new Map();
+    // The program each process runs, so a file git writes is known for what git put back.
+    const exe = new Map();
+    const removedFolders = new Set();
     const reads = new Set();
     const writes = new Set();
     const probes = new Set();
@@ -392,16 +402,39 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     const holds = new Map();
     let external = 0;
 
+    // The entry in `map` for `rel` or for the nearest folder above it, as { at, v }, or null.
+    const nearest = (map, rel) => {
+      for (let at = rel; ; at = at.slice(0, at.lastIndexOf('/'))) {
+        if (map.has(at)) return { at, v: map.get(at) };
+        if (!at.includes('/')) return null;
+      }
+    };
+    // What `rel` holds, from its own entry in `holds` or from the folder above it the task
+    // moved, made or removed. A path under a folder moved from `p` holds what was under `p`.
+    // Under a folder the task made or removed, nothing from before the run is left.
+    const heldAt = (rel) => {
+      const n = nearest(holds, rel);
+      if (!n) return undefined;
+      if (n.at === rel) return n.v;
+      if (typeof n.v === 'string') return n.v + rel.slice(n.at.length);
+      return n.v === OUTSIDE ? OUTSIDE : GONE;
+    };
+
     // Where the run left what was at each name before it: the name that held it at the end.
     const endsAt = new Map();
     for (const [n, v] of final) if (typeof v === 'string' && !endsAt.has(v)) endsAt.set(v, n);
-    // The link text of what `p` held before the run, read where the run left it.
-    const linkBefore = (p) => linkOnDisk(endsAt.get(p) ?? p);
+    // The link text of what `p` held before the run, read where the run left it. A folder the
+    // task removed was no link.
+    const linkBefore = (p) => {
+      if (folders.has(p)) return null;
+      const n = nearest(endsAt, p);
+      return linkOnDisk(n ? n.v + p.slice(n.at.length) : p);
+    };
 
     // The text of the link at `rel` at this point in the run, null for anything else, or GONE
     // when nothing is there.
     const linkAt = (rel) => {
-      const v = holds.get(rel);
+      const v = heldAt(rel);
       if (typeof v === 'string') return linkBefore(v);
       if (v === GONE) return GONE;
       if (v !== undefined) return typeof v === 'object' ? v.link : null;
@@ -460,7 +493,7 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     };
 
     // What a read of `rel` reads: the path of a file there before the run, or a symbol.
-    const content = (rel) => (holds.has(rel) ? holds.get(rel) : rel);
+    const content = (rel) => heldAt(rel) ?? rel;
     const add = (f) => {
       if (!ALWAYS_IGNORED(f)) reads.add(f);
     };
@@ -480,6 +513,7 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
     for (const { pid, sys, ok, errno, args, child } of calls) {
       if (FORK.has(sys)) {
         cwd.set(child, cwd.get(pid) ?? root);
+        if (exe.has(pid)) exe.set(child, exe.get(pid));
         continue;
       }
       const isExec = sys === 'execve' || sys === 'execveat';
@@ -507,8 +541,22 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         else {
           const fromRel = toRel(walk(dirOf(fromDir), from, []));
           held = fromRel === null ? OUTSIDE : content(fromRel);
+          if (sys.startsWith('rename') && toRelPath !== null && fromRel !== toRelPath) {
+            // A folder renamed takes what is under it along, and what was under the name it
+            // lands on is gone.
+            for (const k of [...holds.keys()]) {
+              if (k.startsWith(`${toRelPath}/`)) holds.delete(k);
+            }
+            if (fromRel) {
+              for (const [k, v] of [...holds]) {
+                if (!k.startsWith(`${fromRel}/`)) continue;
+                holds.delete(k);
+                holds.set(toRelPath + k.slice(fromRel.length), v);
+              }
+            }
+          }
           if (sys.startsWith('rename') && fromRel) {
-            if (!holds.has(fromRel)) replaced.add(fromRel);
+            if (typeof content(fromRel) === 'string') replaced.add(fromRel);
             holds.set(fromRel, GONE);
           }
         }
@@ -529,8 +577,23 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         // It removes the name itself, not what a link there points at.
         const rel = name && toRel(walk(dirOf(dir), name, []));
         if (!rel || ALWAYS_IGNORED(rel)) continue;
-        if (!holds.has(rel)) replaced.add(rel);
+        const held = content(rel);
+        if (typeof held === 'string') {
+          replaced.add(rel);
+          // Only a folder can be removed this way, so what was there before was no link.
+          if (sys === 'rmdir' || /\bAT_REMOVEDIR\b/.test(args[2] ?? '')) removedFolders.add(held);
+        }
         holds.set(rel, GONE);
+        continue;
+      }
+
+      if (MKDIR[sys]) {
+        if (!ok) continue;
+        const [dir, at] = MKDIR[sys];
+        const name = str(at);
+        const rel = name && toRel(walk(dirOf(dir), name, []));
+        // A folder the task makes is its own, and empty.
+        if (rel && !ALWAYS_IGNORED(rel)) holds.set(rel, OWN);
         continue;
       }
 
@@ -542,6 +605,7 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       const parent = walk(dirOf(isAt ? 0 : -1), p, links);
       // readlink reads the link it names; every other call here goes through it.
       const abs = isReadlink ? parent : locate(parent, links);
+      if (isExec && ok) exe.set(pid, abs);
 
       if (sys === 'chdir') {
         if (ok) {
@@ -586,31 +650,36 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
           }
           // A read-write open with O_CREAT reads what was there only if something was. One with
           // O_EXCL as well succeeds only where nothing was.
-          const held = has('CREAT') && has('EXCL') ? GONE : holds.has(rel) ? holds.get(rel) : has('CREAT') && !existed(rel) ? GONE : rel;
+          const was = heldAt(rel);
+          const held = has('CREAT') && has('EXCL') ? GONE : was !== undefined ? was : has('CREAT') && !existed(rel) ? GONE : rel;
           if (readIntent) {
             addLinks(links);
             readAt(rel, held);
           }
           if (writeIntent) {
             writes.add(rel);
-            // Writing over what was there, or where nothing was, makes it the task's own.
-            if (has('TRUNC') || held === GONE) holds.set(rel, OWN);
+            // Writing over what was there, or where nothing was, makes it the task's own. A
+            // tracked file git writes holds what git tracks for it, as it did before the run.
+            if (GIT.test(exe.get(pid) ?? '') && existed(rel)) holds.set(rel, rel);
+            else if (has('TRUNC') || held === GONE) holds.set(rel, OWN);
           }
         } else if (errno === 'ENOENT' && !writeIntent) probes.add(rel);
       } else if (errno === 'ENOENT') probes.add(rel);
     }
     for (const w of writes) probes.delete(w);
-    return { reads, writes, probes, external, linked, made: madeHere, holds };
+    return { reads, writes, probes, external, linked, made: madeHere, holds, folders: removedFolders };
   };
 
   // A first run finds where the task makes links. A second takes each as new, so a call
   // before it does not follow it, and finds which replace a name that was there and what each
-  // name holds at the end. The last run reads with both.
+  // name holds at the end, and which folders the task removed. The last run reads with all
+  // three.
   let made = new Set();
   let final = new Map();
-  if (makesLinks) made = run(made, final).linked;
-  if (makesLinks || changesNames) ({ made, holds: final } = run(made, final));
-  const { reads, writes, probes, external } = run(made, final);
+  let folders = new Set();
+  if (makesLinks) ({ linked: made, folders } = run(made, final, folders));
+  if (makesLinks || changesNames) ({ made, holds: final, folders } = run(made, final, folders));
+  const { reads, writes, probes, external } = run(made, final, folders);
   return { reads, writes, probes, external };
 }
 
