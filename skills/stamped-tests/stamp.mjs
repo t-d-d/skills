@@ -7,7 +7,8 @@
 //   run    [task...] [--force] [--no-trace] [--strict]
 //                                  Run stale tasks under a file-access trace, check that the
 //                                  declared globs cover what was read, and write stamps.
-//                                  --strict refuses --no-trace.
+//                                  --strict refuses --no-trace. A task with "untraceable":
+//                                  true runs with no trace, with or without --strict.
 //   audit  [task...]               Rerun fresh tasks and write nothing. Fail if a stamp says
 //                                  pass and the rerun fails, or a task's stamp is stale or
 //                                  missing, so it could not be audited. A result that differs
@@ -96,6 +97,7 @@ function loadTasks(root) {
       }
     }
     if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
+    if (t.untraceable !== undefined && typeof t.untraceable !== 'boolean') die(`task "${name}": "untraceable" must be true or false`);
   }
   return tasks;
 }
@@ -152,6 +154,8 @@ export function snapshot(root, task, env = process.env) {
     env: task.env ?? [],
     tools: task.tools ?? [],
     result: task.result ?? null,
+    // Only when set, so a task without the key keeps the hash it had before the key existed.
+    ...(task.untraceable && { untraceable: true }),
   };
   const inputHash = sha(JSON.stringify({ format: FORMAT, definition, files, env: envHashes, tools }));
   return { inputHash, files, tools };
@@ -804,14 +808,18 @@ function cli(root, argv) {
     for (const [name, task] of tasks) {
       const { state, snap, stamp } = stateOf(name, task);
       const authorProblem = state === 'fresh' && wantAuthor ? stampAuthorProblem(name, wantAuthor) : null;
-      if (state === 'fresh' && flags.has('--require-traced') && !stamp.traced) {
+      // A task whose config says it cannot run under a trace passes untraced. The key is in the
+      // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
+      const untraceable = state === 'fresh' && !stamp.traced && task.untraceable === true && stamp.untraceable === true;
+      if (state === 'fresh' && flags.has('--require-traced') && !stamp.traced && !untraceable) {
         console.log(`UNTRACED ${name}  (the stamp was written without a file-access trace)`);
         bad++;
       } else if (authorProblem) {
         console.log(`UNTRUSTED ${name}  (${authorProblem})`);
         bad++;
       } else if (state === 'fresh') {
-        console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt})`);
+        const mark = untraceable ? ', UNTRACEABLE: no trace checked its inputs' : '';
+        console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
       } else {
         console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         if (stamp) printList('drift', describeDrift(stamp, snap));
@@ -825,8 +833,11 @@ function cli(root, argv) {
   const run = (tasks, flags) => {
     const strict = flags.has('--strict');
     if (strict && flags.has('--no-trace')) die('--strict refuses to stamp an untraced run, so it cannot take --no-trace');
-    const canTrace = !flags.has('--no-trace') && straceAvailable();
-    if (!canTrace && !flags.has('--no-trace')) {
+    // A task whose config says it cannot run under a trace runs without one, whatever the
+    // flags, so only the other tasks need strace.
+    const traceable = tasks.filter(([, task]) => !task.untraceable);
+    const canTrace = !flags.has('--no-trace') && traceable.length > 0 && straceAvailable();
+    if (!canTrace && !flags.has('--no-trace') && traceable.length > 0) {
       const msg = 'strace is unavailable (it needs Linux with ptrace allowed)';
       if (strict) die(`${msg}, and --strict refuses to stamp an untraced run`);
       console.log(`note: ${msg}. Stamps will be marked untraced.\n`);
@@ -834,18 +845,19 @@ function cli(root, argv) {
     let failed = 0;
     for (const [name, task] of tasks) {
       const before = stateOf(name, task);
+      const trace = canTrace && !task.untraceable;
       // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
       // set in CI) and another runner wrote the stamp.
       const upgrade =
         before.state === 'fresh' &&
-        ((canTrace && !before.stamp.traced) || (RUNNER !== 'local' && before.stamp.runner !== RUNNER));
+        ((trace && !before.stamp.traced) || (RUNNER !== 'local' && before.stamp.runner !== RUNNER));
       if (before.state === 'fresh' && !upgrade && !flags.has('--force')) {
         console.log(`fresh    ${name}  (skipped)`);
         continue;
       }
-      console.log(`RUN      ${name}: ${task.run}`);
-      const res = execute(task, { trace: canTrace });
+      console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}`);
+      const res = execute(task, { trace });
       if (res.exit !== 0) {
         console.log(`FAILED   ${name}  (exit ${res.exit}). No stamp written.`);
         failed++;
@@ -876,6 +888,7 @@ function cli(root, argv) {
         format: FORMAT,
         inputHash: after.inputHash,
         traced: Boolean(res.trace),
+        ...(task.untraceable && { untraceable: true }),
         runner: RUNNER,
         passedAt: new Date().toISOString().slice(0, 10),
         seconds: Math.round(res.seconds),
@@ -885,7 +898,8 @@ function cli(root, argv) {
         files: shorten(after.files),
       };
       fs.writeFileSync(stampPath(name), `${JSON.stringify(stamp, null, 2)}\n`);
-      console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${stamp.traced ? 'traced' : 'untraced'}, ${stamp.seconds}s)`);
+      const how = stamp.traced ? 'traced' : stamp.untraceable ? 'untraced, as its config says it cannot be traced' : 'untraced';
+      console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${how}, ${stamp.seconds}s)`);
     }
     return failed ? 1 : 0;
   };
@@ -921,7 +935,7 @@ function cli(root, argv) {
   const list = (tasks) => {
     for (const [name, task] of tasks) {
       const { state, snap, stamp } = stateOf(name, task);
-      const extra = stamp ? `${stamp.traced ? 'traced' : 'untraced'}, passed ${stamp.passedAt}` : 'never stamped';
+      const extra = stamp ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}` : 'never stamped';
       console.log(`${state.padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
     }
     return 0;

@@ -33,8 +33,8 @@
 // one skips without it.
 //
 // strace cannot trace a process that is traced already, so this file cannot run inside a
-// traced `stamp.mjs run`. There it fails, so that it never passes having checked nothing. The
-// skill's README says how a repo with a copy runs it behind a stamp.
+// traced `stamp.mjs run`. There it fails, so that it never passes having checked nothing. Its
+// task in the skill's README says "untraceable": true, so `run` runs it with no trace.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -488,6 +488,28 @@ function exec(file, args, options) {
   });
 }
 
+/** The script of the workflow step with this name, `run: <command>` or `run: |`, read without a YAML parser. */
+function workflowStep(text, name) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+  if (at < 0) throw new Error(`the workflow has no step named "${name}"`);
+  const indent = lines[at].indexOf('-') + 2;
+  let runAt = -1;
+  for (let i = at + 1; i < lines.length && runAt < 0; i++) {
+    if (lines[i].trim().startsWith('- ')) break;
+    const one = lines[i].slice(indent).match(/^run: (?!\|$)(.+)$/);
+    if (one) return one[1];
+    if (lines[i].slice(indent) === 'run: |') runAt = i;
+  }
+  if (runAt < 0) throw new Error(`the step "${name}" has no run: script`);
+  const body = [];
+  for (const l of lines.slice(runAt + 1)) {
+    if (l.trim() && l.search(/\S/) <= indent) break;
+    body.push(l.slice(indent + 2));
+  }
+  return body.join('\n');
+}
+
 /** Runs `steps` as a task in a new scratch repo. Returns what was wrong, or null, and the run's output. */
 export async function runCase(steps, { keep = false } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
@@ -690,7 +712,7 @@ async function cases() {
   describe('trace.property', { concurrency: true }, () => {
     describe('trace.property: the trace is read soundly and exactly', { concurrency: Math.min(4, os.availableParallelism?.() ?? 1) }, () => {
       test('strace can trace here, because no tracer is tracing this file', { skip }, () => {
-        assert.equal(tracer, 0, 'this file runs strace, which cannot trace a traced process: run its stamped task with --no-trace');
+        assert.equal(tracer, 0, 'this file runs strace, which cannot trace a traced process: give its stamped task "untraceable": true');
       });
 
       for (const seed of seeds()) {
@@ -708,33 +730,52 @@ async function cases() {
     // that task would start it again, so the inner run leaves this case out.
     describe('trace.property: the task in the README', () => {
       const inner = Boolean(process.env.STAMP_PROPERTY_INNER);
-      test('stamps the file untraced on a few cases, and a traced run of it fails', { skip: inner ? 'run from the task itself' : tracer ? 'traced' : skip }, async () => {
+      test("passes the example workflow's run and check steps on a few cases, and fails a traced run without its key", { skip: inner ? 'run from the task itself' : tracer ? 'traced' : skip }, async () => {
         const readme = fs.readFileSync(path.join(HERE, 'README.md'), 'utf8');
         const block = readme.split('## Running the property test')[1]?.match(/```json\n([\s\S]*?)```/)?.[1];
         assert.ok(block, 'README.md gives the task in a json block under "Running the property test"');
         const tasks = JSON.parse(block);
         const [name] = Object.keys(tasks);
+        assert.equal(tasks[name].untraceable, true, 'the README gives the task "untraceable": true');
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const repo = path.join(base, 'repo');
           const skill = path.join(repo, '.claude/skills/stamped-tests');
-          fs.mkdirSync(skill, { recursive: true });
-          for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'README.md', 'SKILL.md']) fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
+          fs.mkdirSync(path.join(skill, 'assets'), { recursive: true });
+          for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'README.md', 'SKILL.md', 'assets/github-workflow.yml']) {
+            fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
+          }
           fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
-          fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks }, null, 2));
+          const configure = (t) => fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks: t }, null, 2));
+          const { untraceable, ...withoutKey } = tasks[name];
+          configure({ [name]: withoutKey });
           git(repo, ['init', '-q', '-b', 'main']);
           git(repo, ['add', '-A']);
           git(repo, ['-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start']);
           const env = { PATH: process.env.PATH ?? '', HOME: base, STAMP_PROPERTY_INNER: '1', STAMP_PROPERTY_CASES: '2' };
-          const stamp = (...args) => exec(process.execPath, [path.join(skill, 'stamp.mjs'), ...args], { cwd: repo, env });
-          const traced = await stamp('run', name);
+
+          // Without the key the task runs under a trace, and the file fails there.
+          const traced = await exec(process.execPath, [path.join(skill, 'stamp.mjs'), 'run', name], { cwd: repo, env });
           assert.equal(traced.status, 1, traced.out);
           assert.match(traced.out, /FAILED/);
           assert.ok(!fs.existsSync(path.join(repo, '.stamps', `${name}.json`)), 'a traced run writes no stamp');
-          const r = await stamp('run', name, '--no-trace');
-          assert.equal(r.status, 0, r.out);
-          assert.match(r.out, /STAMPED .*untraced/);
-          assert.equal((await stamp('check', name)).status, 0);
+
+          // With it, the workflow's stamp job stamps the task and its check takes the stamp.
+          configure(tasks);
+          const output = path.join(base, 'github-output');
+          const workflow = fs.readFileSync(path.join(skill, 'assets/github-workflow.yml'), 'utf8');
+          const step = (stepName) =>
+            exec('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', workflowStep(workflow, stepName)], {
+              cwd: repo,
+              env: { ...env, STAMP: '.claude/skills/stamped-tests/stamp.mjs', STAMP_RUNNER: 'ci', GITHUB_OUTPUT: output },
+            });
+          const run = await step('Run stale tasks');
+          assert.equal(run.status, 0, run.out);
+          assert.equal(fs.readFileSync(output, 'utf8'), 'status=0\n', run.out);
+          assert.match(run.out, /STAMPED .*untraced, as its config says it cannot be traced/);
+          const check = await step('Verify');
+          assert.equal(check.status, 0, check.out);
+          assert.match(check.out, /UNTRACEABLE/);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }

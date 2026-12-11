@@ -149,6 +149,7 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     covered: { covered: ['vendor/**'] },
     env: { env: ['SOME_NAME'] },
     tools: { tools: ['echo v2'] },
+    untraceable: { untraceable: true },
   };
   for (const [field, change] of Object.entries(changes)) {
     test(`a change to "${field}" makes that task stale and leaves the other fresh`, () => {
@@ -365,6 +366,12 @@ describe('stamp.mjs: a config or a command that would crash', () => {
     assert.doesNotMatch(r.out, /\n\s+at /);
   });
 
+  test('an "untraceable" that is not true or false exits 2 and names the key', () => {
+    const r = stamp(makeRepo({ t: { ...PASS, untraceable: 'yes' } }), ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /"untraceable"/);
+  });
+
   test('a "result" that is not a path exits 2 and names the key', () => {
     const r = stamp(makeRepo({ t: { ...PASS, result: 1 } }), ['check']);
     assert.equal(r.status, 2, r.out);
@@ -463,6 +470,83 @@ describe('stamp.mjs: who wrote the stamp', () => {
     assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n');
     stamp(repo, ['run', '--no-trace'], { STAMP_RUNNER: 'ci' });
     assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n', 'its own stamp is fresh, so it does not run again');
+  });
+});
+
+// A task that runs strace or a debugger itself cannot run under the trace `run` puts on it,
+// since Linux gives a process one tracer. Its config says so with "untraceable": true.
+describe('stamp.mjs: a task its config says cannot run under a trace', () => {
+  // The task fails when something traces it, as a task that runs strace itself does.
+  const NOT_TRACED = { run: "cat src/a.txt && grep -Eq '^TracerPid:[[:space:]]+0$' /proc/self/status", inputs: ['src/**'], untraceable: true };
+  const noProc = existsSync('/proc/self/status') ? false : 'no /proc here';
+
+  for (const args of [['run'], ['run', '--strict']]) {
+    test(`${args.join(' ')} stamps it with no trace, and the stamp says why`, { skip: noProc }, () => {
+      const repo = makeRepo({ t: NOT_TRACED });
+      const r = stamp(repo, args);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /STAMPED\s+t .*untraced, as its config says it cannot be traced/);
+      const s = stampOf(repo, 't');
+      assert.equal(s.traced, false);
+      assert.equal(s.untraceable, true);
+    });
+  }
+
+  test('check --require-traced passes its stamp, and check marks it', () => {
+    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
+    stamp(repo, ['run']);
+    for (const args of [['check'], ['check', '--require-traced']]) {
+      const r = stamp(repo, args);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /fresh\s+t .*UNTRACEABLE: no trace checked its inputs/);
+    }
+    assert.match(stamp(repo, ['list']).out, /fresh\s+t .*untraceable/);
+  });
+
+  test('taking the key out of the config makes the stamp stale', () => {
+    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
+    stamp(repo, ['run']);
+    config(repo, { t: PASS });
+    const r = stamp(repo, ['check', '--require-traced']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /STALE\s+t/);
+  });
+
+  test('a task without the key, stamped with --no-trace, is still refused, and is not marked', () => {
+    const repo = makeRepo({ t: PASS, u: { ...PASS, untraceable: true } });
+    stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['check', '--require-traced']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNTRACED\s+t/);
+    assert.match(r.out, /fresh\s+u .*UNTRACEABLE/);
+    assert.doesNotMatch(stamp(repo, ['check']).out, /fresh\s+t .*UNTRACEABLE/);
+  });
+
+  test('a stamp that does not say why it is untraced is refused, though the config has the key', () => {
+    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
+    stamp(repo, ['run']);
+    const s = stampOf(repo, 't');
+    delete s.untraceable;
+    write(repo, '.stamps/t.json', JSON.stringify(s));
+    const r = stamp(repo, ['check', '--require-traced']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNTRACED\s+t/);
+  });
+
+  test('"untraceable": false leaves the hash as it is without the key', async () => {
+    const { snapshot } = await lib();
+    const repo = makeRepo({ t: PASS });
+    assert.equal(snapshot(repo, { ...PASS, untraceable: false }, {}).inputHash, snapshot(repo, PASS, {}).inputHash);
+  });
+
+  test('a named runner reruns its stamp, still with no trace', { skip: noProc }, () => {
+    const repo = makeRepo({ t: NOT_TRACED });
+    stamp(repo, ['run']);
+    const r = stamp(repo, ['run', '--strict'], { STAMP_RUNNER: 'ci' });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /RUN\s+t/);
+    assert.equal(stampOf(repo, 't').runner, 'ci');
+    assert.equal(stampOf(repo, 't').traced, false);
   });
 });
 
