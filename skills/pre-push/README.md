@@ -19,7 +19,7 @@ Before every push, and before raising or updating a pull request.
 
 ## Fitting it to a repo
 
-- Rewrite its last section, "Running it here": the check command, the written rules, the check to wait for on a pull request, who merges, and anything else a push needs.
+- Rewrite its last section, "Running it here": the check command, the written rules, the check to wait for on a pull request and whether it runs on a draft, how a session sets a pull request to draft and ready, who merges, and anything else a push needs.
 - In a repo with no written rules, take out the last two lines of step 2 and the "Written rules" line.
 - Add this line to the repo's `CLAUDE.md`, so every session runs it:
 
