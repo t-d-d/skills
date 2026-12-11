@@ -19,7 +19,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 - Node 18 or later and git, for the script. It has no other dependency.
 - `strace` on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
 - bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
-- `strace`, for the property test, `trace.property.test.mjs`. It skips without it.
+- `strace` and python3, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
@@ -41,9 +41,9 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 ```json
 {
   "stamped-tests-trace": {
-    "run": "node --test .claude/skills/stamped-tests/trace.property.test.mjs",
+    "run": "STAMP_PROPERTY_NO_SKIP=1 node --test .claude/skills/stamped-tests/trace.property.test.mjs",
     "inputs": [".claude/skills/stamped-tests/**"],
-    "env": ["STAMP_PROPERTY_CASES", "STAMP_PROPERTY_SEED"],
+    "env": ["STAMP_PROPERTY_CASES", "STAMP_PROPERTY_SEED", "STAMP_PROPERTY_SCRIPT"],
     "tools": ["node --version", "strace -V", "git --version"],
     "untraceable": true
   }
@@ -53,8 +53,8 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
 - No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it.
-- `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. A failing case prints its seed, its steps cut down, and the command that reruns it.
+- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP`, and with it the file fails where it would skip a case, and says why.
+- `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see
 
