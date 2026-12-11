@@ -112,21 +112,24 @@ Then push, in this order:
 
 - **Draft:** if the pull request is already open and ready, set it to
   draft. If it is open and in draft because this session set it to
-  draft, in this run of the step or an earlier one, leave it in draft:
-  Ready sets it back. Any other draft, leave in draft and do not set
-  ready in this step: a person, or another session, may be holding it.
-  This includes a draft left by a session that was cut off between Draft
-  and Ready, because nothing on the pull request tells that draft from
-  one someone is holding. Say in your reply that the pull request is in
-  draft, that this session did not set it to draft, and that someone
-  has to set it ready or say who holds it.
+  draft, in this run of the step or an earlier one, and has not set it
+  back to ready since, leave it in draft: Ready sets it back. Any other
+  draft, leave in draft and do not set ready in this step: a person, or
+  another session, may be holding it. This includes a draft left by a
+  session that was cut off between Draft and Ready, because nothing on
+  the pull request tells that draft from one someone is holding. Say
+  that the pull request is in draft, that this session did not set it
+  to draft, and that someone has to set it ready or say who holds it.
+  Say it where § Running it here says, and in your reply.
 - **Push** the branch. Never push to main.
 - **Description:** if the pull request is open, run the `pr-description`
   skill over the final diff and update its title and body, while it is
   still in draft. A review that starts on ready then reads the new
   description.
 - **Ready:** if this session set the pull request to draft, in this run
-  of the step or an earlier one, set it back to ready. This is the last thing the step does. Do it once every
+  of the step or an earlier one, and has not set it back to ready since,
+  set it back to ready. A draft the Draft bullet left alone is not one
+  of these. This is the last thing the step does. Do it once every
   run you started on the branch is green at the head you pushed, and,
   where the pull request check runs on a draft, once that check is green
   too. Where the check does not run on a draft, or no check runs on the
@@ -168,7 +171,9 @@ nothing for.
 - **Draft and ready:** how a session sets an open pull request to draft
   and back to ready, such as a REST call where `gh pr ready` is refused.
   The session sets ready, before it ends, a pull request it set to
-  draft, as step 4 says.
+  draft, as step 4 says. Also where a session reports a draft it left
+  alone, such as a comment on the pull request, where nobody reads a
+  session's replies.
 - **Who merges:** such as the owner, or a review that merges what passes.
 - **More:** anything else a push here needs, such as a run to start on
   the branch, or another way a finding may end.
