@@ -7,7 +7,7 @@ allowed-tools: Bash(sed -n:*)
 
 <!-- A wrapper: the line below prints skills/fetch-ticket/SKILL.md through source.md as the skill loads. Edit the skill there, and only "Running it here" here. -->
 
-!`sed -n '/^# /,/^## Running it here$/{/^## Running it here$/!p;}' "${CLAUDE_SKILL_DIR}/source.md"`
+!`sed -n '/^## Running it here$/q; /^# /,$p' "${CLAUDE_SKILL_DIR}/source.md"`
 
 ## Running it here
 

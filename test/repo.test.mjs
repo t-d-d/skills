@@ -84,8 +84,9 @@ describe('the repo is public', () => {
   test('no file in the repo fails it', () => {
     const files = repoFiles();
     assert.ok(files.length > 0);
-    // A link is read where it points, under its own path.
-    assert.deepEqual(files.flatMap((path) => (existsSync(join(ROOT, path)) && !isLink(path) ? publicFindings(path, read(path)) : [])), []);
+    // A link's text is the path it points at. What it points at in the repo is scanned under its own path.
+    const text = (path) => (isLink(path) ? readlinkSync(join(ROOT, path)) : existsSync(join(ROOT, path)) ? read(path) : null);
+    assert.deepEqual(files.flatMap((path) => (text(path) === null ? [] : publicFindings(path, text(path)))), []);
   });
 });
 
@@ -152,7 +153,7 @@ const LOCAL = join(ROOT, '.claude', 'skills');
 // The command keeps no `..` in its path: Claude Code refuses to run one
 // that has, and the skill then fails to load.
 export const wrapperCommand =
-  "sed -n '/^# /,/^## Running it here$/{/^## Running it here$/!p;}' \"${CLAUDE_SKILL_DIR}/source.md\"";
+  "sed -n '/^## Running it here$/q; /^# /,$p' \"${CLAUDE_SKILL_DIR}/source.md\"";
 
 const frontField = (text, field) => {
   const front = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
@@ -191,13 +192,14 @@ describe('a session here runs the repo\'s skills by name, from one text of each'
     assert.notDeepEqual(wrapperFindings('a', wrapper('Do a.').replace('allowed-tools: Bash(sed -n:*)\n', ''), skill), []);
   });
 
-  test('the command prints the skill from its first heading up to, and not including, its Running it here', () => {
-    const dir = join(ROOT, '.claude', 'skills', 'pre-push');
-    const run = spawnSync('sh', ['-c', wrapperCommand], { encoding: 'utf8', env: { ...process.env, CLAUDE_SKILL_DIR: dir } });
-    assert.equal(run.status, 0, run.stderr);
-    const text = read('skills/pre-push/SKILL.md');
-    assert.equal(run.stdout, text.slice(text.indexOf('\n# ') + 1, text.indexOf('\n## Running it here\n') + 1));
-  });
+  for (const name of WRAPPED) {
+    test(`the command prints ${name} from its first heading up to, and not including, its Running it here`, () => {
+      const run = spawnSync('sh', ['-c', wrapperCommand], { encoding: 'utf8', env: { ...process.env, CLAUDE_SKILL_DIR: join(LOCAL, name) } });
+      assert.equal(run.status, 0, run.stderr);
+      const text = read(`skills/${name}/SKILL.md`);
+      assert.equal(run.stdout, text.slice(text.indexOf('\n# ') + 1, text.indexOf('\n## Running it here\n') + 1));
+    });
+  }
 
   for (const name of WRAPPED) {
     test(`${name} is a wrapper whose link reaches its skill`, () => {
@@ -217,6 +219,7 @@ describe('a session here runs the repo\'s skills by name, from one text of each'
 
   test('every skill in .claude/skills/ holds a SKILL.md that passes the folder check', () => {
     for (const folder of readdirSync(LOCAL)) {
+      assert.ok(existsSync(join(LOCAL, folder, 'SKILL.md')), `.claude/skills/${folder} is a folder with a SKILL.md`);
       assert.deepEqual(skillFindings(folder, readFileSync(join(LOCAL, folder, 'SKILL.md'), 'utf8')), []);
     }
   });

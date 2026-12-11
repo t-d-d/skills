@@ -18,6 +18,10 @@
     ],
     "humanOnly": [
       {
+        "glob": "/*",
+        "reason": "a file at the root, which a session or a tool here may read"
+      },
+      {
         "glob": "CLAUDE.md",
         "reason": "the instructions every session here follows"
       },
@@ -32,6 +36,10 @@
       {
         "glob": ".claude-plugin/**",
         "reason": "what a person installs on a claude.ai account"
+      },
+      {
+        "glob": ".github/**",
+        "reason": "issue templates and anything else GitHub reads from this folder"
       },
       {
         "glob": ".github/governor.json",

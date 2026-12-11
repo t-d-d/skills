@@ -2,7 +2,7 @@
 
 Skills to copy into a repo. Each one describes a way of working: how to write a pull request description, how to cut filler from prose, how to keep a slow test's result in git.
 
-A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. Nothing loads a skill at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
+A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. A copy loads nothing from here at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
 **Status: starting.** `vendor-skills`, `unslop`, `pr-description`, `fetch-ticket`, `stamped-tests`, `writing-for-agents`, `constraints` and `pre-push` are here. [What moves here](#what-moves-here) lists the skills that follow.
 
@@ -15,7 +15,7 @@ A repo copies the skills it wants into its own `.claude/skills/`, fits them, and
 ## Layout
 
 - `skills/<name>/SKILL.md` is the skill. A script the skill runs sits beside it, with its test. So does a `README.md`, where the skill has one.
-- `.claude/skills/` is what this repo's own sessions run by name. A skill whose "Running it here" this repo fills has a wrapper there: the skill's name and description, a command that prints the skill's text from `skills/` as it loads, then this repo's own closing section. The other skills are links to their folders. Either way the repo holds one text of each skill. `.claude/skills/pr-review/` is a copy of governor's example checklist, which governor's review reads.
+- `.claude/skills/` is what this repo's own sessions run by name. A skill whose "Running it here" this repo fills has a wrapper there: the skill's name and description, a command that prints the skill's text from `skills/` as it loads, then this repo's own closing section. `unslop` and `vendor-skills` are links to their folders. Either way the repo holds one text of each skill. `.claude/skills/pr-review/` is a copy of governor's example checklist, which governor's review reads.
 - `.claude-plugin/marketplace.json` has one entry, for `vendor-skills`, so a person can install that one skill on their claude.ai account. The entry points at the skill's folder here, so there is one copy of it.
 
 ## Copying a skill
@@ -59,6 +59,6 @@ After a skill has moved:
 
 - [Governor](https://github.com/t-d-d/gh-governor) serves it, so a change raised as an issue is built and reviewed here.
 - A session runs the `pre-push` skill before every push. A sub-agent with a fresh context reviews the diff before the push.
-- Governor reviews each pull request against `.claude/skills/pr-review/SKILL.md`, from its description and the names of its changed files, and waits for the `test` check. It merges two kinds: a change that simplifies the code and changes no behaviour, and a correction of a behaviour nobody chose that names a test that failed on the old one. A pull request that changes a path on `prReview.humanOnly` in `.github/governor.json` waits for the owner. That list leaves only the scripts under `skills/` and their tests for governor to merge. The owner merges every other pull request.
+- Governor reviews each pull request against `.claude/skills/pr-review/SKILL.md`, from its description and the names of its changed files, and waits for the `test` check. It merges two kinds: a change that simplifies the code and changes no behaviour, and a correction of a behaviour nobody chose that names a test that failed on the old one. A pull request that changes a path on `prReview.humanOnly` in `.github/governor.json` waits for the owner. That list covers every file at the root and under `.github/`, `.claude/` and `test/`, and the text, assets and licences under `skills/`, so governor merges only a change to the scripts under `skills/` and their tests. The owner merges every other pull request.
 - `npm test` checks that no file names a private repo or holds an account id, that no file under `skills/` reads as an issue number to a copy's scan, that each skill is a folder a repo can copy, that the marketplace names folders that exist, and that each wrapper and link under `.claude/skills/` reaches its skill. It also runs each skill's own tests.
 - Governor will gain an example loop, `skill-update`, which runs "Update a copy" on a schedule.
