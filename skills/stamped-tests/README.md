@@ -20,7 +20,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 - Node 18 or later and git, for the script. It has no other dependency.
 - `strace` on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
 - bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
-- `strace`, and python3 with `ctypes` on a libc with `renameat2`, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
+- `strace`, python3 with `ctypes` on a libc with `renameat2`, and `true` at `/bin` or `/usr/bin`, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
@@ -44,6 +44,8 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - A task that then shows scratch files as read but not declared read under a scratch glob that held files before the run. Add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
 - A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
 - A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there.
+- A task that makes a hard link to a file from before the run, or sets its mode or times with `chmod` or `touch`, gets no stamp. Have it copy the file.
+- Two outcomes are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gives the cases. `UNLISTED` means a folder in the repo could not be listed before the run. Neither writes a stamp.
 - CI runners start from a clean checkout, so a task can pass there and end `CHANGED` on a laptop that holds an earlier run's files. Run each task twice in a row locally to find its scratch. Two tasks that one `run` executes and that share a cache are the same case in CI: the second finds the first one's files there.
 - Nothing changes in the workflow file, the commands or the stamps' layout.
 
@@ -66,7 +68,7 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
 - No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
+- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. A step that runs a program needs `true` at `/bin` or `/usr/bin`, and a case with one skips without it. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
 - `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see

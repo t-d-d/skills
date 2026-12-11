@@ -91,28 +91,32 @@ The script carries a format version that is part of every input hash. It rises o
 
 ## What a traced task may not change
 
-A traced task may make new files, folders and links anywhere in the repo. It may not remove, rename, replace or write anything that was there before it ran. A task that does gets no stamp. Three places are exempt: `.git`, `.stamps`, and what the task's `scratch` globs match. The `result` file counts as scratch.
+A traced task may make new files, folders and links anywhere in the repo. It may not remove, rename, replace, write or hard link anything that was there before it ran, or change its mode or times. A task that does gets no stamp. Three places are exempt: `.git`, `.stamps`, and what the task's `scratch` globs match. The `result` file counts as scratch.
 
 The rule is what lets one pass over the trace say what the task read. While nothing from before the run has moved, a path means the same file at every call.
 
 `run` holds a task to the rule twice:
 
 - From the trace. The first call that breaks the rule ends the reading, and the line names what the call did, the path and the call: `CHANGED  <task>: the task renamed src/a.txt, which was there before the run (rename). No stamp written.` Nothing the task read is listed for that run.
-- From the tree. `run` notes each file's inode, size, times and link count before the task, and compares after it. That catches a change no file call shows, such as a write through a memory mapping or a `chmod`. The line is `CHANGED  <task>: what was there before the run differs after it.`, with the paths under it. A folder is held to being the same folder, since making a file in it changes its times.
+- From the tree. `run` notes each file's inode, size, times and link count before the task, and compares after it. That catches a change the reading of the trace does not look for, such as a write through a memory mapping, a `chmod` or a `touch`. The line is `CHANGED  <task>: what was there before the run differs after it.`, with the paths under it. A folder is held to being the same folder, since making a file in it changes its times.
 
 So these get no stamp, however the tree stands when the task ends:
 
 - A task that moves a file away and puts it back, or runs `git stash` or `git checkout -- <file>`. Have the task work on a copy it makes.
 - A task that rewrites a file a run before it left, such as a cache, a build folder, a coverage report or `__pycache__`. Name it in `scratch`.
 - A task that edits a tracked file in place, such as a formatter with a write flag or a snapshot update. Run the checking form of the tool.
+- A task that makes a hard link to a file from before the run, or sets its mode or times. Have it copy the file.
+
+`run` also writes no stamp where it could not list a folder before the task ran, since what the folder held is not known. The line is `UNLISTED <task>`, with the folders under it. Give the user that runs the task read access to the folder, or remove it.
 
 ### Naming scratch
 
 - `scratch` takes globs, as `inputs` does. `"dist/**"` lets the task change every file under `dist`. A glob that takes everything under a folder takes the folder too, so the task may remove `dist` whole and make it again.
 - Name only what the task writes. A file under scratch is one whose changes `run` does not look at, so never put a source file there.
-- A read under a scratch glob is a read of every file the glob held before the run, because names there are not followed, even after the task removed them. So a task that reads under its scratch, on a tree where an earlier run left files there, shows them as read but not declared. Add the glob to `covered` as well. What makes that safe is a task that empties its scratch before it reads from it, as `rm -rf dist && npm run build` does: every file it then reads there is one it made. A task that reads a cache an earlier run left has an input no hash pins, so say that when you add the glob.
+- A read under a scratch glob is a read of every file the glob held before the run, even after the task removed them. The task may rename what is there, so a name does not say which file it reads. The same holds for a read through a link under scratch. So a task that reads under its scratch, on a tree where an earlier run left files there, shows them as read but not declared. Add the glob to `covered` as well. What makes that safe is a task that empties its scratch before it reads from it, as `rm -rf dist && npm run build` does: every file it then reads there is one it made. A task that reads a cache an earlier run left has an input no hash pins, so say that when you add the glob.
 - A scratch glob that held nothing before the run gives no read. A clean checkout in CI is the usual case, so a task can pass there and still need `covered` on a laptop.
-- Nothing leaves scratch by a rename or a hard link. A task that builds a file in scratch and renames it to a place outside gets no stamp, since what the file holds is not known. The same holds for `.git` and `.stamps`. Copying a file out is fine.
+- Nothing leaves scratch by a rename or a hard link, except into `.git` or `.stamps`. A task that builds a file in scratch and renames it to a place outside gets no stamp, since what the file holds is not known. Copying a file out is fine. A rename or a hard link out of `.git` or `.stamps` is allowed, as a local `git clone` makes, since nothing read under them counts.
+- A glob takes a folder only when it takes everything under it. `"tmp/*"` lets the task change the files in `tmp` and not `tmp` itself.
 - `scratch` is part of the task's hash, so changing it makes the stamp stale.
 
 An untraced run, and a task marked `untraceable`, are not held to the rule, since no trace is read.
@@ -171,8 +175,10 @@ State these limits to the user when setting the tier up, because they decide wha
 - **Symlinks from before the run.** A read through a link inside the repo is a read of the link and of the repo file it reaches, so declare both. So is a `cd` into a linked folder, an open of one, and a `readlink` or `realpath` of one, as Node does to load a module. A `..` after a linked folder leads out of the folder the link reaches, as the kernel takes it. A link is hashed by where it points, and by the file's bytes when it reaches a file. A link that leads out of the repo is a read of the link only, and a stat through it is no read.
 - **What the task makes.** A file the task makes is its own output, and a read of it is no read. A link the task makes is followed, and a read through it is a read of the file from before the run that it reaches, and not of the link.
 - **A path that comes into the repo from outside**, such as `/proc/self/fd/3` or a link in a temporary folder that points back in. The file it reaches is a read. A link inside the repo that it crossed on the way is not listed.
-- **A read the trace cannot follow.** Where the path a call gives and the file the kernel opened do not agree, `run` writes no stamp and says `UNFOLLOWED`. The usual cause is a link the task renamed into the repo from outside it.
-- **Scratch.** Names under scratch are not followed, so a read there counts as a read of the whole glob, and a path the task looked for and did not find there is never listed as probed. A `cd` through scratch is no read.
+- **A read the trace cannot follow.** `run` writes no stamp and says `UNFOLLOWED`, with the path and the call, in three cases. The path a call gives and the file the kernel opened do not agree. A call that returns no file, such as an exec, a `cd` or a rename, passes a name the task renamed into the repo from outside it, which may be a link the trace never showed. The task runs a program at, or changes folder to, a repo path that was not there before the run and that it did not make. A file or folder the task itself made outside the repo and then moved in is known, and is none of these.
+- **Which folder a process is in** comes from its `chdir` and `fchdir` calls and its parent's. Threads share one.
+- **Scratch.** A file under scratch is not known to be the task's own, so a read there counts as a read of the whole glob, and a path the task looked for and did not find there is never listed as probed. A link under scratch is followed, whether it was there before the run or the task made it, and a read, an exec or a `cd` through one counts as a read of the whole glob too.
+- **A link outside the repo that leads back in.** A task that changes folder through one and then runs a program by a relative path is not shown to have read the program.
 - **A file opened read-write**, as SQLite opens a database, is a read where the file was there before the run, and the task's own output where it was not. Name such a file in `scratch`, and in `covered` too, as a read under scratch needs.
 - **Untraced runs** are held to none of this: nothing checks what the task changed or what it read.
 - **Nondeterminism.** A flaky pass gets frozen. Only `audit` finds this.

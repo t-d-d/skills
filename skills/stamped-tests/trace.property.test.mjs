@@ -18,15 +18,24 @@
 //   that is gone, or holds another inode, was changed by that step, and so was a file or a
 //   link whose change time or link count differs.
 //
+// - `tmp/` is the task's scratch, where it may change what was there. A step that renames or
+//   hard links a name from under it to outside it took something out of scratch: the driver
+//   says so from where lstat puts the two names and from the inode the second one then has.
+// - `bin/tool` is a copy of `true`. A step runs it from a child process that first changes
+//   folder, so the trace gives no descriptor for it and the script has to know which folder
+//   the child was in. Some paths wind through scratch and back out, by a `..` or a link there.
+//
 // Three properties, on every case:
-// - The rule: a task that changed anything from before the run gets no stamp, and the script
-//   names a path the first such step changed. A task that changed nothing is not refused.
+// - The rule: a task that changed anything from before the run, outside its scratch, gets no
+//   stamp, and the script names a path the first such step changed. So does one that took
+//   something out of its scratch. A task that did neither is not refused.
 // - Sound: where the task changed nothing, each file from before the run that it read, and
 //   each tracked link a read went through, is listed as read but not declared, so the task
 //   gets no stamp.
 // - Exact: each file listed as read is one the task read or went through, and each path
 //   listed as probed is one the task looked for and found absent. Git looks for files of its
-//   own, so a case that runs git is held to the first half alone.
+//   own, so a case that runs git is held to the first half alone. A read under scratch, or
+//   through a link there, is a read of every file scratch held, so those may all be listed.
 //
 // A failing case is cut down by dropping steps one at a time, then printed with its seed and
 // the command that reruns it: `node trace.property.test.mjs --case '<steps>'`, which keeps the
@@ -39,7 +48,8 @@
 // its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git
 // and strace, and skips where strace cannot trace. A step that swaps two names needs python3
 // with ctypes and a libc with renameat2, and a case with one skips where a trial swap in a
-// scratch folder fails. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a
+// scratch folder fails. A step that runs a program needs `true` at /bin or /usr/bin, and a
+// case with one skips where neither holds it. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a
 // case would skip the run fails instead and says why, since a stamp says the cases passed.
 //
 // strace cannot trace a process that is traced already, so this file cannot run inside a
@@ -60,12 +70,26 @@ const HERE = path.dirname(SELF);
 // Files in the repo before the run. Each holds a token naming it, so a read that gives the
 // token back read that file. `.gitignore` puts `tmp/` out of git's sight.
 const FILES = ['a.txt', 'b.txt', 'src/c.txt', 'src/deep/d.txt', 'shared/x', 'tmp/t1', 'tmp/sub/t2'];
-// Tracked links, each with text no link the driver makes is as long as.
-const LINKS = { lnk: './././././././././shared/x', web: './././././././././././././shared' };
+// A program in the repo before the run: a copy of `true`, which the kernel runs with no open,
+// so only the exec shows the read. It holds no token: a run that ends well ran the file its
+// inode names.
+const TOOL = 'bin/tool';
+const TRUE = ['/bin/true', '/usr/bin/true'].find((f) => fs.existsSync(f));
+// The task's scratch: a folder git ignores, which the config names under "scratch".
+const SCRATCH = 'tmp';
+const under = (rel) => rel === SCRATCH || rel.startsWith(`${SCRATCH}/`);
+// Links from before the run, two tracked and two under scratch, each with text of a length of
+// its own, which no link the driver makes is as long as.
+const LINKS = {
+  lnk: './././././././././shared/x',
+  web: './././././././././././././shared',
+  'tmp/tf': '././././././././././././././././../a.txt',
+  'tmp/td': './././././././././././././././././././../src',
+};
 const LINK_MIN = Math.min(...Object.values(LINKS).map((t) => t.length));
-const TRACKED = ['a.txt', 'b.txt', 'src', 'src/c.txt', 'src/deep', 'src/deep/d.txt', 'shared', 'shared/x', 'lnk', 'web'];
+const TRACKED = ['a.txt', 'b.txt', 'src', 'src/c.txt', 'src/deep', 'src/deep/d.txt', 'shared', 'shared/x', 'lnk', 'web', 'bin', TOOL];
 // Every name in the repo before the run: the files, the links and the folders above them.
-const FOLDERS_BEFORE = [...new Set(FILES.flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))))];
+const FOLDERS_BEFORE = [...new Set([...FILES, TOOL].flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))))];
 const token = (name) => `@@ORIG:${name}@@`;
 const TOKENS = /@@ORIG:([^@]+)@@/g;
 // The one input. No step touches it, nor `.gitignore` or the config.
@@ -84,11 +108,14 @@ function makeRepo(base, script) {
     fs.writeFileSync(path.join(repo, name), text);
   };
   for (const f of FILES) put(f, `${token(f)}\n`);
+  fs.mkdirSync(path.join(repo, path.dirname(TOOL)));
+  if (TRUE) fs.copyFileSync(TRUE, path.join(repo, TOOL));
+  else put(TOOL, '');
   put(INPUT, `${token(INPUT)}\n`);
   put('.gitignore', `# ${token('.gitignore')}\ntmp/\n`);
   for (const [name, text] of Object.entries(LINKS)) fs.symlinkSync(text, path.join(repo, name));
   const run = `${JSON.stringify(process.execPath)} ${JSON.stringify(SELF)} --driver ${JSON.stringify(script)}`;
-  put('stamp.config.json', `${JSON.stringify({ tasks: { t: { run, inputs: [INPUT] } } }, null, 2)}\n`);
+  put('stamp.config.json', `${JSON.stringify({ tasks: { t: { run, inputs: [INPUT], scratch: [`${SCRATCH}/**`] } } }, null, 2)}\n`);
   git(repo, ['init', '-q', '-b', 'main']);
   git(repo, ['config', 'commit.gpgsign', 'false']);
   git(repo, ['config', 'user.name', 'someone']);
@@ -107,7 +134,7 @@ function makeRepo(base, script) {
   // Every file's times go back an hour, and the index is refreshed after, so git finds the
   // tree clean by its times alone and reads no file it need not read.
   const past = new Date(Date.now() - 3600_000);
-  for (const f of [...FILES, INPUT, '.gitignore', 'stamp.config.json']) fs.utimesSync(path.join(repo, f), past, past);
+  for (const f of [...FILES, TOOL, INPUT, '.gitignore', 'stamp.config.json']) fs.utimesSync(path.join(repo, f), past, past);
   for (const l of Object.keys(LINKS)) fs.lutimesSync(path.join(repo, l), past, past);
   git(repo, ['update-index', '-q', '--refresh']);
   return repo;
@@ -127,10 +154,12 @@ function prng(seed) {
   };
 }
 
-const FRESH = ['n1', 'n2', 'd1', 'd2', 'src/n3', 'd1/n4', 'tmp/n5', 'shared/n6', 'src/deep/n7', 'd1/d3'];
+const FRESH = ['n1', 'n2', 'd1', 'd2', 'src/n3', 'd1/n4', 'tmp/n5', 'shared/n6', 'src/deep/n7', 'd1/d3', 'tmp/sub/n8'];
+// Paths that go into scratch and come back out, by `..` or by a link there.
+const WINDING = ['tmp/../a.txt', 'tmp/sub/../../src/c.txt', 'tmp/td/c.txt', 'tmp/td/../b.txt', 'src/../tmp/t1', 'tmp/../bin/tool', 'tmp/td/../bin/tool', 'tmp/../src', 'tmp/td/deep'];
 const OPS = [
   ['read', 4], ['write', 1], ['append', 1], ['mkfile', 1], ['mkdir', 1], ['rm', 1], ['rename', 3],
-  ['out', 1], ['in', 1], ['swap', 1], ['symlink', 2], ['hardlink', 1], ['cd', 1], ['restore', 1],
+  ['out', 1], ['in', 1], ['swap', 1], ['symlink', 2], ['hardlink', 1], ['cd', 1], ['restore', 1], ['run', 2],
 ];
 
 /**
@@ -139,21 +168,24 @@ const OPS = [
  *
  * A task that changes what was there before the run is refused at its first such call, and
  * nothing after that call is read. So half the seeds make a careful script, whose steps
- * remove, rename and write only names the task made, and read anything. Most of those get as
- * far as the checks on what was read.
+ * remove, rename and write only names the task made and names under scratch, and read
+ * anything. Most of those get as far as the checks on what was read.
  */
 export function generate(seed) {
   const rnd = prng(seed);
   const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
-  const kinds = new Map([...FILES.map((f) => [f, 'f']), ...Object.keys(LINKS).map((l) => [l, 'l'])]);
-  for (const f of FILES) for (let d = path.posix.dirname(f); d !== '.'; d = path.posix.dirname(d)) kinds.set(d, 'd');
+  const kinds = new Map([...[...FILES, TOOL].map((f) => [f, 'f']), ...Object.keys(LINKS).map((l) => [l, 'l'])]);
+  for (const f of [...FILES, TOOL]) for (let d = path.posix.dirname(f); d !== '.'; d = path.posix.dirname(d)) kinds.set(d, 'd');
   const careful = rnd() < 0.5;
   const old = new Set(kinds.keys());
-  // A name the task made, or one nothing is at yet.
+  // A name the task may change, or one nothing is at yet: one it made, or one under scratch.
   const made = () => {
-    const mine = [...kinds.keys()].filter((n) => !old.has(n));
+    const mine = [...kinds.keys()].filter((n) => !old.has(n) || under(n));
     return mine.length && rnd() < 0.7 ? pick(mine) : pick(FRESH);
   };
+  // Where a careful script moves a name: one from under scratch mostly stays there, since a
+  // rename out of scratch is refused.
+  const dest = (from) => (careful && under(from) && rnd() < 0.85 ? pick(FRESH.filter(under)) : free());
   const slots = new Map();
   const names = (...ks) => [...kinds].filter(([, k]) => ks.includes(k)).map(([n]) => n);
   // Names earlier steps used, and what sits under them, so that a step often acts on what
@@ -164,7 +196,7 @@ export function generate(seed) {
     const under = names('f', 'd', 'l').filter((m) => m.startsWith(`${n}/`));
     return under.length && rnd() < 0.5 ? pick(under) : n;
   };
-  const anyName = () => (careful ? made() : used.length && rnd() < 0.4 ? near() : rnd() < 0.7 ? pick(names('f', 'd', 'l')) : pick(FRESH));
+  const anyName = () => (careful ? made() : rnd() < 0.12 ? pick(WINDING) : used.length && rnd() < 0.4 ? near() : rnd() < 0.7 ? pick(names('f', 'd', 'l')) : pick(FRESH));
   const free = () => (careful ? made() : used.length && rnd() < 0.3 ? near() : rnd() < 0.7 ? pick(FRESH) : pick(names('f', 'd', 'l')));
   const FOLDERS = [...new Set([...names('d'), ...FRESH.filter((f) => !/n\d/.test(f))])];
   // Moves what is at `from`, and under it, to `to`. With no `to`, it is gone.
@@ -189,7 +221,7 @@ export function generate(seed) {
   while (steps.length < length) {
     let r = rnd() * total;
     const op = OPS.find(([, w]) => (r -= w) < 0)[0];
-    if (op === 'read') steps.push({ op, p: rnd() < 0.85 ? pick(names('f', 'l')) : anyName() });
+    if (op === 'read') steps.push({ op, p: rnd() < 0.15 ? pick(WINDING) : rnd() < 0.85 ? pick(names('f', 'l')) : anyName() });
     else if (op === 'write' || op === 'append') {
       const p = careful ? made() : rnd() < 0.5 ? pick(names('f', 'l')) : pick(FRESH);
       if (!kinds.has(p)) kinds.set(p, 'f');
@@ -208,7 +240,7 @@ export function generate(seed) {
       steps.push({ op, p });
     } else if (op === 'rename') {
       const from = anyName();
-      const to = free();
+      const to = dest(from);
       if (from !== to && !to.startsWith(`${from}/`)) move(from, to);
       steps.push({ op, from, to });
     } else if (op === 'out') {
@@ -234,14 +266,19 @@ export function generate(seed) {
       steps.push({ op, text, p });
     } else if (op === 'hardlink') {
       const from = careful ? made() : pick(names('f', 'l'));
-      const to = free();
+      const to = dest(from);
       if (!kinds.has(to) && kinds.has(from)) kinds.set(to, kinds.get(from));
       steps.push({ op, from, to });
     } else if (op === 'cd') {
-      steps.push({ op, p: rnd() < 0.3 ? '' : pick(names('d', 'l')) });
+      steps.push({ op, p: rnd() < 0.3 ? '' : rnd() < 0.1 ? pick(WINDING) : pick(names('d', 'l')) });
     } else if (op === 'restore') {
       const p = pick(TRACKED);
       steps.push({ op, p });
+    } else if (op === 'run') {
+      // Mostly the program, by its name or by a link to it, and half the time from a child
+      // that changes folder first.
+      const p = rnd() < 0.8 ? pick([TOOL, TOOL, ...WINDING.filter((w) => w.endsWith(TOOL)), ...names('l')]) : anyName();
+      steps.push({ op, p, from: rnd() < 0.5 ? pick(names('d', 'l')) : '' });
     }
     const s = steps.at(-1);
     if (s) for (const n of [s.p, s.from, s.to, s.a, s.b]) if (n && !used.includes(n)) used.push(n);
@@ -266,6 +303,7 @@ export const show = (s) => {
     hardlink: () => `hard link ${s.from} as ${s.to}`,
     cd: () => `change folder to ${s.p || 'the repo'}`,
     restore: () => `git checkout -- ${s.p}`,
+    run: () => `run ${s.p}${s.from ? `, from a child that changes folder to ${s.from}` : ''}`,
     git: () => `git ${s.args.join(' ')}`,
     renames: () => `write ${s.n} files, each by a temporary name and a rename`,
   };
@@ -306,6 +344,10 @@ function driver(scriptFile) {
   // A folder above the scratch folder may be passed through on the way into it.
   const onWay = (abs) => within(abs) || abs === '/' || base.startsWith(`${abs}/`);
   let escaped = false;
+  // Whether a walk crossed a link under scratch, and whether a step took a name out of scratch.
+  let viaScratch = false;
+  let tookOut = false;
+  let scratchRead = false;
   const reads = new Set();
   const crossed = new Set();
   const throughRead = new Set();
@@ -326,10 +368,11 @@ function driver(scriptFile) {
     return c.endsWith(' (deleted)') ? null : c;
   };
   let logical = '';
-  // A repo name as the step spells it: relative to the folder the task changed to, by name.
-  // Both names are resolved from the repo, so path.relative never asks for the working folder,
-  // which git may have removed.
-  const spell = (p) => path.posix.relative(path.posix.resolve(repo, logical), path.posix.resolve(repo, p)) || '.';
+  // A repo name as the step spells it: up from the folder the task changed to, by name, to the
+  // repo, then the name as it is, so a `..` in it is the kernel's to take. The way up is worked
+  // out from the two names, so nothing asks for the working folder, which git may have removed.
+  const upFrom = (folder) => path.posix.relative(path.posix.resolve(repo, folder), repo) || '.';
+  const spell = (p) => (p === '' ? upFrom(logical) : `${upFrom(logical)}/${p}`);
   // Walks `p` from the folder the process is in, as the kernel does, with lstat alone. Records
   // each tracked link it crosses and each name it finds absent. Returns the path it reaches.
   const walk = (p, followLast, into, hops = { n: 0 }, from = cwd()) => {
@@ -366,6 +409,7 @@ function driver(scriptFile) {
         return null;
       }
       if (st.isSymbolicLink() && (!last || followLast)) {
+        if (under(relOf(next) ?? '')) viaScratch = true;
         const { text, tracked } = linkText(st);
         if (tracked) into.add(tracked);
         if (text === null || ++hops.n > 40) return null;
@@ -401,14 +445,44 @@ function driver(scriptFile) {
       return null;
     }
   };
-  const unchanged = new Map([...FILES, INPUT, '.gitignore', 'stamp.config.json', ...Object.keys(LINKS), ...FOLDERS_BEFORE].map((n) => [n, look(n)]));
+  const held = [...FILES, TOOL, INPUT, '.gitignore', 'stamp.config.json', ...Object.keys(LINKS), ...FOLDERS_BEFORE].filter((n) => !under(n));
+  const unchanged = new Map(held.map((n) => [n, look(n)]));
   const changed = [];
-  let firstChanged = null;
+  // The first step that broke the rule: what it changed, and whether it took a name out of scratch.
+  let first = null;
+  let brokeBy = false;
   const settle = () => {
     const now = [...unchanged].filter(([n, was]) => look(n) !== was).map(([n]) => n);
     for (const n of now) unchanged.delete(n);
     changed.push(...now);
-    if (now.length) firstChanged ??= now;
+    if (now.length || tookOut) first ??= { changed: now, tookOut };
+    brokeBy ||= tookOut;
+    if (viaScratch) scratchRead = true;
+    tookOut = false;
+    viaScratch = false;
+  };
+  // Where a step's name is, as the kernel has it: the folder it is in, walked, and its last part.
+  const place = (p) => {
+    const dir = walk(path.posix.dirname(p), true, new Set());
+    return dir === null ? null : relOf(path.posix.join(dir, path.posix.basename(p)));
+  };
+  const inode = (p) => {
+    try {
+      return fs.lstatSync(p).ino;
+    } catch {
+      return null;
+    }
+  };
+  // Runs a step that gives the name `from` a second name or a new one, `to`. Where the call
+  // did not fail, and `from` was under scratch and `to` is not, it took a name out of scratch.
+  const moving = (from, to, run) => {
+    const [a, b] = [place(from), path.isAbsolute(to) ? relOf(to) : place(to)];
+    try {
+      run();
+    } catch {
+      return;
+    }
+    if (a !== null && under(a) && !(b !== null && under(b))) tookOut = true;
   };
 
   for (const s of steps) {
@@ -420,12 +494,15 @@ function driver(scriptFile) {
       const to = walk(p, true, via);
       if (escaped) continue;
       for (const l of via) crossed.add(l);
+      if (to && under(relOf(to) ?? '')) scratchRead = true;
       // A folder is not read, and a read that fails read nothing, so the links on its way
       // count only when the bytes came back.
       quiet(() => {
         if (to && fs.statSync(to).isDirectory()) return;
         const bytes = fs.readFileSync(p, 'latin1');
         for (const [, name] of bytes.matchAll(TOKENS)) reads.add(name);
+        // The program holds no token, so its inode says a read of it.
+        if (to && inodes.get(fs.statSync(to).ino) === TOOL) reads.add(TOOL);
         for (const l of via) throughRead.add(l);
       });
     } else if (s.op === 'write' || s.op === 'append' || s.op === 'mkfile') {
@@ -448,12 +525,12 @@ function driver(scriptFile) {
       walk(spell(s.to), false, crossed);
       if (escaped) continue;
       if (from) touch(from);
-      quiet(() => (s.op === 'rename' ? fs.renameSync : fs.linkSync)(spell(s.from), spell(s.to)));
+      moving(spell(s.from), spell(s.to), () => (s.op === 'rename' ? fs.renameSync : fs.linkSync)(spell(s.from), spell(s.to)));
     } else if (s.op === 'out') {
       const from = walk(spell(s.p), false, crossed);
       if (escaped) continue;
       if (from) touch(from);
-      quiet(() => fs.renameSync(spell(s.p), path.join(out, s.k)));
+      moving(spell(s.p), path.join(out, s.k), () => fs.renameSync(spell(s.p), path.join(out, s.k)));
     } else if (s.op === 'in') {
       walk(spell(s.p), false, crossed);
       if (escaped) continue;
@@ -462,13 +539,34 @@ function driver(scriptFile) {
       const at = [s.a, s.b].map((n) => walk(spell(n), false, crossed));
       if (escaped) continue;
       for (const a of at) if (a) touch(a);
+      // A swap moves each name to the other's place.
+      const [pa, pb] = [place(spell(s.a)), place(spell(s.b))];
+      const [ia, ib] = [inode(spell(s.a)), inode(spell(s.b))];
       quiet(() => execFileSync('python3', ['-I', '-c', SWAP, spell(s.a), spell(s.b)], { stdio: 'ignore' }));
+      if (ia !== null && ia !== ib && inode(spell(s.b)) === ia && pa !== null && pb !== null && under(pa) !== under(pb)) tookOut = true;
     } else if (s.op === 'symlink') {
       walk(spell(s.p), false, crossed);
       if (escaped) continue;
       quiet(() => {
         fs.symlinkSync(s.text, spell(s.p));
         madeLinks.set(fs.lstatSync(spell(s.p)).ino, s.text);
+      });
+    } else if (s.op === 'run') {
+      // The child changes folder, then runs the file by a path from there.
+      const via = new Set();
+      const dir = s.from ? spell(s.from) : null;
+      const at = dir === null ? cwd() : walk(dir, true, via);
+      const file = s.from ? `${upFrom(s.from)}/${s.p}` : spell(s.p);
+      const to = at === null ? null : walk(file, true, via, { n: 0 }, at);
+      if (escaped) continue;
+      for (const l of via) crossed.add(l);
+      if (to && under(relOf(to) ?? '')) scratchRead = true;
+      quiet(() => {
+        const r = spawnSync(file, [], { cwd: dir ?? undefined, stdio: 'ignore' });
+        if (r.status !== 0 || !to) return;
+        const name = inodes.get(fs.statSync(to).ino);
+        if (name) reads.add(name);
+        for (const l of via) throughRead.add(l);
       });
     } else if (s.op === 'cd') {
       walk(spell(s.p), true, crossed);
@@ -517,7 +615,9 @@ function driver(scriptFile) {
     result,
     JSON.stringify({
       changed: list(changed),
-      firstChanged: list(firstChanged ?? []),
+      tookOut: brokeBy,
+      first: first && { changed: list(first.changed), tookOut: first.tookOut },
+      scratchRead,
       reads: list(reads),
       throughRead: list(throughRead),
       crossed: list(crossed),
@@ -634,7 +734,7 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     const repo = makeRepo(base, scriptFile);
     // Holding each file from before the run open keeps its inode from being reused.
     const originals = {};
-    for (const f of [...FILES, INPUT, '.gitignore']) {
+    for (const f of [...FILES, TOOL, INPUT, '.gitignore']) {
       handles.push(fs.openSync(path.join(repo, f), 'r'));
       originals[fs.statSync(path.join(repo, f)).ino] = f;
     }
@@ -648,14 +748,18 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
 
     const faults = [];
     const refusal = out.match(/^CHANGED\s+t: (.*)$/m)?.[1] ?? null;
-    if (truth.changed.length) {
-      // The reading ends at the first call that breaks the rule, so no read is listed, and the
-      // script names a path that the first step to change anything changed.
+    if (truth.first) {
+      // The reading ends at the first call that breaks the rule, so no read is listed. The
+      // script names a path that the first step to break it changed, or says that the step
+      // took a name out of scratch.
+      const did = `changed ${truth.changed.join(', ') || 'nothing'}${truth.tookOut ? ', and took a name out of scratch' : ''}`;
       const named = refusal?.match(/^the task (?:removed|renamed|replaced|wrote|made a hard link to) (.+), which was there before the run \(\w+\)\. No stamp written\.$/)?.[1];
-      if (stamped) faults.push(`rule: stamped, and the task changed ${truth.changed.join(', ')}`);
-      else if (!refusal) faults.push(`rule: no line says the task changed ${truth.changed.join(', ')}`);
-      else if (!named) faults.push(`rule: the trace named no call for the change to ${truth.firstChanged.join(', ')}: ${refusal}`);
-      else if (!truth.firstChanged.includes(named)) faults.push(`rule: named ${named}, and the first step to change anything changed ${truth.firstChanged.join(', ')}`);
+      const took = refusal?.match(/^the task (?:moved|linked) (.+) out of its scratch \(\w+\)\. No stamp written\.$/)?.[1];
+      if (stamped) faults.push(`rule: stamped, and the task ${did}`);
+      else if (!refusal) faults.push(`rule: no line says the task ${did}`);
+      else if (named ? !truth.first.changed.includes(named) : !(took && under(took) && truth.first.tookOut)) {
+        faults.push(`rule: the first step to break the rule changed ${truth.first.changed.join(', ') || 'nothing'}${truth.first.tookOut ? ' and took a name out of scratch' : ''}, and the script says: ${refusal}`);
+      }
       return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
     }
     if (refusal) faults.push(`rule: refused, and the task changed nothing from before the run: ${refusal}`);
@@ -664,7 +768,9 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     const missed = must.filter((f) => !undeclared.includes(f));
     if (missed.length) faults.push(`sound: read and not listed: ${missed.join(', ')}`);
     if (must.length && stamped) faults.push('sound: stamped after an undeclared read');
-    const may = new Set([...truth.reads, ...truth.crossed, ...truth.gitMay]);
+    // A read under scratch, or through a link there, reads all that scratch held before the run.
+    const held = truth.scratchRead ? [...FILES, ...Object.keys(LINKS)].filter(under) : [];
+    const may = new Set([...truth.reads, ...truth.crossed, ...truth.gitMay, ...held]);
     const extra = undeclared.filter((f) => !may.has(f));
     if (extra.length) faults.push(`exact: listed as read and not read: ${extra.join(', ')}`);
     // Git looks for files of its own in the work tree, so a case that runs git is not held to
@@ -876,7 +982,8 @@ async function cases() {
   } catch {}
   const skip = !tracer && !lib.straceAvailable() ? 'strace is absent or cannot trace here' : false;
   const noPython = canSwap() ? false : 'python3 is absent or cannot swap two names, and the case swaps two names';
-  const skipFor = (steps) => skip || (steps.some((s) => s.op === 'swap') && noPython);
+  const noTool = TRUE ? false : 'there is no `true` to copy, and the case runs a program';
+  const skipFor = (steps) => skip || (steps.some((s) => s.op === 'swap') && noPython) || (steps.some((s) => s.op === 'run') && noTool);
   // The stamped task in the README sets STAMP_PROPERTY_NO_SKIP, since a stamp says the cases
   // passed. There a case that would skip fails the run instead. `npm test` leaves it unset.
   const noSkip = process.env.STAMP_PROPERTY_NO_SKIP === '1';
@@ -895,6 +1002,7 @@ async function cases() {
             tracer && 'a tracer is tracing this file',
             skip,
             [...runs, ...KNOWN].some((r) => r.steps.some((s) => s.op === 'swap')) && noPython,
+            runs.some((r) => r.steps.some((s) => s.op === 'run')) && noTool,
           ].filter(Boolean);
           assert.deepEqual(why, [], `STAMP_PROPERTY_NO_SKIP is set, so a case that would skip fails the run: ${why.join('; ')}`);
         });
@@ -951,9 +1059,10 @@ async function cases() {
           'strace is absent or cannot trace here',
         ));
 
-      // Seed 5 has a step that swaps two names.
+      // The first seed whose script swaps two names.
+      const swapSeed = String(Array.from({ length: 500 }, (_, i) => i + 1).find((n) => generate(n).some((s) => s.op === 'swap')));
       test('writes no stamp where python3 is absent', { skip: noReadme || traced }, () =>
-        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' }, 'python3 is absent'));
+        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: swapSeed, STAMP_PROPERTY_CASES: '1' }, 'python3 is absent'));
 
       // A python3 that starts and runs nothing else, as one without ctypes or on a libc with no
       // renameat2 would. The swap cannot run there, so a case with one skips under the test
@@ -969,16 +1078,16 @@ async function cases() {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const { repo, skill } = copyRepo(base, tasks);
-          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^seed 5:', path.join(skill, 'trace.property.test.mjs')], {
+          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=^seed ${swapSeed}:`, path.join(skill, 'trace.property.test.mjs')], {
             cwd: repo,
-            env: { PATH: startsOnly(base), HOME: base, STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' },
+            env: { PATH: startsOnly(base), HOME: base, STAMP_PROPERTY_SEED: swapSeed, STAMP_PROPERTY_CASES: '1' },
           });
           assert.equal(r.status, 0, r.out);
-          assert.match(r.out, new RegExp(`ok \\d+ - seed 5: \\d+ steps # SKIP ${skip || cannotSwap}`), r.out);
+          assert.match(r.out, new RegExp(`ok \\d+ - seed ${swapSeed}: \\d+ steps # SKIP ${skip || cannotSwap}`), r.out);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }
-        await withoutNeeds(startsOnly, { STAMP_PROPERTY_SEED: '5', STAMP_PROPERTY_CASES: '1' }, cannotSwap);
+        await withoutNeeds(startsOnly, { STAMP_PROPERTY_SEED: swapSeed, STAMP_PROPERTY_CASES: '1' }, cannotSwap);
       });
 
       // The variable points the file at another stamp.mjs, so a stamp written with it set is
@@ -1124,8 +1233,7 @@ async function cases() {
           const log = path.join(base, 'trace.log');
           const run = JSON.parse(fs.readFileSync(path.join(repo, 'stamp.config.json'), 'utf8')).tasks.t.run;
           const before = lib.scanTree(repo);
-          // The same strace stamp.mjs runs.
-          const r = await exec('strace', ['-f', '-qq', '-y', '-e', 'trace=%file,%process', '-o', log, 'sh', '-c', run], { cwd: repo });
+          const r = await exec('strace', [...lib.STRACE, '-o', log, 'sh', '-c', run], { cwd: repo });
           assert.equal(r.status, 0);
           const lines = fs.readFileSync(log, 'utf8').split('\n');
           const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
@@ -1145,7 +1253,8 @@ async function cases() {
           };
           const small = time(half);
           const whole = time(lines.join('\n'));
-          assert.ok(whole < 3 * small, `8,000 renames took ${whole.toFixed(0)} ms to read, and 4,000 took ${small.toFixed(0)} ms`);
+          // Below a few milliseconds the clock's own noise is as large as the time.
+          assert.ok(whole < 3 * Math.max(small, 10), `8,000 renames took ${whole.toFixed(0)} ms to read, and 4,000 took ${small.toFixed(0)} ms`);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }

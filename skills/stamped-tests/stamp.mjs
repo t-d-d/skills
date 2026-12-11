@@ -195,29 +195,35 @@ function printList(label, items, max = 15) {
 /**
  * Everything under `root` as it stands, but .git and .stamps: a Map from each repo-relative
  * path to its `kind` ('f' a file, 'd' a folder, 'l' a link, with its text as `link`) and what
- * lstat says of it. Files git ignores are in it too.
+ * lstat says of it. Files git ignores are in it too. A name that is not UTF-8 is kept under
+ * the text strace's bytes decode to, with its bytes as `raw`. A folder that cannot be listed
+ * is added to `unlisted`: what it holds is not known.
  */
-export function scanTree(root) {
+export function scanTree(root, unlisted = []) {
   const tree = new Map();
-  const todo = [''];
+  const at = (raw) => Buffer.concat([Buffer.from(`${root}/`), raw]);
+  const todo = [{ rel: '', raw: Buffer.alloc(0) }];
   while (todo.length) {
     const dir = todo.pop();
     let names;
     try {
-      names = fs.readdirSync(path.join(root, dir));
-    } catch {
+      names = fs.readdirSync(at(dir.raw), { encoding: 'buffer' });
+    } catch (e) {
+      if (e.code !== 'ENOENT') unlisted.push(dir.rel);
       continue;
     }
     for (const name of names) {
-      const rel = dir ? `${dir}/${name}` : name;
+      const raw = dir.rel ? Buffer.concat([dir.raw, Buffer.from('/'), name]) : name;
+      const rel = raw.toString('utf8');
       if (ALWAYS_IGNORED(rel)) continue;
       try {
-        const st = fs.lstatSync(path.join(root, rel), { bigint: true });
+        const st = fs.lstatSync(at(raw), { bigint: true });
         const kind = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'f';
         const entry = { kind, ino: st.ino, size: st.size, mtime: st.mtimeNs, ctime: st.ctimeNs, nlink: st.nlink };
-        if (kind === 'l') entry.link = fs.readlinkSync(path.join(root, rel));
+        if (kind === 'l') entry.link = fs.readlinkSync(at(raw));
+        if (!raw.equals(Buffer.from(rel))) entry.raw = raw;
         tree.set(rel, entry);
-        if (kind === 'd') todo.push(rel);
+        if (kind === 'd') todo.push({ rel, raw });
       } catch {
         // gone between the listing and the look
       }
@@ -238,7 +244,7 @@ export function changedSince(root, before, exempt = () => false) {
     if (exempt(rel)) continue;
     let st;
     try {
-      st = fs.lstatSync(path.join(root, rel), { bigint: true });
+      st = fs.lstatSync(was.raw ? Buffer.concat([Buffer.from(`${root}/`), was.raw]) : path.join(root, rel), { bigint: true });
     } catch {
       out.push({ path: rel, what: 'removed' });
       continue;
@@ -254,7 +260,8 @@ export function changedSince(root, before, exempt = () => false) {
 
 /**
  * The places a task may change, from its scratch globs. `has` says whether a path is in one.
- * A folder is in one when a glob takes everything under it, so `tmp/**` takes `tmp` too.
+ * A folder is in one when a glob takes everything under it, so `tmp/**` takes `tmp` too, and
+ * `tmp/*` does not.
  * `areas` gives the globs a path is in, each with the files it `holds`. A "!" pattern takes
  * a path out of every glob.
  */
@@ -263,7 +270,7 @@ export function scratchOf(globs = []) {
   const out = (f) => not.some((r) => r.test(f));
   const areas = globs.filter((g) => !g.startsWith('!')).map((g) => {
     const re = globToRe(g);
-    return { within: (f) => (re.test(f) || re.test(`${f}/`)) && !out(f), holds: (f) => re.test(f) && !out(f) };
+    return { within: (f) => (re.test(f) || re.test(`${f}/x/x`)) && !out(f), holds: (f) => re.test(f) && !out(f) };
   });
   const known = new Map();
   const has = (f) => {
@@ -274,7 +281,7 @@ export function scratchOf(globs = []) {
 }
 
 // A task's scratch globs. Its result file is one: the task writes it on every run.
-const scratchGlobs = (task) => [...(task.scratch ?? []), ...(task.result ? [task.result] : [])];
+const scratchGlobs = (task) => [...(task.scratch ?? []), ...(task.result ? [path.posix.normalize(task.result)] : [])];
 
 // ---------- tracing ----------
 
@@ -282,6 +289,9 @@ export function straceAvailable() {
   if (process.platform !== 'linux') return false;
   return spawnSync('strace', ['-f', '-qq', '-e', 'trace=execve', '-o', os.devNull, 'true']).status === 0;
 }
+
+// The strace `run` puts on a task. fchdir moves a process and is in neither class of calls.
+export const STRACE = ['-f', '-qq', '-y', '-e', 'trace=%file,%process,fchdir'];
 
 const OPEN = new Set(['open', 'openat', 'openat2', 'creat']);
 const PROBE = new Set([
@@ -302,8 +312,8 @@ const RENAME = {
 };
 // Calls that take a name away. For each, [dirfd index or -1, path index].
 const UNLINK = { unlink: [-1, 0], unlinkat: [0, 1], rmdir: [-1, 0] };
-// Calls that make a folder. For each, [dirfd index or -1, path index].
-const MKDIR = { mkdir: [-1, 0], mkdirat: [0, 1] };
+// Calls that make a folder, or a name that is no link. For each, [dirfd index or -1, path index].
+const MKDIR = { mkdir: [-1, 0], mkdirat: [0, 1], mknod: [-1, 0], mknodat: [0, 1] };
 const UNFINISHED = '<unfinished ...>';
 const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 
@@ -371,16 +381,16 @@ function splitArgs(args) {
 const FROM_OUTSIDE = Symbol('a name that came from outside the repo');
 
 /**
- * Reads the text of an `strace -f -y -e trace=%file,%process` log against `before`, the tree
+ * Reads the text of an strace log, made with the STRACE arguments, against `before`, the tree
  * scanTree gave before the task ran. Returns repo-relative paths: `reads` (files and links
  * from before the run that the task read), `writes` (names the task made), and `probes`
  * (paths it looked for that were not there), with a count of opens that left the repo.
  *
- * A traced task may make new names anywhere. It may not remove, rename, replace or write
- * anything that was there before the run, outside .git, .stamps and what the `scratch` globs
- * match. So until the first call that does, every name from before the run is where it was.
- * That call ends the reading: `refused` says what it did, to which path and by which call,
- * and no later call is read.
+ * A traced task may make new names anywhere. It may not remove, rename, replace, write or
+ * hard link anything that was there before the run, outside .git, .stamps and what the
+ * `scratch` globs match. So until the first call that does, every name from before the run
+ * is where it was. That call ends the reading: `refused` says what it did, to which path and
+ * by which call, and no later call is read.
  *
  * - The file an open reads is the path strace prints for the descriptor it returns, which
  *   the kernel resolved through every link and from whatever folder. A path in `before` is a
@@ -390,14 +400,20 @@ const FROM_OUTSIDE = Symbol('a name that came from outside the repo');
  *   crosses is a read of the link. A link the task made is followed and is no read: the
  *   links it made are kept by name, and move with a rename of the link or of a folder above
  *   it. Nothing is kept for a file.
- * - A call that prints no descriptor, as a failing call, an exec and a chdir do, is read by
- *   the walk alone.
- * - Where the walk ends somewhere other than the descriptor's path, the read went by a way
- *   the trace does not show, and it is refused as `unfollowed`. A path that starts outside
- *   the repo is not held to this: the file it reaches is read.
- * - Under scratch, names are not followed. A read there, or of a path that passes through
- *   it, is a read of every file the glob held before the run. A rename or a hard link from
- *   scratch, .git or .stamps to outside it is refused, since what it carries is not known.
+ * - A call that prints no descriptor, as a failing call, an exec, a chdir and a rename do,
+ *   is read by the walk alone. The walk starts from the folder the process is in: the one
+ *   strace prints for AT_FDCWD, or the one its chdir and fchdir calls and its parent's left.
+ * - Where the walk cannot be trusted, the call is refused as `unfollowed`: an open whose
+ *   walk ends somewhere other than the descriptor's path, any other call whose path passes
+ *   a name brought in from outside the repo, which may be a link, and an exec of or a chdir
+ *   to a repo path that was not there before the run and that the task did not make. A path
+ *   that ends outside the repo, or under .git or .stamps, is not held to this.
+ * - Under scratch a name may be changed, so the tree from before the run does not say what
+ *   is there. Links are still followed: those under scratch before the run are kept by name
+ *   beside the ones the task made. A file there is not known to be the task's own, so a read
+ *   of one, or through a link there, is a read of every file the glob held before the run.
+ *   A rename or a hard link from scratch to outside it is refused, since what it carries is
+ *   not known.
  */
 export function parseTrace(text, root, before, { scratch = [] } = {}) {
   const toRel = (abs) => {
@@ -410,7 +426,8 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
   // Whether `rel` names something from before the run that the task may not change.
   const held = (rel) => Boolean(rel) && before.has(rel) && !exempt(rel);
 
-  // The calls the parser acts on, read from the text once.
+  // The calls the parser acts on, read from the text once. A fork is put where it starts,
+  // not where it returns: strace can print a child's first calls between the two.
   const calls = [];
   const pending = new Map();
   for (const raw of text.split('\n')) {
@@ -418,13 +435,16 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
     if (!m) continue;
     const pid = m[1];
     let rest = m[2];
+    let slot = null;
     if (rest.endsWith(UNFINISHED)) {
-      pending.set(pid, rest.slice(0, -UNFINISHED.length));
+      if (FORK.has(rest.match(/^\w+/)?.[0])) calls.push((slot = { pid }));
+      pending.set(pid, { text: rest.slice(0, -UNFINISHED.length), slot });
       continue;
     }
     const resumed = rest.match(/^<\.\.\. \w+ resumed>(.*)$/);
     if (resumed) {
-      rest = (pending.get(pid) ?? '') + resumed[1];
+      rest = (pending.get(pid)?.text ?? '') + resumed[1];
+      slot = pending.get(pid)?.slot ?? null;
       pending.delete(pid);
     }
     const call = rest.match(/^(\w+)\((.*)\)\s+= (-?\d+|\?)(?:<([^>]*)>)?(?: (\w+))?/);
@@ -432,15 +452,22 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
     const [, sys, argText, ret, fd, errno] = call;
     const ok = ret !== '?' && Number(ret) >= 0;
     if (FORK.has(sys)) {
-      if (ok && Number(ret) > 0) calls.push({ pid, sys, child: ret });
+      if (!slot) calls.push((slot = { pid }));
+      // Threads, and any other child made with CLONE_FS, share the folder they are in.
+      if (ok && Number(ret) > 0) Object.assign(slot, { child: ret, shares: /\bCLONE_FS\b/.test(argText) });
       continue;
     }
     const isExec = sys === 'execve' || sys === 'execveat';
-    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys] && !UNLINK[sys] && !MKDIR[sys]) continue;
+    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && sys !== 'fchdir' && !RENAME[sys] && !UNLINK[sys] && !MKDIR[sys]) continue;
     calls.push({ pid, sys, ok, errno, args: splitArgs(argText), fd: fd === undefined ? null : unescapeStrace(fd) });
   }
 
+  // The folder each process is in. Processes that share it hold the same cell.
   const cwd = new Map();
+  const cell = (pid) => {
+    if (!cwd.has(pid)) cwd.set(pid, { dir: root });
+    return cwd.get(pid);
+  };
   const reads = new Set();
   const writes = new Set();
   const probes = new Set();
@@ -449,10 +476,18 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
   const refuse = (why, rel, call) => {
     refused = { why, path: rel, call };
   };
+  // Whether the task made what is at `rel`: the name, or a folder above it.
+  const mine = (rel) => {
+    for (let r = rel; r !== '.' && r !== ''; r = path.posix.dirname(r)) if (writes.has(r)) return true;
+    return false;
+  };
 
-  // The links the task made, each under the name it has at this point of the run: a tree of
-  // path parts from the file system's root, where a string is a link's text. A name the task
-  // brought in from outside the repo is in it too, as FROM_OUTSIDE, since it may be a link.
+  // The links whose place the tree from before the run does not give, each under the name it
+  // has at this point of the run: a tree of path parts from the file system's root, where a
+  // string is a link's text. They are the links the task made, and the links that were under
+  // scratch, where the task may move them. A name the task brought in from outside the repo
+  // is in it too, as FROM_OUTSIDE, since it may be a link, and a name the task made outside
+  // the repo is a Map, since it is none.
   const made = new Map();
   const parts = (abs) => abs.split('/').filter(Boolean);
   const madeAt = (abs) => {
@@ -490,26 +525,33 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
     }
     node.set(ps.at(-1), v);
   };
+  for (const [rel, was] of before) if (was.kind === 'l' && area.has(rel)) put(`${root}/${rel}`, was.link);
+  // Scratch paths the task removed or renamed. What `before` says of one, or of a path under
+  // one, no longer holds.
+  const stale = new Set();
+  const unchanged = (rel) => {
+    for (let r = rel; r !== '.' && r !== ''; r = path.posix.dirname(r)) if (stale.has(r)) return false;
+    return true;
+  };
 
   /**
-   * Where `p` leads from the folder `from`, as the kernel walks it over the tree from before
-   * the run and the links the task made: a link on the way is followed, and a `..` leaves the
-   * folder it reached. The last part is followed only when `last` is set. Returns the path
-   * as `abs`, the links from before the run it crossed as `crossed`, `lost` as the first
-   * exempt path it met, past which names are not followed, and `unsure` when a `..` came
-   * after a name from outside the repo, which may have been a link.
+   * Where `p` leads from the folder `from`, as the kernel walks it: a link on the way is
+   * followed, and a `..` leaves the folder it reached. The last part is followed only when
+   * `last` is set. Returns the path as `abs`, the links from before the run it crossed as
+   * `crossed`, and the links under scratch it crossed as `scratch`. `unsure` says it passed
+   * a name from outside the repo, which may have been a link, and `astray` that a `..` came
+   * after one, which no descriptor's path can vouch for.
    */
   const walk = (from, p, last = true) => {
-    const way = { abs: '', crossed: [], lost: null, unsure: false };
+    const way = { abs: '', crossed: [], scratch: [], unsure: false, astray: false };
     let cur = p.startsWith('/') ? [] : parts(from);
     const todo = p.split('/').reverse();
-    let outside = false;
     let hops = 0;
     while (todo.length) {
       const c = todo.pop();
       if (c === '' || c === '.') continue;
       if (c === '..') {
-        if (outside) way.unsure = true;
+        if (way.unsure) way.astray = true;
         cur.pop();
         continue;
       }
@@ -517,19 +559,18 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
       if (todo.length === 0 && !last) break;
       const abs = `/${cur.join('/')}`;
       const rel = toRel(abs);
+      // Outside scratch, a name from before the run is what it was then.
+      const was = rel && !exempt(rel) ? before.get(rel) : undefined;
       let link;
-      if (rel && exempt(rel)) {
-        way.lost = rel;
-        cur.push(...todo.reverse().filter((x) => x !== '' && x !== '.'));
-        break;
-      }
-      const was = rel ? before.get(rel) : undefined;
       if (was) {
         if (was.kind !== 'l') continue;
         way.crossed.push(rel);
         link = was.link;
-      } else link = madeAt(abs);
-      if (link === FROM_OUTSIDE) outside = true;
+      } else {
+        link = madeAt(abs);
+        if (typeof link === 'string' && rel && area.has(rel)) way.scratch.push(rel);
+      }
+      if (link === FROM_OUTSIDE) way.unsure = true;
       if (typeof link !== 'string' || ++hops > 40) continue;
       cur.pop();
       if (link.startsWith('/')) cur = [];
@@ -539,8 +580,8 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
     return way;
   };
 
-  // A read under scratch, or of a path that passes through it, reads every file each glob
-  // that takes `rel` held before the run. Names there are not followed, so no less is known.
+  // A read under scratch reads every file each glob that takes `rel` held before the run.
+  // Which of the files there now are from before it is not known.
   const scratchRead = (rel) => {
     for (const a of area.areas(rel)) {
       if (a.read) continue;
@@ -548,12 +589,11 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
       for (const [f, was] of before) if (was.kind !== 'd' && !ALWAYS_IGNORED(f) && a.holds(f)) reads.add(f);
     }
   };
-  // A read through `way`: the links from before the run on it, and the scratch it passed
-  // into. An open that ends under scratch is read or not by its own flags, so `inScratch`
-  // leaves the scratch out.
-  const readWay = (way, inScratch = false) => {
+  // A read through `way`: the links from before the run on it, and the scratch whose links
+  // it crossed.
+  const readWay = (way) => {
     for (const l of way.crossed) reads.add(l);
-    if (way.lost && !inScratch && !ALWAYS_IGNORED(way.lost)) scratchRead(way.lost);
+    for (const l of way.scratch) scratchRead(l);
   };
   // A read of the file at `rel`, a repo path the kernel or the walk gave.
   const readFile = (rel) => {
@@ -563,13 +603,13 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
   };
   const probe = (way) => {
     const rel = toRel(way.abs);
-    if (rel && !way.lost && !exempt(rel) && !before.has(rel)) probes.add(rel);
+    if (rel && !exempt(rel) && !before.has(rel)) probes.add(rel);
   };
 
-  for (const { pid, sys, ok, errno, args, child, fd } of calls) {
+  for (const { pid, sys, ok, errno, args, child, shares, fd } of calls) {
     if (refused) break;
-    if (FORK.has(sys)) {
-      cwd.set(child, cwd.get(pid) ?? root);
+    if (!sys) {
+      if (child) cwd.set(child, shares ? cell(pid) : { dir: cell(pid).dir });
       continue;
     }
     const isExec = sys === 'execve' || sys === 'execveat';
@@ -579,14 +619,26 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
       return q ? unescapeStrace(q[1]) : null;
     };
     // A directory descriptor is AT_FDCWD</cwd> or fd</dir> under strace -y. What it prints for
-    // AT_FDCWD is where the process is, as the kernel has it, whatever chdir was read before.
+    // AT_FDCWD is where the process is, as the kernel has it, whatever was read before.
     const dirOf = (i) => {
       const d = i < 0 ? null : args[i]?.match(/^(AT_FDCWD|\d+)<(.*)>$/);
-      if (!d) return cwd.get(pid) ?? root;
+      if (!d) return cell(pid).dir;
       const dir = unescapeStrace(d[2]);
-      if (d[1] === 'AT_FDCWD') cwd.set(pid, dir);
+      if (d[1] === 'AT_FDCWD') cell(pid).dir = dir;
       return dir;
     };
+    // A call that prints no descriptor went where the walk says, unless the walk passed a
+    // name that may be a link the trace never showed.
+    const blind = (way, rel) => {
+      if (way.unsure) refuse('unfollowed', rel ?? way.abs, sys);
+      return way.unsure;
+    };
+
+    if (sys === 'fchdir') {
+      const d = args[0]?.match(/^\d+<(.*)>$/);
+      if (ok && d) cell(pid).dir = unescapeStrace(d[1]);
+      continue;
+    }
 
     if (RENAME[sys]) {
       if (!ok) continue;
@@ -595,21 +647,27 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
       const to = str(toPath);
       if (!from || !to) continue;
       // Each call acts on the name itself, not on a link it names.
-      const dst = walk(dirOf(toDir), to, false).abs;
+      const toWay = walk(dirOf(toDir), to, false);
+      const dst = toWay.abs;
       const dstRel = toRel(dst);
+      if (blind(toWay, dstRel)) continue;
       if (sys.startsWith('symlink')) {
+        take(dst);
         put(dst, from);
         if (dstRel) writes.add(dstRel);
         continue;
       }
-      const src = walk(dirOf(fromDir), from, sys === 'linkat' && /\bAT_SYMLINK_FOLLOW\b/.test(args[4] ?? '')).abs;
+      const fromWay = walk(dirOf(fromDir), from, sys === 'linkat' && /\bAT_SYMLINK_FOLLOW\b/.test(args[4] ?? ''));
+      const src = fromWay.abs;
+      const srcRel = toRel(src);
+      if (blind(fromWay, srcRel)) continue;
       // A rename of a name onto itself does nothing.
       if (src === dst) continue;
-      const srcRel = toRel(src);
-      const leaves = (a, b) => Boolean(a) && exempt(a) && !(b && exempt(b));
-      // What moves with a name: the links the task made at it and under it. A name the task
-      // takes out of the repo is kept, so it is known when it comes back. Any other name
-      // from outside the repo may be a link, once it is inside.
+      // Out of scratch, to a place where a read counts. Under .git and .stamps none does.
+      const leaves = (a, b) => Boolean(a) && area.has(a) && !ALWAYS_IGNORED(a) && !(b && exempt(b));
+      // What moves with a name: the links kept at it and under it. A name the task takes out
+      // of the repo is kept, so it is known when it comes back. Any other name from outside
+      // the repo may be a link, once it is inside.
       const brought = (abs, rel, toRepo) => madeAt(abs) ?? (rel === null ? (toRepo ? FROM_OUTSIDE : undefined) : toRepo ? undefined : new Map());
       if (sys.startsWith('link')) {
         if (held(srcRel)) refuse('hard linked', srcRel, sys);
@@ -634,6 +692,7 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
         take(dst);
         put(dst, a);
         if (swap) put(src, b);
+        for (const r of [srcRel, dstRel]) if (r && area.has(r)) stale.add(r);
         if (dstRel) writes.add(dstRel);
         if (swap && srcRel) writes.add(srcRel);
       }
@@ -642,16 +701,21 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
 
     if (UNLINK[sys] || MKDIR[sys]) {
       if (!ok) continue;
-      const [dir, at] = (UNLINK[sys] ?? MKDIR[sys]);
+      const [dir, at] = UNLINK[sys] ?? MKDIR[sys];
       const name = str(at);
       if (!name) continue;
       // Each acts on the name itself, not on what a link there points at.
-      const abs = walk(dirOf(dir), name, false).abs;
-      const rel = toRel(abs);
+      const way = walk(dirOf(dir), name, false);
+      const rel = toRel(way.abs);
+      if (blind(way, rel)) continue;
       if (MKDIR[sys]) {
         if (rel) writes.add(rel);
+        else if (madeAt(way.abs) === undefined) put(way.abs, new Map());
       } else if (held(rel)) refuse('removed', rel, sys);
-      else take(abs);
+      else {
+        take(way.abs);
+        if (rel && area.has(rel)) stale.add(rel);
+      }
       continue;
     }
 
@@ -659,31 +723,38 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
     const isAt = /^(?:AT_FDCWD|-?\d+)(?:<.*>)?$/.test(args[0]);
     const p = str(isAt ? 1 : 0);
     if (!p) continue;
-    // readlink reads the link it names; every other call here goes through it.
-    const way = walk(dirOf(isAt ? 0 : -1), p, !isReadlink);
+    // An open's flags are their own argument, after the path. Text in the path is not a flag.
+    const flags = !OPEN.has(sys) ? '' : sys === 'creat' ? 'O_WRONLY|O_CREAT|O_TRUNC' : (args[isAt ? 2 : 1] ?? '');
+    const has = (f) => new RegExp(`\\bO_${f}\\b`).test(flags);
+    // readlink reads the link it names, and so does an open with O_NOFOLLOW. Every other
+    // call here goes through it.
+    const way = walk(dirOf(isAt ? 0 : -1), p, !isReadlink && !has('NOFOLLOW'));
     const rel = toRel(way.abs);
+    // A repo path the walk gave for a call that needs something there. Where nothing was
+    // there before the run and the task made nothing there, the walk went wrong.
+    const lost = () => {
+      if (rel === null || rel === '' || ALWAYS_IGNORED(rel) || before.has(rel) || mine(rel)) return false;
+      refuse('unfollowed', rel, sys);
+      return true;
+    };
 
     if (sys === 'chdir') {
-      if (!ok) continue;
-      if (way.unsure) refuse('unfollowed', rel ?? p, sys);
-      cwd.set(pid, way.abs);
-      for (const l of way.crossed) reads.add(l);
+      if (!ok || blind(way, rel) || lost()) continue;
+      cell(pid).dir = way.abs;
+      readWay(way);
     } else if (isReadlink) {
       if (ok) {
+        if (blind(way, rel)) continue;
         readWay(way);
         if (held(rel) && before.get(rel).kind === 'l') reads.add(rel);
         else if (rel && area.has(rel)) scratchRead(rel);
       } else if (errno === 'ENOENT') probe(way);
     } else if (isExec) {
-      if (!ok) continue;
-      if (way.unsure) refuse('unfollowed', rel ?? p, sys);
+      if (!ok || blind(way, rel) || lost()) continue;
       readWay(way);
       if (rel === null) external++;
-      else if (!way.lost) readFile(rel);
+      else readFile(rel);
     } else if (OPEN.has(sys)) {
-      // An open's flags are their own argument, after the path. Text in the path is not a flag.
-      const flags = sys === 'creat' ? 'O_WRONLY|O_CREAT|O_TRUNC' : (args[isAt ? 2 : 1] ?? '');
-      const has = (f) => new RegExp(`\\bO_${f}\\b`).test(flags);
       // O_TMPFILE names a folder and makes an unnamed file in it: a write that reads nothing.
       if (has('TMPFILE')) continue;
       const writeIntent = ['WRONLY', 'RDWR', 'CREAT', 'TRUNC', 'APPEND'].some(has);
@@ -694,21 +765,25 @@ export function parseTrace(text, root, before, { scratch = [] } = {}) {
       // The file is the one the kernel reached. Where strace prints no path for it, the walk's.
       const reached = fd?.startsWith('/') ? fd : way.abs;
       const at = toRel(reached);
-      // A walk that stayed in the repo, outside scratch, ends where the kernel did. Where it
-      // does not, a link the trace did not show was on the way.
-      const astray = rel !== null && !way.lost && reached !== way.abs && reached !== `${way.abs} (deleted)`;
-      if (way.unsure || astray) {
-        refuse('unfollowed', at ?? p, sys);
+      // A walk that ends in the repo ends where the kernel did. Where it does not, a link
+      // the trace did not show was on the way. Links under .git are not known, so a path
+      // that ends there is not held to this.
+      if (way.astray || (rel !== null && !ALWAYS_IGNORED(rel) && reached !== way.abs && reached !== `${way.abs} (deleted)`)) {
+        refuse('unfollowed', at ?? rel, sys);
         continue;
       }
-      const was = at ? before.get(at) : undefined;
+      const inScratch = Boolean(at) && area.has(at);
+      const was = at && (!inScratch || unchanged(at)) ? before.get(at) : undefined;
       const folder = has('DIRECTORY') || was?.kind === 'd';
       const readIntent = !has('WRONLY') && !has('TRUNC') && !(has('CREAT') && has('EXCL'));
       // A link crossed on the way to a folder, or to a file read, is read. One crossed only to
       // write a file is not: where the output went is the task's own business.
-      const inScratch = Boolean(at) && area.has(at);
-      if (folder || readIntent) readWay(way, inScratch);
-      if (at === null) external++;
+      if (folder || readIntent) readWay(way);
+      if (at === null) {
+        external++;
+        // A file the task makes outside the repo is no link, should it move in later.
+        if (has('CREAT') && reached === way.abs && madeAt(reached) === undefined) put(reached, new Map());
+      }
       if (folder || !at || ALWAYS_IGNORED(at)) continue;
       if (inScratch) {
         if (readIntent) scratchRead(at);
@@ -771,10 +846,11 @@ function cli(root, argv) {
     }
     // The tree as it stands before the run. The trace is read against it, and it is compared
     // with the tree after, which shows what the trace cannot, such as a write through a mapping.
-    const before = scanTree(root);
+    const unlisted = [];
+    const before = scanTree(root, unlisted);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-'));
     const log = path.join(tmp, 'trace.log');
-    const r = spawnSync('strace', ['-f', '-qq', '-y', '-e', 'trace=%file,%process', '-o', log, 'sh', '-c', task.run], {
+    const r = spawnSync('strace', [...STRACE, '-o', log, 'sh', '-c', task.run], {
       cwd: root,
       stdio: 'inherit',
     });
@@ -782,7 +858,7 @@ function cli(root, argv) {
     const parsed = parseTrace(fs.readFileSync(log, 'utf8'), root, before, { scratch });
     const differs = parsed.refused ? [] : changedSince(root, before, scratchOf(scratch).has);
     fs.rmSync(tmp, { recursive: true, force: true });
-    return { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000, trace: parsed, differs };
+    return { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000, trace: parsed, differs, unlisted };
   };
 
   const readResult = (task) => {
@@ -884,15 +960,21 @@ function cli(root, argv) {
         failed++;
         continue;
       }
+      if (res.unlisted?.length) {
+        console.log(`UNLISTED ${name}: a folder could not be listed before the run, so what it held is not known. No stamp written.`);
+        printList('folders', res.unlisted);
+        failed++;
+        continue;
+      }
       if (res.trace?.refused || res.differs?.length) {
         const { why, path: at, call } = res.trace.refused ?? {};
         if (why === 'unfollowed') {
-          console.log(`UNFOLLOWED ${name}: the task read ${at} by a path the trace cannot follow (${call}). No stamp written.`);
-          console.log('    A link from outside the repo was on the way, so the links the read crossed are not known.');
+          console.log(`UNFOLLOWED ${name}: the trace does not show where a path the task used leads, at ${at} (${call}). No stamp written.`);
+          console.log('    The path passed a name brought into the repo from outside it, which may be a link, or the folder');
+          console.log('    the process was in is not the one the trace gives. What the task read is not known.');
         } else {
           if (why === 'moved out') {
-            const place = ALWAYS_IGNORED(at) ? at.split('/')[0] : 'its scratch';
-            console.log(`CHANGED  ${name}: the task ${call.startsWith('link') ? 'linked' : 'moved'} ${at} out of ${place} (${call}). No stamp written.`);
+            console.log(`CHANGED  ${name}: the task ${call.startsWith('link') ? 'linked' : 'moved'} ${at} out of its scratch (${call}). No stamp written.`);
           } else if (why) {
             const did = why === 'hard linked' ? 'made a hard link to' : why;
             console.log(`CHANGED  ${name}: the task ${did} ${at}, which was there before the run (${call}). No stamp written.`);
@@ -900,8 +982,9 @@ function cli(root, argv) {
             console.log(`CHANGED  ${name}: what was there before the run differs after it. No stamp written.`);
             printList('differs', res.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`));
           }
-          console.log('    A traced task may make new files anywhere. It may not remove, rename, replace or write what was there');
-          console.log('    before it ran. Name what it rewrites under "scratch", and nothing may leave there by a rename or a link.');
+          console.log('    A traced task may make new files anywhere. It may not remove, rename, replace, write or hard link what');
+          console.log('    was there before it ran, or change its mode or times. Name what it rewrites under "scratch", and');
+          console.log('    nothing may leave there by a rename or a link.');
         }
         failed++;
         continue;
