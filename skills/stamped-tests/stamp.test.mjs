@@ -1,7 +1,7 @@
 import { after, test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -791,6 +791,122 @@ describe('stamp.mjs: the trace parser reads links as they stood at each call', (
   });
 });
 
+describe('stamp.mjs: the trace parser acts on names the task removes or renames', () => {
+  // Each case leaves the disk as the task would leave it, since links are read from there.
+  const repoAt = (files = {}) => realpathSync(makeLinkedRepo(LINKED, { 'default.json': '{}\n', 'gen.txt': 'g\n', ...files }));
+  const tracked = (root) => {
+    const files = git(root, 'ls-files').split('\n');
+    return { existed: (f) => files.includes(f) };
+  };
+
+  test('a link the task makes, removes and replaces with a file does not hide a read of its old target', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    writeFileSync(join(root, 'config.json'), 'x\n');
+    const t = parseTrace(
+      [
+        `100 symlinkat("default.json", AT_FDCWD<${root}>, "config.json") = 0`,
+        `101 unlinkat(AT_FDCWD<${root}>, "config.json", 0) = 0`,
+        `102 openat(AT_FDCWD<${root}>, "config.json", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3<${root}/config.json>`,
+        `103 openat(AT_FDCWD<${root}>, "default.json", O_RDONLY) = 3<${root}/default.json>`,
+      ].join('\n'),
+      root,
+      tracked(root),
+    );
+    assert.ok(!t.writes.has('default.json'));
+    assert.deepEqual([...t.reads], ['default.json']);
+  });
+
+  test('a read through an ignored link the task then removes and remakes reads the link and what it reaches', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt({ 'shared/x': 'x\n', '.gitignore': 'build/\n' });
+    mkdirSync(join(root, 'build'));
+    symlinkSync('../shared', join(root, 'build/shared'));
+    const t = parseTrace(
+      [
+        `100 openat(AT_FDCWD<${root}>, "build/shared/x", O_RDONLY) = 3<${root}/shared/x>`,
+        `101 unlinkat(AT_FDCWD<${root}>, "build/shared", 0) = 0`,
+        `102 symlinkat("../shared", AT_FDCWD<${root}>, "build/shared") = 0`,
+      ].join('\n'),
+      root,
+      tracked(root),
+    );
+    assert.deepEqual([...t.reads].sort(), ['build/shared', 'shared/x']);
+  });
+
+  test('a read through a tracked link the task renamed reads the link and what it reaches', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    renameSync(join(root, 'web/fonts'), join(root, 'web/f2'));
+    const t = parseTrace(
+      [
+        `100 renameat2(AT_FDCWD<${root}>, "web/fonts", AT_FDCWD<${root}>, "web/f2", RENAME_NOREPLACE) = 0`,
+        `101 openat(AT_FDCWD<${root}>, "web/f2/a.txt", O_RDONLY) = 3<${root}/shared/fonts/a.txt>`,
+      ].join('\n'),
+      root,
+      tracked(root),
+    );
+    assert.deepEqual([...t.reads].sort(), ['shared/fonts/a.txt', 'web/fonts']);
+  });
+
+  test('a read through a tracked link before the task renames it reads the link and what it reaches', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    renameSync(join(root, 'web/fonts'), join(root, 'web/f2'));
+    const t = parseTrace(
+      [
+        `100 openat(AT_FDCWD<${root}>, "web/fonts/a.txt", O_RDONLY) = 3<${root}/shared/fonts/a.txt>`,
+        `101 renameat2(AT_FDCWD<${root}>, "web/fonts", AT_FDCWD<${root}>, "web/f2", RENAME_NOREPLACE) = 0`,
+      ].join('\n'),
+      root,
+      tracked(root),
+    );
+    assert.deepEqual([...t.reads].sort(), ['shared/fonts/a.txt', 'web/fonts']);
+  });
+
+  test('a tracked file removed and made again, plainly or with O_EXCL, is no read of itself', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    for (const flags of ['O_WRONLY|O_CREAT|O_EXCL', 'O_WRONLY|O_CREAT|O_TRUNC', 'O_RDWR|O_CREAT']) {
+      const t = parseTrace(
+        [
+          `100 unlinkat(AT_FDCWD<${root}>, "gen.txt", 0) = 0`,
+          `101 openat(AT_FDCWD<${root}>, "src/a.txt", O_RDONLY) = 3<${root}/src/a.txt>`,
+          `101 openat(AT_FDCWD<${root}>, "gen.txt", ${flags}, 0644) = 4<${root}/gen.txt>`,
+          `102 openat(AT_FDCWD<${root}>, "gen.txt", O_RDONLY) = 3<${root}/gen.txt>`,
+        ].join('\n'),
+        root,
+        tracked(root),
+      );
+      assert.deepEqual([...t.reads], ['src/a.txt'], flags);
+    }
+  });
+
+  test('an O_EXCL open that makes a file is no read of it, even where git tracked one', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    const t = parseTrace(
+      [
+        `100 openat(AT_FDCWD<${root}>, "gen.txt", O_RDWR|O_CREAT|O_EXCL, 0644) = 4<${root}/gen.txt>`,
+        `101 openat(AT_FDCWD<${root}>, "gen.txt", O_RDONLY) = 3<${root}/gen.txt>`,
+      ].join('\n'),
+      root,
+      tracked(root),
+    );
+    assert.deepEqual([...t.reads], []);
+  });
+
+  test('a stat through a link that leaves the repo is no read of the link, and an open through it is', async () => {
+    const { parseTrace } = await lib();
+    const root = repoAt();
+    symlinkSync('/etc', join(root, 'web/ext'));
+    const stat = parseTrace(`100 newfstatat(AT_FDCWD<${root}>, "web/ext/.", {st_mode=S_IFDIR|0755, st_size=4096, ...}, 0) = 0`, root);
+    assert.deepEqual([...stat.reads], []);
+    const read = parseTrace(`100 openat(AT_FDCWD<${root}>, "web/ext/hostname", O_RDONLY) = 3</etc/hostname>`, root);
+    assert.deepEqual([...read.reads], ['web/ext']);
+  });
+});
+
 describe('stamp.mjs: the coverage check', () => {
   const task = { run: 'x', inputs: ['src/**', 'package-lock.json'], covered: ['node_modules/**'] };
   const files = { 'src/a.txt': 'h', 'src/b.txt': 'h', 'package-lock.json': 'h' };
@@ -970,6 +1086,59 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.equal(blocked.status, 1, blocked.out);
     assert.match(blocked.out, /READ BUT NOT DECLARED[^\n]*\n\s+docs\/O_TMPFILE\.md/);
     assert.ok(!hasStamp(repo, 't'));
+  });
+
+  // The repo #51 reports its faults in.
+  const faultRepo = (run, inputs = ['keep.txt'], files = {}) =>
+    makeLinkedRepo({ run, inputs }, { 'default.json': '{}\n', 'gen.txt': 'g\n', 'shared/x': 'x\n', 'keep.txt': 'k\n', ...files });
+  const undeclared = (out) => (out.match(/READ BUT NOT DECLARED[^\n]*\n((?:\s{6}\S.*\n)*)/)?.[1] ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+
+  test('a link the task makes, removes and replaces with a file does not hide a read of its old target', { skip }, () => {
+    const repo = faultRepo('ln -s default.json config.json; rm config.json; echo x > config.json; cat default.json', ['keep.txt'], {
+      '.gitignore': 'config.json\n',
+    });
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.deepEqual(undeclared(blocked.out), ['default.json']);
+  });
+
+  test('a read through an ignored link the task removes and remakes is a read of the link and of what it reaches', { skip }, () => {
+    const repo = faultRepo('cat build/shared/x; rm build/shared; ln -s ../shared build/shared', ['keep.txt'], { '.gitignore': 'build/\n' });
+    mkdirSync(join(repo, 'build'));
+    symlinkSync('../shared', join(repo, 'build/shared'));
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.deepEqual(undeclared(blocked.out), ['build/shared', 'shared/x']);
+
+    config(repo, { t: { run: 'cat build/shared/x; rm build/shared; ln -s ../shared build/shared', inputs: ['keep.txt'], covered: ['build/**'] } });
+    const still = stamp(repo, ['run']);
+    assert.equal(still.status, 1, still.out);
+    assert.deepEqual(undeclared(still.out), ['shared/x']);
+  });
+
+  test('a read through a tracked link the task renamed is a read of the link and of what it reaches', { skip }, () => {
+    const repo = faultRepo('mv web/fonts web/f2; cat web/f2/a.txt; mv web/f2 web/fonts');
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.deepEqual(undeclared(blocked.out), ['shared/fonts/a.txt', 'web/fonts']);
+  });
+
+  test('a tracked file removed and made again with O_EXCL is no read of itself', { skip }, () => {
+    const repo = faultRepo('rm gen.txt; cp src/a.txt gen.txt; cat gen.txt', ['src/a.txt']);
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
+  });
+
+  test('a stat through a tracked link that leaves the repo does not refuse a strict stamp', { skip }, () => {
+    const outside = tempDir('outside-');
+    const repo = faultRepo('test -e web/ext/.');
+    symlinkSync(outside, join(repo, 'web/ext'));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'ext');
+    const r = stamp(repo, ['run', '--strict']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {
