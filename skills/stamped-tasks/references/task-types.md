@@ -40,13 +40,23 @@ The best fit. Deterministic, slow, and the inputs are a few spec files.
 - **Result:** states explored and depth are worth recording, since a sudden drop often means a constraint has made the model vacuous.
 - **Twin:** larger bounds, scheduled.
 
-## Long builds and generated artefacts
+## Builds whose outputs are committed
 
-Fits if the build is reproducible. If the output is needed by other tasks, list it in their `inputs` only when it is committed. Otherwise have each consumer task build it as part of its own `run`, or the consumer depends on a git-ignored file the hash cannot see.
+Generated code, a compiled bundle the repo ships from git, rendered images, a lockfile or a table worked out from other files. Fits when the build is slow, or needs a tool the ordinary test job does not set up, and gives the same bytes every time.
+
+- **Inputs:** the sources, the build script and its config, the lockfile.
+- **Outputs:** list every committed file the build writes in `outputs`. `check` then fails on an output edited by hand, and on one committed without its stamp. Keep them out of `.gitignore`: an ignored file cannot be an output.
+- **Pin:** the compiler or generator version in `tools`.
+- **Same bytes:** take the time, the host name, absolute paths and unordered listings out of the output. Sort what the build walks, and set `SOURCE_DATE_EPOCH` in the task's `run` where the tool reads it. `audit` fails on a rerun whose bytes differ, and a build that cannot give the same bytes twice does not belong.
+- **Old outputs:** have the build clear its output folder first, where it writes whole folders. A file an earlier build left there stays in the stamp, and `run` prints it as matched and not written.
+- **Its own last output:** a build that reads what it wrote last time gets no stamp, because the output is no input. Build from the sources alone.
+- **Used by another task:** a task that reads the outputs lists them in its `inputs`, and sits after the build in the config. Where the output is not committed, have each task that needs it build it as part of its own `run`, or that task depends on a git-ignored file the hash cannot see.
+- **Twin:** the same build with the newest version of the generator, scheduled, with its diff reported.
 
 ## Tasks that do not belong
 
 - Tests against live services, shared databases or deployed environments.
 - Anything whose pass/fail depends on the date, the network or machine load.
 - Fast unit tests. The freshness check costs about as much as running them.
+- Quick builds. An ordinary test that builds the file again and compares it with the committed one is simpler, and needs no stamp.
 - Tasks whose inputs are effectively the whole repo. They rerun on every change anyway, so the stamp adds churn without saving work.

@@ -1,18 +1,23 @@
 #!/usr/bin/env node
-// stamp.mjs: record a slow check's passing result in git, and rerun the check only when its
-// input files change.
+// stamp.mjs: record a slow command's passing result in git, and rerun the command only when
+// its input files change. The command is a check, or a build whose outputs the repo commits.
 //
 //   check  [task...] [--require-traced] [--require-author=<name or email>]
-//                                  Do the committed stamps still match the inputs? Cheap.
+//                                  Do the committed stamps still match the inputs, and the
+//                                  committed outputs still match the stamps? Cheap.
 //   run    [task...] [--force] [--no-trace] [--strict]
 //                                  Run stale tasks under a file-access trace, check that the
-//                                  declared globs cover what was read, and write stamps.
-//                                  --strict refuses --no-trace.
-//   audit  [task...]               Rerun fresh tasks and write nothing. Fail if a stamp says
-//                                  pass and the rerun fails, or a task's stamp is stale or
-//                                  missing, so it could not be audited. A result that differs
-//                                  from the stamped one is printed and does not fail.
+//                                  declared globs cover what was read and written, and write
+//                                  stamps. --strict refuses --no-trace.
+//   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
+//                                  pass and the rerun fails, or the rerun writes an output
+//                                  that differs from the stamped one, or a task's stamp is
+//                                  stale or missing, so it could not be audited. A result
+//                                  that differs from the stamped one is printed and does not
+//                                  fail.
 //   list                           Show each task's state.
+//   outputs [task...] [--nul]      Print each path the "outputs" of the fresh tasks match, one
+//                                  a line, for a workflow to commit beside the stamps.
 //
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed.
 // Needs Node 18 or later and git. Tracing needs strace, so Linux.
@@ -28,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 7;
+export const FORMAT = 8;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
@@ -89,7 +94,7 @@ function loadTasks(root) {
     if (!isObject(t)) die(`task "${name}" must be an object`);
     if (typeof t.run !== 'string') die(`task "${name}" needs a "run" command`);
     if (!Array.isArray(t.inputs) || t.inputs.length === 0) die(`task "${name}" needs "inputs" globs`);
-    for (const key of ['inputs', 'covered', 'env', 'tools']) {
+    for (const key of ['inputs', 'covered', 'env', 'tools', 'outputs']) {
       const v = t[key];
       if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) {
         die(`task "${name}": "${key}" must be a list of strings`);
@@ -119,12 +124,21 @@ function hashLink(abs) {
   return h.digest('hex');
 }
 
-/** The task's inputs as they stand: a hash per file, each tool's output, and one hash over all of it. */
+/**
+ * The task's inputs as they stand: a hash per file, each tool's output, and one hash over all
+ * of it. Its outputs as they stand too: a hash per file git sees that "outputs" matches, and
+ * one hash over those, null for a task that declares none. A file "outputs" matches is never
+ * one of the same task's inputs, so a build does not make itself stale.
+ */
 export function snapshot(root, task, env = process.env) {
   const match = matcher(task.inputs);
+  const isOutput = matcher(task.outputs ?? []);
   const files = {};
+  const outputs = {};
   for (const f of repoFiles(root).sort()) {
-    if (ALWAYS_IGNORED(f) || !match(f)) continue;
+    if (ALWAYS_IGNORED(f)) continue;
+    const into = isOutput(f) ? outputs : match(f) ? files : null;
+    if (!into) continue;
     const abs = path.join(root, f);
     let st;
     try {
@@ -132,8 +146,8 @@ export function snapshot(root, task, env = process.env) {
     } catch {
       continue; // tracked, and deleted in the working tree
     }
-    if (st.isFile()) files[f] = sha(fs.readFileSync(abs));
-    else if (st.isSymbolicLink()) files[f] = hashLink(abs);
+    if (st.isFile()) into[f] = sha(fs.readFileSync(abs));
+    else if (st.isSymbolicLink()) into[f] = hashLink(abs);
   }
   const envHashes = {};
   for (const name of task.env ?? []) envHashes[name] = env[name] === undefined ? null : sha(env[name]);
@@ -152,22 +166,29 @@ export function snapshot(root, task, env = process.env) {
     env: task.env ?? [],
     tools: task.tools ?? [],
     result: task.result ?? null,
+    outputs: task.outputs ?? [],
   };
   const inputHash = sha(JSON.stringify({ format: FORMAT, definition, files, env: envHashes, tools }));
-  return { inputHash, files, tools };
+  const outputHash = (task.outputs ?? []).length ? sha(JSON.stringify(outputs)) : null;
+  return { inputHash, files, tools, outputs, outputHash };
 }
 
 const shorten = (files) => Object.fromEntries(Object.entries(files).map(([f, h]) => [f, h.slice(0, 12)]));
 
-function describeDrift(stamp, snap) {
+/** The files added, changed and removed between a stamp's manifest and the files as they stand. */
+function fileDrift(old = {}, files) {
   const out = [];
-  const old = stamp.files ?? {};
-  const now = shorten(snap.files);
+  const now = shorten(files);
   for (const f of Object.keys(now)) {
     if (!(f in old)) out.push(`added    ${f}`);
     else if (old[f] !== now[f]) out.push(`changed  ${f}`);
   }
   for (const f of Object.keys(old)) if (!(f in now)) out.push(`removed  ${f}`);
+  return out;
+}
+
+function describeDrift(stamp, snap) {
+  const out = fileDrift(stamp.files, snap.files);
   for (const [cmd, v] of Object.entries(snap.tools)) {
     if ((stamp.tools ?? {})[cmd] !== v) out.push(`tool     ${cmd}: ${(stamp.tools ?? {})[cmd]} -> ${v}`);
   }
@@ -615,22 +636,33 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
 }
 
 /**
- * Compares what a traced run read with what the task declares. `files` is the snapshot's
- * file map. A probe that an input or covered glob would match is no hole, because creating
- * that file changes the hash or is pinned already.
+ * Compares what a traced run read and wrote with what the task declares. `files` is the
+ * snapshot's file map. A probe that an input or covered glob would match is no hole, because
+ * creating that file changes the hash or is pinned already.
+ *
+ * A file the run wrote that git sees is an output, so "outputs" must match it, or it is the
+ * "result" file. `seen` says which paths git sees now the run has ended: a file git ignores,
+ * or one the task removed again, needs no declaring. Nor does an input, which the run left as
+ * it was or it would have no stamp. `outputs` is the snapshot's output map, and one of those
+ * the run did not write is reported: it may be left over from an earlier build.
  */
-export function checkCoverage(task, files, trace) {
+export function checkCoverage(task, files, trace, { outputs = {}, seen = () => true } = {}) {
   const isInput = matcher(task.inputs);
   const isCovered = matcher(task.covered ?? []);
+  const isOutput = matcher(task.outputs ?? []);
+  const result = task.result ? path.posix.normalize(task.result) : null;
   return {
     undeclared: [...trace.reads].filter((f) => !(f in files) && !isCovered(f)).sort(),
     probes: [...trace.probes].filter((f) => !isInput(f) && !isCovered(f)).sort(),
     unused: Object.keys(files).filter((f) => !trace.reads.has(f)),
+    unlisted: [...trace.writes].filter((f) => seen(f) && !isOutput(f) && f !== result && !(f in files)).sort(),
+    unwritten: Object.keys(outputs).filter((f) => !trace.writes.has(f)),
   };
 }
 
-/** An undeclared read always blocks the stamp. A probe blocks it only under --strict. */
-export const blocksStamp = (coverage, { strict }) => coverage.undeclared.length > 0 || (strict && coverage.probes.length > 0);
+/** An undeclared read or write always blocks the stamp. A probe blocks it only under --strict. */
+export const blocksStamp = (coverage, { strict }) =>
+  coverage.undeclared.length > 0 || coverage.unlisted.length > 0 || (strict && coverage.probes.length > 0);
 
 // ---------- the commands ----------
 
@@ -645,12 +677,14 @@ function cli(root, argv) {
     }
   };
 
-  // state: fresh | stale | missing
+  // state: fresh | stale | missing | altered. An altered task's inputs match its stamp and
+  // its outputs do not: one was edited, added or removed after the run that wrote the stamp.
   const stateOf = (name, task) => {
     const snap = snapshot(root, task);
     const stamp = readStamp(name);
     if (!stamp) return { state: 'missing', snap, stamp };
-    return { state: stamp.inputHash === snap.inputHash ? 'fresh' : 'stale', snap, stamp };
+    if (stamp.inputHash !== snap.inputHash) return { state: 'stale', snap, stamp };
+    return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
   const execute = (task, { trace }) => {
@@ -716,6 +750,10 @@ function cli(root, argv) {
         bad++;
       } else if (state === 'fresh') {
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt})`);
+      } else if (state === 'altered') {
+        console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
+        printList('outputs', fileDrift(stamp.outputs, snap.outputs));
+        bad++;
       } else {
         console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         if (stamp) printList('drift', describeDrift(stamp, snap));
@@ -735,8 +773,8 @@ function cli(root, argv) {
       if (strict) die(`${msg}, and --strict refuses to stamp an untraced run`);
       console.log(`note: ${msg}. Stamps will be marked untraced.\n`);
     }
-    let failed = 0;
-    for (const [name, task] of tasks) {
+    // Runs one task unless its stamp is fresh. Returns false when it ran and got no stamp.
+    const runOne = (name, task, force) => {
       const before = stateOf(name, task);
       // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
@@ -744,35 +782,40 @@ function cli(root, argv) {
       const upgrade =
         before.state === 'fresh' &&
         ((canTrace && !before.stamp.traced) || (RUNNER !== 'local' && before.stamp.runner !== RUNNER));
-      if (before.state === 'fresh' && !upgrade && !flags.has('--force')) {
+      if (before.state === 'fresh' && !upgrade && !force) {
         console.log(`fresh    ${name}  (skipped)`);
-        continue;
+        return true;
       }
       console.log(`RUN      ${name}: ${task.run}`);
       const res = execute(task, { trace: canTrace });
       if (res.exit !== 0) {
         console.log(`FAILED   ${name}  (exit ${res.exit}). No stamp written.`);
-        failed++;
-        continue;
+        return false;
       }
       const after = snapshot(root, task);
       if (after.inputHash !== before.snap.inputHash) {
         console.log(`UNSTABLE ${name}: its inputs changed during the run. No stamp written.`);
         printList('drift', describeDrift({ files: shorten(before.snap.files), tools: before.snap.tools }, after));
-        console.log('    If the task writes these files, exclude them from "inputs" with a "!" pattern.');
-        failed++;
-        continue;
+        console.log('    If the task writes these files, list them in "outputs" where the repo commits them, or exclude them from "inputs" with a "!" pattern.');
+        return false;
       }
       if (res.trace) {
-        const cov = checkCoverage(task, after.files, res.trace);
+        // What git sees now the run has ended, less a tracked file the task removed.
+        const seen = new Set(repoFiles(root).filter((f) => fs.lstatSync(path.join(root, f), { throwIfNoEntry: false })));
+        const cov = checkCoverage(task, after.files, res.trace, { outputs: after.outputs, seen: (f) => seen.has(f) });
         printList('READ BUT NOT DECLARED: add to "inputs", or to "covered" if a hashed input pins them', cov.undeclared);
+        printList('WRITTEN BUT NOT DECLARED: add to "outputs", or have git ignore them', cov.unlisted);
         printList(`${strict ? 'PROBED' : 'probed'} but absent and outside the globs: creating one could change the result unnoticed`, cov.probes);
         printList('declared but never read: narrower "inputs" would avoid needless reruns', cov.unused, 8);
+        printList('matched by "outputs" and not written by this run: delete one an earlier build left behind', cov.unwritten, 8);
         if (blocksStamp(cov, { strict })) {
-          console.log(`UNCOVERED ${name}: the task passed, and its globs do not cover what it read. No stamp written.`);
-          failed++;
-          continue;
+          console.log(`UNCOVERED ${name}: the task passed, and its globs do not cover what it read and wrote. No stamp written.`);
+          return false;
         }
+      }
+      if (after.outputHash !== null && Object.keys(after.outputs).length === 0) {
+        console.log(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
+        return false;
       }
       fs.mkdirSync(stampsDir, { recursive: true });
       const stamp = {
@@ -788,10 +831,42 @@ function cli(root, argv) {
         result: readResult(task),
         files: shorten(after.files),
       };
+      if (after.outputHash !== null) Object.assign(stamp, { outputHash: after.outputHash, outputs: shorten(after.outputs) });
       fs.writeFileSync(stampPath(name), `${JSON.stringify(stamp, null, 2)}\n`);
-      console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${stamp.traced ? 'traced' : 'untraced'}, ${stamp.seconds}s)`);
+      const wrote = after.outputHash === null ? '' : `${Object.keys(after.outputs).length} outputs, `;
+      console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${wrote}${stamp.traced ? 'traced' : 'untraced'}, ${stamp.seconds}s)`);
+      return true;
+    };
+
+    // Tasks run in the order the config lists them. A task that ran before another wrote its
+    // inputs reads stale after it, so it is run again. So is one that failed with inputs that
+    // have changed since. Each such round settles at least one task where the tasks form no
+    // loop, so more rounds than tasks means two keep changing each other's inputs.
+    const failed = new Map(); // a task that got no stamp -> its input hash when its run ended
+    const unsettled = ([name, task]) => {
+      const { state, snap } = stateOf(name, task);
+      return failed.has(name) ? failed.get(name) !== snap.inputHash : state !== 'fresh';
+    };
+    let todo = tasks;
+    for (let round = 0; todo.length > 0; round++) {
+      if (round > tasks.length) {
+        for (const [name] of todo) {
+          console.log(`UNSTABLE ${name}: another task changes its inputs each time it runs. Its stamp does not match them.`);
+          failed.set(name, null);
+        }
+        break;
+      }
+      if (round > 0) {
+        const names = todo.map(([name]) => name).join(', ');
+        console.log(`\nnote: ${names} ran before a task that wrote its inputs. List that task first in stamp.config.json to save the rerun.`);
+      }
+      for (const [name, task] of todo) {
+        failed.delete(name);
+        if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.set(name, snapshot(root, task).inputHash);
+      }
+      todo = tasks.filter(unsettled);
     }
-    return failed ? 1 : 0;
+    return failed.size ? 1 : 0;
   };
 
   // A task whose stamp is stale or missing cannot be audited, and that fails the audit too:
@@ -803,7 +878,7 @@ function cli(root, argv) {
     for (const [name, task] of tasks) {
       const { state, stamp } = stateOf(name, task);
       if (state !== 'fresh') {
-        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: the stamp does not match the inputs here)`);
+        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here)`);
         unaudited++;
         continue;
       }
@@ -811,6 +886,14 @@ function cli(root, argv) {
       const res = execute(task, { trace: false });
       if (res.exit !== 0) {
         console.log(`DISAGREE ${name}: the stamp says pass, and the rerun exited ${res.exit}.`);
+        lies++;
+        continue;
+      }
+      // The rerun's outputs stay in the working tree, so `git diff` shows how they differ.
+      const rerun = snapshot(root, task);
+      if (rerun.outputHash !== (stamp.outputHash ?? null)) {
+        console.log(`DISAGREE ${name}: the rerun wrote outputs that differ from the stamped ones.`);
+        printList('outputs', fileDrift(stamp.outputs, rerun.outputs));
         lies++;
         continue;
       }
@@ -831,17 +914,29 @@ function cli(root, argv) {
     return 0;
   };
 
+  // The paths the "outputs" of the fresh tasks match, among the files git sees. A tracked one
+  // the run removed is printed too, so `git add -A` on the list stages the removal. A task
+  // whose stamp is not fresh prints none: no stamp vouches for what a failed build left.
+  const outputs = (tasks, flags) => {
+    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => matcher(task.outputs ?? []));
+    const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f) && isOutput.some((m) => m(f)));
+    const end = flags.has('--nul') ? '\0' : '\n';
+    process.stdout.write([...new Set(paths)].sort().map((f) => `${f}${end}`).join(''));
+    return 0;
+  };
+
   // Each command's flags. A flag that takes a value is written --flag=value.
   const FLAGS = {
     check: { '--require-traced': false, '--require-author': true },
     run: { '--force': false, '--no-trace': false, '--strict': false },
     audit: {},
     list: {},
+    outputs: { '--nul': false },
   };
   const [cmd, ...rest] = argv;
-  const commands = { check, run, audit, list };
+  const commands = { check, run, audit, list, outputs };
   if (!Object.hasOwn(commands, cmd)) {
-    console.error('usage: stamp.mjs <check|run|audit|list> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-author=<name or email>]');
+    console.error('usage: stamp.mjs <check|run|audit|list|outputs> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-author=<name or email>] [--nul]');
     return 2;
   }
   const flags = new Map();
