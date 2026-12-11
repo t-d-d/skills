@@ -140,6 +140,8 @@ State these limits to the user when setting the tier up, because they decide wha
 
 `stamp.test.mjs`, beside the script, tests it and the example workflow's steps. It needs Node, git and bash, builds its repos in temporary folders, and reaches no network. Run it with `node --test` and the file's path. Write the failing case first, then change the script.
 
+`trace.property.test.mjs`, beside it too, makes scripts of file steps from seeds, runs each as a task under a real trace, and checks that every file the task read is reported and nothing else is. A fault it finds prints its seed and its steps cut down: copy them into `stamp.test.mjs` as a case. Its known faults are cases marked `todo`; a fix that turns one on takes the mark off. The skill's README says how a repo runs it behind a stamp.
+
 ## Running it here
 
 Replace each line with this repo's own.

@@ -18,13 +18,14 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 
 - Node 18 or later and git, for the script. It has no other dependency.
 - `strace` on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
-- bash, for the script's test, which also runs the example workflow's steps. The test is run on Node 22 in this repo.
+- bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
+- `strace`, for the property test, `trace.property.test.mjs`. It skips without it.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
 
-- Keep `stamp.mjs` and `stamp.test.mjs` as they are. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run `stamp.test.mjs`. `node --test` with the file's path is enough, and a repo whose test glob does not reach the skill's folder adds the path.
+- Keep `stamp.mjs`, `stamp.test.mjs` and `trace.property.test.mjs` as they are. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
+- Make the repo's test command run `stamp.test.mjs`. `node --test` with the file's path is enough, and a repo whose test glob does not reach the skill's folder adds the path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp.test.mjs` alone.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because the test runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its test, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -32,6 +33,27 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
   ```
   Slow checks are stamped. Before adding one, or when a stamp is stale, run the `stamped-tests` skill.
   ```
+
+## Running the property test
+
+`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tests/`:
+
+```json
+{
+  "stamped-tests-trace": {
+    "run": "node --test .claude/skills/stamped-tests/trace.property.test.mjs",
+    "inputs": [".claude/skills/stamped-tests/**"],
+    "env": ["STAMP_PROPERTY_CASES", "STAMP_PROPERTY_SEED"],
+    "tools": ["node --version", "strace -V", "git --version"]
+  }
+}
+```
+
+- Its scratch repos sit outside the repo, so the task reads only the skill's folder.
+- The file runs strace, and strace cannot trace a process that is traced already. So run the task with `--no-trace`: `stamp run stamped-tests-trace --no-trace`. Under a traced run the file fails, so it never passes having checked nothing.
+- The example workflow cannot stamp it yet. Its `stamp` job runs `run --strict`, which refuses an untraced stamp, and its gates run `check --require-traced`, which rejects one. A repo that runs the workflow leaves the task out of `stamp.config.json` until the script lets a task say it cannot run under a trace ([#67](https://github.com/t-d-d/skills/issues/67)). Until then it can run the file as a step in the `audit` job instead.
+- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it.
+- `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see
 
