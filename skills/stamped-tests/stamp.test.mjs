@@ -1611,6 +1611,23 @@ describe('the example workflow', () => {
     for (const [name, lines] of Object.entries(all)) assert.doesNotMatch(lines.join('\n'), /^ {4}env:/m, `the ${name} job has an env the other jobs do not see`);
   });
 
+  // A task's `tools` may run `strace -V`. Where strace is missing that hashes
+  // an error, so a job without strace reads the stamp job's stamp as stale.
+  test('every job installs strace as the stamp job does', () => {
+    const install = (lines) => {
+      const at = lines.findIndex((l) => l.trim() === '- name: Install strace');
+      return at < 0 ? null : lines.slice(at, at + 3).join('\n');
+    };
+    const all = jobs();
+    const want = install(all.stamp);
+    assert.ok(want, 'the stamp job has no "Install strace" step');
+    for (const [name, lines] of Object.entries(all)) assert.equal(install(lines), want, `the ${name} job does not install strace as the stamp job does`);
+  });
+
+  test('the strace step installs strace only where it is missing', () => {
+    assert.match(step('Install strace'), /^command -v strace >\/dev\/null \|\| \{ sudo apt-get/);
+  });
+
   test("a fork's pull request is checked read-only, so a stale stamp fails before main", () => {
     const fork = jobs().fork.join('\n');
     assert.match(fork, /head\.repo\.full_name != github\.repository/);

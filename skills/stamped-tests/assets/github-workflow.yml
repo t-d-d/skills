@@ -12,8 +12,9 @@
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
 # job reads a fresh stamp as stale. Each job runs the same setup steps (the
-# lines marked ADJUST: setup), and the variables go in the top-level env below,
-# not on one step. Change the setup in one job and change it in all four.
+# lines marked ADJUST: setup, and Install strace, since a task's tools may run
+# `strace -V`), and the variables go in the top-level env below, not on one
+# step. Change the setup in one job and change it in all four.
 #
 # Each job runs the repo's own copy of stamp.mjs, the one a session runs.
 # stamp.test.mjs runs the named steps below, from the skill's copy of this
@@ -124,6 +125,9 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
+      - name: Install strace
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
       - name: Check every stamp
         run: node "$STAMP" check --require-traced
 
@@ -140,6 +144,9 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
+      - name: Install strace
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
       # A squash merge rewrites the author to the pull request's author. In a
       # repo that squashes, drop --require-author here and make the stamp job
       # a required check on pull requests.
@@ -157,6 +164,9 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
+      - name: Install strace
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
       - name: Audit
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)
