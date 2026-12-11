@@ -282,9 +282,9 @@ function driver(scriptFile) {
   };
   let logical = '';
   // A repo name as the step spells it: relative to the folder the task changed to, by name.
-  // Both names are made absolute here, so path.relative never asks for the working folder,
+  // Both names are resolved from the repo, so path.relative never asks for the working folder,
   // which git may have removed.
-  const spell = (p) => path.posix.relative(`/${logical}`, `/${p}`) || '.';
+  const spell = (p) => path.posix.relative(path.posix.resolve(repo, logical), path.posix.resolve(repo, p)) || '.';
   // Walks `p` from the folder the process is in, as the kernel does, with lstat alone. Records
   // each tracked link it crosses and each name it finds absent. Returns the path it reaches.
   const walk = (p, followLast, into, hops = { n: 0 }, from = cwd()) => {
@@ -561,11 +561,13 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
 export async function shrink(steps, fault, script = SCRIPT) {
   let cur = steps;
   let last = fault;
+  let unrun = 0;
   for (let changed = true; changed; ) {
     changed = false;
     for (let i = 0; i < cur.length; i++) {
       const fewer = cur.filter((_, j) => j !== i);
       const r = await runCase(fewer, { script }).catch(() => null);
+      if (!r) unrun++;
       if (r?.fault) {
         cur = fewer;
         last = r.fault;
@@ -574,18 +576,32 @@ export async function shrink(steps, fault, script = SCRIPT) {
       }
     }
   }
-  return { steps: cur, fault: last };
+  return { steps: cur, fault: last, unrun };
 }
 
-export const report = (seed, steps, fault, script = SCRIPT) =>
-  [`seed ${seed}: ${fault}`, 'cut down to:', ...steps.map((s, i) => `  ${i + 1}. ${show(s)}`), `to rerun it: ${script === path.join(HERE, 'stamp.mjs') ? '' : `STAMP_PROPERTY_SCRIPT=${script} `}node ${SELF} --case '${JSON.stringify(steps)}'`].join('\n');
+// A word for the shell, in single quotes.
+const quote = (w) => `'${w.replaceAll("'", "'\\''")}'`;
+
+export const report = (seed, steps, fault, script = SCRIPT, unrun = 0) =>
+  [
+    `seed ${seed}: ${fault}`,
+    ...(unrun ? [`${unrun} shorter case${unrun === 1 ? '' : 's'} could not be run, so ${unrun === 1 ? 'it was' : 'they were'} not kept`] : []),
+    'cut down to:',
+    ...steps.map((s, i) => `  ${i + 1}. ${show(s)}`),
+    `to rerun it: ${script === path.join(HERE, 'stamp.mjs') ? '' : `STAMP_PROPERTY_SCRIPT=${quote(script)} `}node ${quote(SELF)} --case ${quote(JSON.stringify(steps))}`,
+  ].join('\n');
 
 /** Runs one seed's case against `script`. Returns the report of what was wrong, cut down, or null. */
 export async function check(seed, steps, script = SCRIPT) {
-  const r = await runCase(steps, { script });
+  let r;
+  try {
+    r = await runCase(steps, { script });
+  } catch (e) {
+    return report(seed, steps, `the case could not be run: ${e.message}`, script);
+  }
   if (!r.fault) return null;
   const small = await shrink(steps, r.fault, script);
-  return report(seed, small.steps, small.fault, script);
+  return report(seed, small.steps, small.fault, script, small.unrun);
 }
 
 // ---------- the cases ----------
@@ -839,7 +855,25 @@ async function cases() {
           const kept = [{ op: 'read', p: 'b.txt' }];
           assert.match(failure, /^seed planted: sound: /);
           assert.ok(failure.includes(`cut down to:\n  1. ${show(kept[0])}\n`), failure);
-          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT=${planted} node ${SELF} --case '${JSON.stringify(kept)}'`), failure);
+          assert.ok(failure.includes('1 shorter case could not be run'), failure);
+          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT='${planted}' node '${SELF}' --case '${JSON.stringify(kept)}'`), failure);
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
+      // A case that cannot be run at all is a failure too, and is reported with its steps.
+      test('a case that cannot be run is reported with the command to rerun it', { skip: tracer ? 'traced' : false }, async () => {
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "stamp property 'x' ")));
+        try {
+          const planted = path.join(dir, 'stamp.mjs');
+          fs.writeFileSync(planted, "console.log('FAILED  t (planted)');\n");
+          const steps = [{ op: 'read', p: 'a.txt' }];
+          const failure = await check('planted', steps, planted);
+          assert.match(failure ?? '', /^seed planted: the case could not be run: the driver did not finish:\nFAILED {2}t \(planted\)/);
+          assert.ok(failure.includes(`cut down to:\n  1. ${show(steps[0])}\n`), failure);
+          const quoted = `'${planted.replaceAll("'", "'\\''")}'`;
+          assert.ok(failure.endsWith(`to rerun it: STAMP_PROPERTY_SCRIPT=${quoted} node '${SELF}' --case '${JSON.stringify(steps)}'`), failure);
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });
         }
