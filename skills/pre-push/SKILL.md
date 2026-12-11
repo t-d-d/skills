@@ -12,8 +12,10 @@ rules and who merges.
 ## 1. Catch up
 
 `git fetch origin main`, merge it in, and resolve conflicts until
-`git diff --check` is clean. Don't squash for its own sake. Rebase only
-when commits back each other out or churn the same lines.
+`git diff --check` is clean. Don't squash for its own sake. On a branch
+you have not pushed yet, you may rebase when commits back each other out
+or churn the same lines. On a branch already pushed, merge and do not
+rebase: a rebase there needs a force push, and many repos refuse one.
 
 ## 2. Run the checks on the merged tree
 
@@ -86,20 +88,42 @@ Every finding ends one of three ways:
   request body is lost at merge.
 
 If you fixed code, commit the fixes and run the check command again.
-If a fix that run forces changes the design rather than a line or two,
-that fix goes back through the review.
+If that second run of the check command fails, and the fix it needs
+changes the design rather than a line or two, that fix goes back through
+the review.
 
 ## 4. Push
 
-Run `git fetch origin main`, then, as a separate command with no
-`git push` in it, `git merge-base --is-ancestor origin/main HEAD`. A
-fetch can fail with exit 1 too: run it again. After a fetch that
-succeeded, exit 0 from the ancestry test means main has not moved. Exit
-1 means it moved: go back to step 1, and skip the re-run of the checks
-only when the new commits touch nothing your diff touches. If the pull
-request is already open, set it to draft before you push, and back to
-ready once every run step 5 waits for is green. Then push the branch.
-Never push to main.
+Run `git fetch origin main`. If it fails, run it again, up to three
+tries in all. If the third try fails, stop: do not push, and report the
+fetch's error.
+
+After a fetch that succeeded, run `git merge-base --is-ancestor
+origin/main HEAD` as a separate command with no `git push` in it. Read
+this test only after a fetch that succeeded: a failed fetch leaves
+`origin/main` where it was. Exit 0 means main has not moved: go on to
+the push. Exit 1 means it moved: go back to step 1 and merge it in.
+Then, if the new commits from main touch any file your diff touches, or
+the merge had conflicts, run step 2 and step 3 again, the checks and the
+review. If they touch no such file, skip both. Either way, come back to
+the start of this step.
+
+Then push, in this order:
+
+- **Draft:** if the pull request is already open and ready, set it to
+  draft.
+- **Push** the branch. Never push to main.
+- **Ready:** if the pull request is open and in draft, set it back to
+  ready. Do that once every run you started on the branch is green at
+  the head you pushed, and, where the pull request check runs on a
+  draft, once that check is green too. Where the check does not run on a
+  draft, or no check runs on the pull request, the runs you started are
+  all you wait for, and where § Running it here does not say, take it
+  that the check does not run on a draft. Where you started no run
+  either, set it ready straight after the push.
+
+The session does not end with its pull request in draft, even when it
+stops on a run it cannot make green.
 
 ## 5. Raise the pull request
 
@@ -126,7 +150,10 @@ nothing for.
   what a change to a rule's meaning takes, such as a link to the issue
   where the owner agreed it.
 - **Pull request check:** the check to wait for, by name, or that none
-  runs on a pull request.
+  runs on a pull request. Also whether it runs on a draft.
+- **Draft and ready:** how a session sets an open pull request to draft
+  and back to ready, such as a REST call where `gh pr ready` is refused.
+  The session sets it ready before it ends, as step 4 says.
 - **Who merges:** such as the owner, or a review that merges what passes.
 - **More:** anything else a push here needs, such as a run to start on
   the branch, or another way a finding may end.
