@@ -51,7 +51,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So run the task with `--no-trace`: `stamp run stamped-tests-trace --no-trace`. Under a traced run the file fails, so it never passes having checked nothing.
-- The example workflow cannot stamp it yet. Its `stamp` job runs `run --strict`, which refuses an untraced stamp, and its gates run `check --require-traced`, which rejects one. A repo that runs the workflow leaves the task out of `stamp.config.json` for now, and can run the file as a step in the `audit` job instead.
+- The example workflow cannot stamp it yet. Its `stamp` job runs `run --strict`, which refuses an untraced stamp, and its gates run `check --require-traced`, which rejects one. A repo that runs the workflow leaves the task out of `stamp.config.json` until the script lets a task say it cannot run under a trace ([#67](https://github.com/t-d-d/skills/issues/67)). Until then it can run the file as a step in the `audit` job instead.
 - Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it.
 - `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
