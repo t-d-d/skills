@@ -30,10 +30,11 @@
 //
 // Run plainly, it takes a fixed list of seeds, so a pass means the same each time. Set
 // STAMP_PROPERTY_CASES, STAMP_PROPERTY_SEED or both to run that many seeds from that one in
-// its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git and strace, and
-// skips where strace cannot trace. A step that swaps two names needs python3 with ctypes and a
-// libc with renameat2, and a case with one skips where a trial swap in a scratch folder fails. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a case
-// would skip the run fails instead and says why, since a stamp says the cases passed.
+// its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git
+// and strace, and skips where strace cannot trace. A step that swaps two names needs python3
+// with ctypes and a libc with renameat2, and a case with one skips where a trial swap in a
+// scratch folder fails. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a
+// case would skip the run fails instead and says why, since a stamp says the cases passed.
 //
 // strace cannot trace a process that is traced already, so this file cannot run inside a
 // traced `stamp.mjs run`. There it fails, so that it never passes having checked nothing. Its
@@ -259,17 +260,18 @@ const SWAP = 'import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);l.renameat
 
 /** Whether SWAP swaps two names here: it swaps two files in a scratch folder and reads them back. */
 function canSwap() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-swap-'));
+  let dir;
   try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-swap-'));
     const [a, b] = ['a', 'b'].map((n) => path.join(dir, n));
     fs.writeFileSync(a, 'a');
     fs.writeFileSync(b, 'b');
-    if (spawnSync('python3', ['-I', '-c', SWAP, a, b], { stdio: 'ignore' }).status !== 0) return false;
+    if (spawnSync('python3', ['-I', '-c', SWAP, a, b], { stdio: 'ignore', timeout: 10000 }).status !== 0) return false;
     return fs.readFileSync(a, 'utf8') === 'b' && fs.readFileSync(b, 'utf8') === 'a';
   } catch {
     return false;
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -855,8 +857,8 @@ async function cases() {
       const traced = tracer ? 'traced' : false;
 
       // The task with one of this file's needs taken away: a run that would skip a case writes
-      // no stamp, and says why. Neither needs strace to work, so each runs where `npm test`
-      // skips the cases. Where strace works, the python3 one runs the known faults under it.
+      // no stamp, and says why. None needs strace to work, so each runs where `npm test` skips
+      // the cases. Where strace works, the python3 ones run the known faults under it.
       const withoutNeeds = async (bin, extraEnv, why) => {
         const { tasks, name } = readmeTask();
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
@@ -907,7 +909,7 @@ async function cases() {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const { repo, skill } = copyRepo(base, tasks);
-          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', path.join(skill, 'trace.property.test.mjs')], {
+          const r = await exec(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^seed 4:', path.join(skill, 'trace.property.test.mjs')], {
             cwd: repo,
             env: { PATH: startsOnly(base), HOME: base, STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' },
           });
