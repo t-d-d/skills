@@ -1218,6 +1218,24 @@ describe('stamp.mjs: a traced run, end to end', async () => {
   });
 
   const noPython = skip || (spawnSync('python3', ['-c', '']).status === 0 ? false : 'python3 is absent');
+  // The swap needs ctypes and a libc with renameat2 as well, so try one in a scratch folder.
+  const swap = `import ctypes; l=ctypes.CDLL(None, use_errno=True); assert l.renameat2(-100, b'a.txt', -100, b'b.txt', 2) == 0`;
+  const noSwap =
+    noPython ||
+    (() => {
+      let dir;
+      try {
+        dir = mkdtempSync(join(tmpdir(), 'stamp-swap-'));
+        writeFileSync(join(dir, 'a.txt'), 'a');
+        writeFileSync(join(dir, 'b.txt'), 'b');
+        const r = spawnSync('python3', ['-c', swap], { cwd: dir, stdio: 'ignore', timeout: 10000 });
+        if (r.status === 0 && readFileSync(join(dir, 'a.txt'), 'utf8') === 'b') return false;
+      } catch {
+      } finally {
+        if (dir) rmSync(dir, { recursive: true, force: true });
+      }
+      return 'python3 cannot swap two names here';
+    })();
 
   test('a file moved away and back, then read, is a read, and blocks the stamp', { skip }, () => {
     const run = 'cat src/a.txt; mv config.json config.json.bak; mv config.json.bak config.json; cat config.json';
@@ -1228,8 +1246,7 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.ok(!hasStamp(repo, 't'));
   });
 
-  test('a read after a rename that swaps two files is a read of the other file, and blocks the stamp', { skip: noPython }, () => {
-    const swap = `import ctypes; l=ctypes.CDLL(None, use_errno=True); assert l.renameat2(-100, b'a.txt', -100, b'b.txt', 2) == 0`;
+  test('a read after a rename that swaps two files is a read of the other file, and blocks the stamp', { skip: noSwap }, () => {
     const run = `python3 -c "${swap}" && cat a.txt keep.txt`;
     const repo = makeRepo({ t: { run, inputs: ['keep.txt'] } }, { 'keep.txt': 'k\n', 'a.txt': 'a\n', 'b.txt': 'b\n' });
     const blocked = stamp(repo, ['run']);
