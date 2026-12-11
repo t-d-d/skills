@@ -53,7 +53,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
 - No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP`, and with it the file fails where it would skip a case, and says why.
+- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3, and a case with one skips without it. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
 - `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see

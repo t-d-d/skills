@@ -30,7 +30,7 @@
 // STAMP_PROPERTY_CASES, STAMP_PROPERTY_SEED or both to run that many seeds from that one in
 // its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git and strace, and
 // skips where strace cannot trace. A step that swaps two names needs python3, and a case with
-// one skips without it. Set STAMP_PROPERTY_NO_SKIP, as its stamped task does, and where a case
+// one skips without it. Set STAMP_PROPERTY_NO_SKIP=1, as its stamped task does, and where a case
 // would skip the run fails instead and says why, since a stamp says the cases passed.
 //
 // strace cannot trace a process that is traced already, so this file cannot run inside a
@@ -754,8 +754,7 @@ async function cases() {
   const skipFor = (steps) => skip || (steps.some((s) => s.op === 'swap') && noPython);
   // The stamped task in the README sets STAMP_PROPERTY_NO_SKIP, since a stamp says the cases
   // passed. There a case that would skip fails the run instead. `npm test` leaves it unset.
-  const noSkip = Boolean(process.env.STAMP_PROPERTY_NO_SKIP);
-  const runs = seeds().map((seed) => ({ seed, steps: generate(seed) }));
+  const noSkip = process.env.STAMP_PROPERTY_NO_SKIP === '1';
 
   // The three groups run side by side, and so do the cases in each.
   describe('trace.property', { concurrency: true }, () => {
@@ -764,6 +763,7 @@ async function cases() {
         assert.equal(tracer, 0, 'this file runs strace, which cannot trace a traced process: give its stamped task "untraceable": true');
       });
 
+      const runs = seeds().map((seed) => ({ seed, steps: generate(seed) }));
       if (noSkip) {
         test('skips no case, as STAMP_PROPERTY_NO_SKIP asks', () => {
           const why = [
@@ -793,8 +793,9 @@ async function cases() {
       const noReadme = fs.existsSync(path.join(HERE, 'README.md')) ? false : "it checks this repo's README, and a copy has none";
       const traced = tracer ? 'traced' : false;
 
-      // The task with this file's needs taken away: a run that would skip a case writes no
-      // stamp, and says why. Each needs no strace of its own, so it runs where `npm test` skips.
+      // The task with one of this file's needs taken away: a run that would skip a case writes
+      // no stamp, and says why. Neither needs strace to work, so each runs where `npm test`
+      // skips the cases. Where strace works, the python3 one runs the known faults under it.
       const withoutNeeds = async (bin, extraEnv, why) => {
         const { tasks, name } = readmeTask();
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
@@ -805,7 +806,7 @@ async function cases() {
             env: { PATH: bin(base), HOME: base, ...extraEnv },
           });
           assert.equal(r.status, 1, r.out);
-          assert.match(r.out, why);
+          assert.match(r.out, new RegExp(`STAMP_PROPERTY_NO_SKIP is set, so a case that would skip fails the run: .*${why}`));
           assert.ok(!fs.existsSync(path.join(repo, '.stamps', `${name}.json`)), `a run that would skip a case writes no stamp:\n${r.out}`);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
@@ -824,12 +825,12 @@ async function cases() {
             return bin;
           },
           {},
-          /strace is absent or cannot trace here/,
+          'strace is absent or cannot trace here',
         ));
 
       // Seed 4 has a step that swaps two names.
       test('writes no stamp where python3 is absent', { skip: noReadme || traced }, () =>
-        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' }, /python3 is absent/));
+        withoutNeeds((base) => toolDir(base, ['git', 'sh', 'true', 'strace']), { STAMP_PROPERTY_SEED: '4', STAMP_PROPERTY_CASES: '1' }, 'python3 is absent'));
 
       // The variable points the file at another stamp.mjs, so a stamp written with it set is
       // that script's, and must not read fresh for this one.
