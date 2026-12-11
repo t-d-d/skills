@@ -18,7 +18,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 ## What it needs
 
 - Node 18 or later and git, for the script. It has no other dependency.
-- `strace` on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
+- `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
 - bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
 - `strace`, python3 with `ctypes` on a libc with `renameat2`, and a `true` at `/bin` or `/usr/bin` that runs under another name, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
@@ -47,9 +47,11 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - A task that makes a hard link to a file from before the run, or sets its mode or times with `chmod` or `touch`, gets no stamp. Have it copy the file. A file hard linked in from outside the repo, as a package manager links from its store, is fine.
 - A task that reads its `result` file back gets no stamp once a run has left the file, or where the repo commits it. Add the file to the task's `covered`.
 - A program that writes in the repo while a task runs, such as an editor or a dev server, ends the run `CHANGED`. Stop it, or name what it writes in `scratch`.
-- Three outcomes of `run` are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gives the cases. `UNLISTED` means a folder in the repo could not be listed, and the task is not run. `UNTRACED` from `run` means the trace could not be read, as when the task removed the trace's file from the temporary folder. None writes a stamp.
+- Three outcomes of `run` are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gives the cases. `UNLISTED` means a folder in the repo could not be listed, and the task is not run. `UNTRACED` from `run` means the trace could not be read, as when the task removed the trace's file from the temporary folder. None writes a stamp. A trace is read line by line, so a long one is no reason for `UNTRACED`.
 - A traced task cannot set up io_uring: the call fails as it does on a kernel without it, and a program falls back to plain calls. A task that cannot do without io_uring fails under the trace, and needs `"untraceable": true`.
-- `run` needs an strace that can make a call fail, with `-e inject`. With one too old for that it says strace is unavailable, and writes untraced stamps.
+- `run` needs an strace that can make a call fail, with `-e inject`, and that prints its own id for a child made in a pid namespace, with `--pidns-translation`: strace 5.9 or later. With an older one it says strace is unavailable, and writes untraced stamps.
+- A task that mounts, unmounts or joins another mount namespace gets no stamp, and neither does one where a process changes its root and then uses a path. `unshare -m`, bubblewrap and a build sandbox do the first. Such a task needs `"untraceable": true`.
+- A task that runs a program outside the repo and then removes or replaces that program gets no stamp. A package manager that upgrades itself during the task does that. Have the task leave the program as it is, or install into a folder the task makes.
 - A program a task looks for and does not find, as a shell does along `PATH`, is now listed as probed, and so is a folder it tries to `cd` into. Under `--strict` a task whose `PATH` holds a folder in the repo can need a wider `inputs` or `covered`.
 - CI runners start from a clean checkout, so a task can pass there and end `CHANGED` on a laptop that holds an earlier run's files. Run each task twice in a row locally to find its scratch. Two tasks that one `run` executes and that share a cache are the same case in CI: the second finds the first one's files there.
 - Nothing changes in the workflow file, the commands or the stamps' layout.
