@@ -630,6 +630,28 @@ describe('stamp.mjs: the trace parser', () => {
     assert.deepEqual([...restored.reads], ['config.json']);
   });
 
+  test('a rename that swaps two files leaves each name holding the other file', async () => {
+    const swap = `100 renameat2(AT_FDCWD<${ROOT}>, "a.txt", AT_FDCWD<${ROOT}>, "b.txt", RENAME_EXCHANGE) = 0`;
+    const once = await parse(swap, open(100, 'a.txt'));
+    assert.deepEqual([...once.reads], ['b.txt']);
+    const other = await parse(swap, open(100, 'b.txt'));
+    assert.deepEqual([...other.reads], ['a.txt']);
+    const back = await parse(swap, swap, open(100, 'a.txt'));
+    assert.deepEqual([...back.reads], ['a.txt']);
+  });
+
+  test('a folder removed, probed and made again is no probe', async () => {
+    const t = await parse(
+      `100 unlinkat(AT_FDCWD<${ROOT}>, "tmp/cfg", AT_REMOVEDIR) = 0`,
+      `100 newfstatat(AT_FDCWD<${ROOT}>, "tmp/cfg", 0x7ffc1, 0) = ${ENOENT}`,
+      `100 mkdir("tmp/cfg", 0777) = 0`,
+      `100 newfstatat(AT_FDCWD<${ROOT}>, "tmp/d2", 0x7ffc1, 0) = ${ENOENT}`,
+      `100 mkdirat(AT_FDCWD<${ROOT}>, "tmp/d2", 0777) = 0`,
+    );
+    assert.deepEqual([...t.probes], []);
+    assert.deepEqual([...t.writes].sort(), ['tmp/cfg', 'tmp/d2']);
+  });
+
   test('an O_TMPFILE open of a folder reads nothing', async () => {
     const t = await parse(
       open(100, 'tmp', 'O_RDWR|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_TMPFILE, 0600', `7<${ROOT}/tmp/#719>(deleted)`),
@@ -995,6 +1017,24 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.equal(blocked.status, 1, blocked.out);
     assert.match(blocked.out, /READ BUT NOT DECLARED[^\n]*\n\s+config\.json\n/);
     assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('a read after a rename that swaps two files is a read of the other file, and blocks the stamp', { skip: noPython }, () => {
+    const swap = `import ctypes; l=ctypes.CDLL(None, use_errno=True); assert l.renameat2(-100, b'a.txt', -100, b'b.txt', 2) == 0`;
+    const run = `python3 -c "${swap}" && cat a.txt keep.txt`;
+    const repo = makeRepo({ t: { run, inputs: ['keep.txt'] } }, { 'keep.txt': 'k\n', 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    const blocked = stamp(repo, ['run']);
+    assert.equal(blocked.status, 1, blocked.out);
+    assert.match(blocked.out, /READ BUT NOT DECLARED[^\n]*\n\s+b\.txt\n/);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('an ignored folder removed, probed and made again is no probe under --strict', { skip }, () => {
+    const run = 'rm -rf tmp/cfg && (test -e tmp/cfg || mkdir tmp/cfg) && cat keep.txt';
+    const repo = makeRepo({ t: { run, inputs: ['keep.txt'] } }, { 'keep.txt': 'k\n', '.gitignore': 'tmp/\n', 'tmp/cfg/x': 'x\n' });
+    const r = stamp(repo, ['run', '--strict']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').traced, true);
   });
 
   test('a task that makes an O_TMPFILE file in a folder is stamped', { skip: noPython }, () => {

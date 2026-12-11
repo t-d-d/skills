@@ -209,6 +209,8 @@ const RENAME = {
 };
 // Calls that take a name away. For each, [dirfd index or -1, path index].
 const UNLINK = { unlink: [-1, 0], unlinkat: [0, 1], rmdir: [-1, 0] };
+// Calls that make a folder. For each, [dirfd index or -1, path index].
+const MKDIR = { mkdir: [-1, 0], mkdirat: [0, 1] };
 const UNFINISHED = '<unfinished ...>';
 const ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 
@@ -286,8 +288,10 @@ function splitArgs(args) {
  * Renames, links and symlinks the task makes are followed by what each name holds. A file in
  * the tree before the run is a read when the task reads it under any name, whatever was
  * written or renamed there in between, unless what it reads is the task's own output. A file
- * moved away and back is the file it was. A name the task removes holds nothing after, so a
- * file made there is the task's own, as is one an O_EXCL open makes. An O_TMPFILE open reads
+ * moved away and back is the file it was. A rename with RENAME_EXCHANGE swaps what the two
+ * names hold. A name the task removes holds nothing after, so a file or folder made there is
+ * the task's own, as is one an O_EXCL open makes. A folder the task makes is a write, so a
+ * probe of its name is answered. An O_TMPFILE open reads
  * nothing.
  *
  * A symlink inside the repo is followed too, as the files stand when the log is read, and a
@@ -366,7 +370,7 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
       continue;
     }
     const isExec = sys === 'execve' || sys === 'execveat';
-    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys] && !UNLINK[sys]) continue;
+    if (!OPEN.has(sys) && !PROBE.has(sys) && !isExec && sys !== 'chdir' && !RENAME[sys] && !UNLINK[sys] && !MKDIR[sys]) continue;
     if (sys.startsWith('symlink') && ok) makesLinks = true;
     if ((RENAME[sys] || UNLINK[sys]) && ok) changesNames = true;
     calls.push({ pid, sys, ok, errno, args: splitArgs(argText) });
@@ -502,6 +506,19 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         if (!from || !to) continue;
         // Each call acts on the name itself, not on a link it names.
         const toRelPath = toRel(walk(dirOf(toDir), to, []));
+        // RENAME_EXCHANGE swaps the two names: each holds what the other held.
+        if (sys === 'renameat2' && /\bRENAME_EXCHANGE\b/.test(args[4] ?? '')) {
+          const fromRel = toRel(walk(dirOf(fromDir), from, []));
+          const heldFrom = fromRel === null ? OUTSIDE : content(fromRel);
+          const heldTo = toRelPath === null ? OUTSIDE : content(toRelPath);
+          for (const [name, held] of [[fromRel, heldTo], [toRelPath, heldFrom]]) {
+            if (!name || ALWAYS_IGNORED(name)) continue;
+            if (held === name) holds.delete(name);
+            else holds.set(name, held);
+            writes.add(name);
+          }
+          continue;
+        }
         let held;
         if (sys.startsWith('symlink')) held = { link: from };
         else {
@@ -531,6 +548,18 @@ export function parseTrace(text, root, { existed = () => true } = {}) {
         if (!rel || ALWAYS_IGNORED(rel)) continue;
         if (!holds.has(rel)) replaced.add(rel);
         holds.set(rel, GONE);
+        continue;
+      }
+
+      if (MKDIR[sys]) {
+        if (!ok) continue;
+        const [dir, at] = MKDIR[sys];
+        const name = str(at);
+        // A folder the task made is its own, and a probe of its name before is answered.
+        const rel = name && toRel(walk(dirOf(dir), name, []));
+        if (!rel || ALWAYS_IGNORED(rel)) continue;
+        holds.set(rel, OWN);
+        writes.add(rel);
         continue;
       }
 
