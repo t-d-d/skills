@@ -1,10 +1,11 @@
 // What every file in this repo must hold to: the repo is public, each skill
-// is a folder another repo can copy, and the marketplace names real folders.
+// is a folder another repo can copy, the marketplace names real folders, and
+// this repo's own sessions run its skills by name from one text of each.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +57,8 @@ export function skillFindings(folder, text) {
   return found;
 }
 
+const isLink = (path) => lstatSync(join(ROOT, path), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+
 function repoFiles() {
   const listed = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
   assert.equal(listed.status, 0, listed.stderr);
@@ -81,7 +84,9 @@ describe('the repo is public', () => {
   test('no file in the repo fails it', () => {
     const files = repoFiles();
     assert.ok(files.length > 0);
-    assert.deepEqual(files.flatMap((path) => (existsSync(join(ROOT, path)) ? publicFindings(path, read(path)) : [])), []);
+    // A link's text is the path it points at. What it points at in the repo is scanned under its own path.
+    const text = (path) => (isLink(path) ? readlinkSync(join(ROOT, path)) : existsSync(join(ROOT, path)) ? read(path) : null);
+    assert.deepEqual(files.flatMap((path) => (text(path) === null ? [] : publicFindings(path, text(path)))), []);
   });
 });
 
@@ -132,6 +137,90 @@ describe('the marketplace installs skills from their own folders', () => {
       assert.equal(plugin.strict, false, `${plugin.name}: the entry is the manifest`);
       assert.ok(plugin.skills.length > 0, `${plugin.name}: names a skill`);
       for (const skill of plugin.skills) assert.ok(existsSync(join(ROOT, skill, 'SKILL.md')), `${plugin.name}: ${skill}/SKILL.md exists`);
+    }
+  });
+});
+
+// This repo's sessions run its skills by name from .claude/skills/. A skill
+// whose closing section this repo fills is a wrapper: its own name and
+// description, a command that prints the skill's text up to that section
+// through a link in its folder, then this repo's section. A skill with no
+// such section is a link to its folder. Either way the repo holds one text.
+const WRAPPED = ['pre-push', 'pr-description', 'fetch-ticket'];
+const LINKED = ['unslop', 'vendor-skills'];
+const LOCAL = join(ROOT, '.claude', 'skills');
+
+// The command keeps no `..` in its path: Claude Code refuses to run one
+// that has, and the skill then fails to load.
+export const wrapperCommand =
+  "sed -n '/^## Running it here$/q; /^# /,$p' \"${CLAUDE_SKILL_DIR}/source.md\"";
+
+const frontField = (text, field) => {
+  const front = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
+  return front.match(new RegExp(`^${field}:\\s*(.+)$`, 'm'))?.[1].trim().replace(/^"(.*)"$/, '$1');
+};
+
+/** What is wrong with a wrapper, given its text and the text of the skill it wraps. */
+export function wrapperFindings(name, wrapper, skill) {
+  const found = [];
+  if (frontField(wrapper, 'name') !== name) found.push(`${name}: the wrapper's name is not ${name}`);
+  if (frontField(wrapper, 'description') !== frontField(skill, 'description')) found.push(`${name}: the wrapper's description differs from its skill's`);
+  if (frontField(wrapper, 'allowed-tools') !== 'Bash(sed -n:*)') found.push(`${name}: the wrapper does not allow its command`);
+  if (!wrapper.split('\n').includes(`!\`${wrapperCommand}\``)) found.push(`${name}: the wrapper has no line running the command`);
+  if (!/^## Running it here$/m.test(wrapper)) found.push(`${name}: the wrapper has no Running it here`);
+  return found;
+}
+
+/** What is wrong with a link in .claude/skills/, given where it should point. */
+function linkFindings(path, target) {
+  if (!isLink(path)) return [`${path}: is not a link`];
+  const found = [];
+  if (readlinkSync(join(ROOT, path)) !== target) found.push(`${path}: points at ${readlinkSync(join(ROOT, path))}, not ${target}`);
+  if (!existsSync(join(ROOT, path))) found.push(`${path}: its target is missing`);
+  return found;
+}
+
+describe('a session here runs the repo\'s skills by name, from one text of each', () => {
+  const skill = '---\nname: a\ndescription: "Do a."\n---\n\n# A\n\nStep.\n\n## Running it here\n\n- Template.\n';
+  const wrapper = (description) =>
+    `---\nname: a\ndescription: "${description}"\nallowed-tools: Bash(sed -n:*)\n---\n\n!\`${wrapperCommand}\`\n\n## Running it here\n\n- Ours.\n`;
+
+  test('the check fails on a wrapper whose description differs from its skill\'s, or that lacks its command', () => {
+    assert.deepEqual(wrapperFindings('a', wrapper('Do a.'), skill), []);
+    assert.notDeepEqual(wrapperFindings('a', wrapper('Do b.'), skill), []);
+    assert.notDeepEqual(wrapperFindings('a', wrapper('Do a.').replace(/^!.*$/m, ''), skill), []);
+    assert.notDeepEqual(wrapperFindings('a', wrapper('Do a.').replace('allowed-tools: Bash(sed -n:*)\n', ''), skill), []);
+  });
+
+  for (const name of WRAPPED) {
+    test(`the command prints ${name} from its first heading up to, and not including, its Running it here`, () => {
+      const run = spawnSync('sh', ['-c', wrapperCommand], { encoding: 'utf8', env: { ...process.env, CLAUDE_SKILL_DIR: join(LOCAL, name) } });
+      assert.equal(run.status, 0, run.stderr);
+      const text = read(`skills/${name}/SKILL.md`);
+      assert.equal(run.stdout, text.slice(text.indexOf('\n# ') + 1, text.indexOf('\n## Running it here\n') + 1));
+    });
+  }
+
+  for (const name of WRAPPED) {
+    test(`${name} is a wrapper whose link reaches its skill`, () => {
+      const path = `.claude/skills/${name}/SKILL.md`;
+      assert.ok(existsSync(join(ROOT, path)), `${path} exists`);
+      assert.deepEqual(wrapperFindings(name, read(path), read(`skills/${name}/SKILL.md`)), []);
+      assert.deepEqual(linkFindings(`.claude/skills/${name}/source.md`, `../../../skills/${name}/SKILL.md`), []);
+    });
+  }
+
+  for (const name of LINKED) {
+    test(`${name} is a link to its folder`, () => {
+      assert.deepEqual(linkFindings(`.claude/skills/${name}`, `../../skills/${name}`), []);
+      assert.ok(existsSync(join(LOCAL, name, 'SKILL.md')));
+    });
+  }
+
+  test('every skill in .claude/skills/ holds a SKILL.md that passes the folder check', () => {
+    for (const folder of readdirSync(LOCAL)) {
+      assert.ok(existsSync(join(LOCAL, folder, 'SKILL.md')), `.claude/skills/${folder} is a folder with a SKILL.md`);
+      assert.deepEqual(skillFindings(folder, readFileSync(join(LOCAL, folder, 'SKILL.md'), 'utf8')), []);
     }
   });
 });

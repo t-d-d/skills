@@ -24,6 +24,7 @@ on:
       - .github/ISSUE_TEMPLATE.md
       - docs/ISSUE_TEMPLATE.md
       - CLAUDE.md
+      - .claude/skills/pr-review/SKILL.md
 
 permissions:
   contents: read

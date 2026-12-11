@@ -2,13 +2,27 @@
 
 Skills that other repos copy into their own `.claude/skills/`. [README.md](README.md) says what belongs here, how a copy is made and kept, and the rules for writing a skill.
 
-- Run `npm test` before every push. CI runs it on every pull request. It needs Node 22 and git, and installs nothing.
+- Given an issue number, run the `fetch-ticket` skill first. That skill checks the issue's blockers.
+- Before every push, run the `pre-push` skill. It runs `npm test`, has the diff reviewed, and ends by raising the pull request. CI runs `npm test` on every pull request. It needs Node 22 and git, and installs nothing.
+- Tests first. For a change to a script, write the failing test, watch it fail for the reason you expect, then write the code. Never weaken or delete a test to get `npm test` green.
 - Never push to main. One branch per issue. Do not merge your own pull request.
 - A skill follows README.md's "Writing a skill for this repo". A script in a skill comes with its test in the same folder, and `npm test` runs it.
 - A skill with a `credits` block came from another author. Before editing one, read `skills/vendor-skills/SKILL.md`.
 - A change here reaches a repo's copy only when that repo updates. Say in the pull request what a repo with a copy has to change.
 - Anything only the owner can do is not yours: a secret, a repository setting, the repo's visibility. Say what is needed and stop.
+- A session here runs this repo's skills by name from `.claude/skills/`. A skill whose "Running it here" this repo fills has a wrapper there, which loads the text from `skills/` and adds this repo's section. `unslop` and `vendor-skills` are links to their folders. Edit a skill under `skills/`, and its wrapper only for this repo's "Running it here".
 - When your pull request has merged or closed, or you are done and have none, make the last line of your reply `Signing off.` or `Signing off: <reason>`. Do not sign off while the owner is working with you.
+
+## Scope
+
+- Work you find in passing is your ticket's work if the pull request would be wrong or incomplete without it. Do it here and list it under Drift. The same fault in another place counts, so look for every place before you push.
+- Anything else becomes an issue, with a pull request of its own.
+
+## Review
+
+Governor reviews this repo's pull requests against `.claude/skills/pr-review/SKILL.md`, with merge on. It concludes `success` only for two kinds of pull request, and governor merges those: one whose description shows that it simplifies the code and changes no behaviour, and one that corrects a behaviour nobody chose, gives nothing up and names a test that failed on the old behaviour. Any other pull request that meets the checklist is `neutral`, and the owner merges it. A pull request that changes a path on `prReview.humanOnly` in `.github/governor.json` waits for the owner whatever its description says. When the review concludes `failure`, fix your pull request description.
+
+Governor's review reads the description, the names of the changed files and the tickets, and no diff. The code review is step 3 of `pre-push`.
 
 ## The repo will be public
 
@@ -17,7 +31,7 @@ No file names a private repo or holds an account id. `npm test` fails on one. A 
 ## Writing
 
 - Plain words and whole sentences. No em dashes.
-- Apply `skills/unslop/SKILL.md` to anything a person will read, and `skills/pr-description/SKILL.md` to a pull request's title and body.
+- Apply the `unslop` skill to anything a person will read. A pull request's title and body follow the `pr-description` skill.
 - Leave the wording of a skill that came from another author as it is.
 
 ## Session rules

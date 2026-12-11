@@ -5,5 +5,75 @@
   "summons": {},
   "prMessages": {},
   "subscribeMessages": {},
-  "signOff": {}
+  "signOff": {},
+  "prReview": {
+    "prompt": {
+      "file": ".claude/skills/pr-review/SKILL.md"
+    },
+    "requireChecks": [
+      {
+        "name": "test",
+        "app": "github-actions"
+      }
+    ],
+    "humanOnly": [
+      {
+        "glob": "/*",
+        "reason": "a file at the root, which a session or a tool here may read"
+      },
+      {
+        "glob": "CLAUDE.md",
+        "reason": "the instructions every session here follows"
+      },
+      {
+        "glob": "/README.md",
+        "reason": "what belongs here, and the rules for writing a skill"
+      },
+      {
+        "glob": "**/.claude/**",
+        "reason": "the review's checklist, and the skills a session here runs"
+      },
+      {
+        "glob": ".claude-plugin/**",
+        "reason": "what a person installs on a claude.ai account"
+      },
+      {
+        "glob": ".github/**",
+        "reason": "issue templates and anything else GitHub reads from this folder"
+      },
+      {
+        "glob": ".github/governor.json",
+        "reason": "governor's settings here, this review's lists among them"
+      },
+      {
+        "glob": ".github/workflows/**",
+        "reason": "CI, which the review waits for"
+      },
+      {
+        "glob": ".github/pull_request_template.md",
+        "reason": "the sections the review reads"
+      },
+      {
+        "glob": "/package.json",
+        "reason": "the command CI runs"
+      },
+      {
+        "glob": "test/**",
+        "reason": "the scan that keeps private names and account ids out of a public repo"
+      },
+      {
+        "glob": "skills/**/*.md",
+        "reason": "the text a repo copies and its sessions follow"
+      },
+      {
+        "glob": "skills/**/assets/**",
+        "reason": "files a repo copies into its own workflows"
+      },
+      {
+        "glob": "skills/**/LICENSE",
+        "reason": "another author's licence"
+      }
+    ],
+    "merge": true
+  }
 }
