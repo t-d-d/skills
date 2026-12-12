@@ -436,6 +436,27 @@ describe('the example workflow', () => {
       const repo = makeRepo({ t: PASS });
       assert.equal(commit(repo).status, 0);
     });
+
+    // The workflow cancels a branch's older run when a newer one starts.
+    // always() would still run this step in the cancelled job, and push
+    // stamps from a run stopped partway.
+    test('runs after a failed step, and not in a cancelled job', () => {
+      const lines = jobs().stamp;
+      const at = lines.findIndex((l) => l.trim() === '- name: Commit stamps');
+      assert.ok(at >= 0, 'the stamp job has no "Commit stamps" step');
+      assert.equal(lines[at + 1].trim(), 'if: ${{ !cancelled() }}');
+    });
+
+    // A manual run and a pull-request run on one branch fall in different
+    // workflow-level groups, so the stamp job needs a group of its own, or
+    // both push to the branch at once.
+    test("the stamp job's concurrency group is keyed by the branch alone", () => {
+      const text = jobs().stamp.join('\n');
+      const m = text.match(/^ {4}concurrency:\n {6}group: (.*)$/m);
+      assert.ok(m, 'the stamp job has no concurrency group of its own');
+      assert.match(m[1], /github\.head_ref \|\| github\.ref_name/);
+      assert.doesNotMatch(m[1], /event_name/);
+    });
   });
 
   test("the status step exits with the run's status, and fails when there is none", () => {
