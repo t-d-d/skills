@@ -19,13 +19,15 @@ import { readlinkSync } from 'node:fs';
 export const REFUSAL_STRACE = ['-f', '-Z', '-qq', '-y', '-xx', '--seccomp-bpf',
   '-e', 'trace=%file,io_uring_setup', '-e', 'inject=io_uring_setup:error=ENOSYS'];
 
-/** strace's flags for "run --discover": the opens, execs and readlinks that worked. */
+/** strace's flags for "run --discover": the opens, execs and readlinks that worked, and no io_uring. */
 export const DISCOVER_STRACE = ['-f', '-qq', '-y', '-xx',
-  '-e', 'trace=open,openat,openat2,execve,execveat,readlink,readlinkat', '-e', 'status=successful'];
+  '-e', 'trace=open,openat,openat2,execve,execveat,readlink,readlinkat,io_uring_setup',
+  '-e', 'inject=io_uring_setup:error=ENOSYS', '-e', 'status=successful'];
 
 // Which arguments of a call are paths, by position. A call not listed here takes every
 // quoted string as a path. readlink's second string is the link's text, not a path, and
-// the xattr calls' second is an attribute's name.
+// the xattr calls' second is an attribute's name. A symlink's target is not a path the call
+// touches: Landlock checks only the folder the link is made in.
 const PATH_ARGS = {
   open: [0], creat: [0], openat: [1], openat2: [1],
   execve: [0], execveat: [1], readlink: [0], readlinkat: [1],
@@ -34,7 +36,7 @@ const PATH_ARGS = {
   chdir: [0], chroot: [0], truncate: [0], truncate64: [0],
   mkdir: [0], mkdirat: [1], mknod: [0], mknodat: [1], unlink: [0], unlinkat: [1], rmdir: [0],
   rename: [0, 1], renameat: [1, 3], renameat2: [1, 3], link: [0, 1], linkat: [1, 3],
-  symlink: [0, 1], symlinkat: [0, 2],
+  symlink: [1], symlinkat: [2],
   chmod: [0], fchmodat: [1], fchmodat2: [1], chown: [0], lchown: [0], fchownat: [1],
   utime: [0], utimes: [0], utimensat: [1], futimesat: [1],
   setxattr: [0], lsetxattr: [0], getxattr: [0], lgetxattr: [0], listxattr: [0], llistxattr: [0],
@@ -45,8 +47,13 @@ const PATH_ARGS = {
 };
 
 const OPENS = new Set(['open', 'openat', 'openat2', 'creat']);
+// Calls that act on the last name of a path itself, and do not follow it where it is a link.
+const ON_LINK = new Set(['readlink', 'readlinkat', 'unlink', 'unlinkat', 'rmdir', 'rename', 'renameat',
+  'renameat2', 'link', 'linkat', 'symlink', 'symlinkat', 'mkdir', 'mkdirat', 'mknod', 'mknodat',
+  'lstat', 'lstat64', 'lchown', 'lsetxattr', 'lgetxattr', 'llistxattr', 'lremovexattr']);
 const EXECS = new Set(['execve', 'execveat']);
 const REFUSED = /^-1 (EACCES|EPERM|EXDEV)\b/;
+const SLASH = 0x2f;
 
 /** Bytes from strace's -xx text: each \xNN is one byte, and any other character stands as itself. */
 const decode = (text) => {
@@ -100,17 +107,17 @@ const stringArg = (arg) => {
 /** The folder a descriptor argument stands for (AT_FDCWD<dir> or 3<dir>), or null. */
 const folderArg = (arg) => {
   const m = arg?.match(/^(?:AT_FDCWD|-?\d+)<(.*)>$/);
-  return m ? decode(m[1]) : null;
+  const dir = m ? decode(m[1]) : null;
+  // A descriptor that is no file, such as 3<anon_inode:inotify>, is no folder either.
+  return dir && dir[0] === SLASH ? dir : null;
 };
 
-const SLASH = 0x2f;
 const join = (dir, name) => (dir.length && dir[dir.length - 1] === SLASH
   ? Buffer.concat([dir, name]) : Buffer.concat([dir, Buffer.from('/'), name]));
 
 /**
  * The path arguments of a call, each as { path, placed }. A relative path joins the folder of
- * the descriptor argument just before it, and stays relative where none is printed. A
- * symlink's relative target is placed in the link's folder, as the kernel would follow it.
+ * the descriptor argument just before it, and stays relative where none is printed.
  */
 const pathsOf = ({ call, args }) => {
   const at = PATH_ARGS[call] ?? args.map((_, i) => i);
@@ -125,20 +132,24 @@ const pathsOf = ({ call, args }) => {
     else if (dir) out.push({ path: join(dir, path), placed: true });
     else out.push({ path, placed: false });
   }
-  if ((call === 'symlink' || call === 'symlinkat') && out.length === 2 && !out[0].placed && out[1].placed) {
-    const link = out[1].path;
-    out[0] = { path: join(link.subarray(0, link.lastIndexOf(SLASH) + 1), out[0].path), placed: true };
-  }
   return out;
 };
 
 /**
  * Resolves an absolute path as `realpath -m` does: from `/`, each component that is a link
- * as things stand now is followed, and `..` and missing components go by their names.
+ * as things stand now is followed, and `..` and missing components go by their names. With
+ * `followLast` false the last name is kept as it is, for a call that acts on a link itself.
  */
-const resolve = (path) => {
+const resolve = (path, followLast = true) => {
   let done = [];
   let todo = split(path);
+  let last = null;
+  if (!followLast) {
+    while (todo.length && todo[todo.length - 1].length === 0) todo.pop();
+    const name = todo[todo.length - 1];
+    const dots = name && name.length <= 2 && name.every((b) => b === 0x2e);
+    if (name && !dots) last = todo.pop();
+  }
   let links = 0;
   while (todo.length) {
     const name = todo.shift();
@@ -160,6 +171,7 @@ const resolve = (path) => {
     if (target[0] === SLASH) done = [];
     todo = split(target).concat(todo);
   }
+  if (last) done.push(last);
   return Buffer.concat(done.length ? done.flatMap((n) => [Buffer.from('/'), n]) : [Buffer.from('/')]);
 };
 
@@ -191,6 +203,17 @@ const place = (path, root) => {
 
 const sorted = (set) => [...set].sort();
 
+/** An open's flags, or the AT_ flags of another call: every argument that is not a string. */
+const flagsOf = ({ args }) => args.filter((a) => !a.startsWith('"')).join(',');
+
+/** Whether a call acts on the last name of its path itself rather than what a link there reaches. */
+const onLink = (parsed) => {
+  if (ON_LINK.has(parsed.call)) return true;
+  const flags = flagsOf(parsed);
+  if (OPENS.has(parsed.call)) return /\bO_NOFOLLOW\b/.test(flags) || (/\bO_CREAT\b/.test(flags) && /\bO_EXCL\b/.test(flags));
+  return /\bAT_SYMLINK_NOFOLLOW\b/.test(flags);
+};
+
 /**
  * What the kernel refused in an enforced run. `lines` is strace's text, a line at a time,
  * from REFUSAL_STRACE. `root` is the repo's real path. `canRead(rel)` says whether the
@@ -212,7 +235,7 @@ export function readRefusals(lines, root, canRead) {
         unplaced.add(`${path.toString('utf8')} (${parsed.call})`);
         continue;
       }
-      const where = place(resolve(path), root);
+      const where = place(resolve(path, !onLink(parsed)), root);
       if (where.skip) continue;
       if (where.outside) {
         outside.add(where.outside);
@@ -232,7 +255,7 @@ export function readRefusals(lines, root, canRead) {
 const isRead = ({ call, args }, rel, canRead) => {
   if (EXECS.has(call)) return true;
   if (!OPENS.has(call) || call === 'creat') return false;
-  const flags = args.filter((a) => !a.startsWith('"')).join(',');
+  const flags = flagsOf({ args });
   if (/\bO_(CREAT|TRUNC|TMPFILE)\b/.test(flags)) return false;
   if (/\bO_RDWR\b/.test(flags)) return !canRead(rel);
   return !/\bO_WRONLY\b/.test(flags);
@@ -241,9 +264,11 @@ const isRead = ({ call, args }, rel, canRead) => {
 /**
  * The repo files a task opened or ran in a run under DISCOVER_STRACE: sorted repo-relative
  * paths, outside .git and .stamps. An open names the file in the descriptor -y prints after
- * its result, the file the kernel opened. An exec or a readlink names its path argument,
- * placed and resolved, and is skipped where no folder was printed: this is advice and may
- * miss a case. The caller keeps only the paths that are files once the run is over.
+ * its result, the file the kernel opened, unless it opened for writing alone, or made or
+ * emptied the file. An exec names its path argument, placed and resolved, and a readlink
+ * the link it reads, as stamp.mjs counts it. Either is skipped where no folder was printed:
+ * this is advice and may miss a case. The caller keeps only the paths that are files, or
+ * links, once the run is over.
  */
 export function readDiscovery(lines, root) {
   const files = new Set();
@@ -255,11 +280,12 @@ export function readDiscovery(lines, root) {
     const parsed = parseLine(line);
     if (!parsed || parsed.result.startsWith('-1')) continue;
     if (OPENS.has(parsed.call)) {
-      const flags = parsed.args.filter((a) => !a.startsWith('"')).join(',');
+      const flags = flagsOf(parsed);
       const opened = parsed.result.match(/^\d+<(.*)>/);
-      if (opened && !/\bO_WRONLY\b/.test(flags) && parsed.call !== 'creat') add(decode(opened[1]));
+      const made = /\bO_(TRUNC|TMPFILE)\b/.test(flags) || (/\bO_CREAT\b/.test(flags) && /\bO_EXCL\b/.test(flags));
+      if (opened && !/\bO_WRONLY\b/.test(flags) && !made && parsed.call !== 'creat') add(decode(opened[1]));
     } else if (EXECS.has(parsed.call) || parsed.call === 'readlink' || parsed.call === 'readlinkat') {
-      for (const { path, placed } of pathsOf(parsed)) if (placed) add(resolve(path));
+      for (const { path, placed } of pathsOf(parsed)) if (placed) add(resolve(path, !onLink(parsed)));
     }
   }
   return sorted(files);
@@ -272,7 +298,12 @@ const list = (label, items, max = 15) => (items.length === 0 ? [] : [
   ...(items.length > max ? [`      ... and ${items.length - max} more`] : []),
 ]);
 
-/** The lines an enforced run prints for what the kernel refused. A section with nothing in it is left out. */
+/**
+ * The lines an enforced run prints for what the kernel refused, for a run with a refused
+ * read. Paths outside the repo are left out: the policy leaves everything there open, so
+ * the kernel's ordinary rules refused them, not Landlock. A section with nothing in it is
+ * left out.
+ */
 export function printRefusals(task, refusals) {
   const lines = [`REFUSED  ${task}: the task read files its globs do not declare, and the kernel refused them. No stamp written.`];
   if (refusals.reads.length) {

@@ -151,6 +151,34 @@ describe('refusals.mjs: readRefusals', () => {
     assert.deepEqual(r.reads, ['secret/s.txt', Buffer.from([0x78, 0xff, 0x79]).toString('utf8')]);
   });
 
+  test('a call that acts on a link names the link, not what it reaches', async () => {
+    const { readRefusals } = await lib();
+    const root = tempDir();
+    mkdirSync(join(root, 'src'));
+    mkdirSync(join(root, 'out'));
+    writeFileSync(join(root, 'src/a.js'), 'a');
+    symlinkSync('../src/a.js', join(root, 'out/l'));
+    const r = readRefusals([
+      `512 unlinkat(${fd(root)}, ${q('out/l')}, 0) ${EACCES}`,
+      `512 renameat2(${fd(root)}, ${q('out/l')}, ${fd(root)}, ${q('out/m')}, 0) ${EACCES}`,
+      `512 openat(${fd(root)}, ${q('out/l')}, O_RDONLY|O_NOFOLLOW) ${EACCES}`,
+    ], root, readsNone);
+    assert.deepEqual(r.writes, ['out/l', 'out/m']);
+    assert.deepEqual(r.reads, ['out/l']);
+  });
+
+  test('a refused symlink names the link it would make, and not its target', async () => {
+    const { readRefusals } = await lib();
+    const r = readRefusals([`512 symlinkat(${q('../secret/s.txt')}, ${fd(ROOT)}, ${q('src/l')}) ${EACCES}`], ROOT, readsAll);
+    assert.deepEqual(r, { reads: [], writes: ['src/l'], outside: [], unplaced: [] });
+  });
+
+  test('a descriptor that is not a folder places nothing: the path is unplaced', async () => {
+    const { readRefusals } = await lib();
+    const r = readRefusals([`512 inotify_add_watch(3<${hex('anon_inode:inotify')}>, ${q('src')}, IN_MODIFY) ${EACCES}`], ROOT, readsNone);
+    assert.deepEqual(r, { reads: [], writes: [], outside: [], unplaced: ['src (inotify_add_watch)'] });
+  });
+
   test('a line strace writes without -o, under [pid N], is read too', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([`[pid   512] openat(${fd(ROOT)}, ${q('a.txt')}, O_RDONLY) ${EACCES}`], ROOT, readsNone);
@@ -159,7 +187,7 @@ describe('refusals.mjs: readRefusals', () => {
 });
 
 describe('refusals.mjs: readDiscovery', () => {
-  test('it lists the descriptor paths of opens for reading and the path a readlink reads, and leaves out .git and writes', async () => {
+  test('it lists the descriptor paths of opens for reading and the link a readlink reads, and leaves out .git and writes', async () => {
     const { readDiscovery } = await lib();
     const root = tempDir();
     mkdirSync(join(root, 'src'));
@@ -175,8 +203,13 @@ describe('refusals.mjs: readDiscovery', () => {
       `512 readlinkat(${fd(root)}, ${q('src/l')}, ${q('../lib/real.txt')}, 4095) = 15`,
       `513 execve(${q(`${root}/run.sh`)}, [${q('run.sh')}], 0x7ffd /* 3 vars */) = 0`,
       `513 execve(${q('tool')}, [${q('tool')}], 0x7ffd /* 3 vars */) = 0`,
+      `512 openat(${fd(root)}, ${q('out.db')}, O_RDWR|O_CREAT|O_TRUNC, 0644) = 7<${hex(`${root}/out.db`)}>`,
+      `512 openat(${fd(root)}, ${q('tmpXyz')}, O_RDWR|O_CREAT|O_EXCL, 0600) = 8<${hex(`${root}/tmpXyz`)}>`,
+      `512 openat(${fd(root)}, ${q('kept.db')}, O_RDWR|O_CREAT, 0644) = 9<${hex(`${root}/kept.db`)}>`,
     ], root);
-    assert.deepEqual(files, ['a.txt', 'b.txt', 'lib/real.txt', 'run.sh']);
+    // readlink reads the link itself, as stamp.mjs counts it. An open that makes or empties
+    // a file reads nothing that was there, and one with O_CREAT alone may read what was.
+    assert.deepEqual(files, ['a.txt', 'b.txt', 'kept.db', 'run.sh', 'src/l']);
   });
 });
 
