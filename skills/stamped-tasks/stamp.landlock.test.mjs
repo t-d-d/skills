@@ -8,8 +8,8 @@ import { git, initRepo, tempDir, temps, write } from './stamp.helpers.mjs';
 import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
 
 // The Landlock runner: landlock.py, which applies a ruleset and execs a command, and
-// landlock.mjs, which builds the ruleset from a task and the repo's files. Nothing in stamp.mjs
-// calls them yet.
+// landlock.mjs, which builds the ruleset from a task and the repo's files. stamp.mjs runs a task
+// with them.
 //
 // Each case builds the toy repo below in a temporary folder and runs a bash command under the
 // ruleset. A refused case first runs the same command without Landlock in a second repo, to
@@ -43,6 +43,7 @@ function toyRepo() {
   write(repo, '.gitignore', 'node_modules/\nbuild/\n');
   write(repo, 'node_modules/x.js', 'NODE-MARKER\n');
   write(repo, 'build/x.txt', 'BUILD-MARKER\n');
+  write(repo, '.stamps/old.json', `{"note":"${SECRET}"}\n`);
   write(repo, 'stamp.config.json', JSON.stringify({ tasks: { toy: { run: 'true', ...TASK } } }));
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'start');
@@ -125,6 +126,10 @@ refused('a read through a link beside the repo, made before the run', (repo) => 
 });
 refused('a read through a link the task makes in scratch', (repo) => `ln -s ${repo}/secret/s.txt scratch/l && cat scratch/l`);
 refused('a read through /proc/self/root', (repo) => `cat /proc/self/root${repo}/secret/s.txt`);
+refused('a read of a stamp under .stamps, which gets no rule', () => 'cat .stamps/old.json');
+refused('a write under .git, which is read-only', () => 'echo LEAK >> .git/config', (repo) => body(repo, '.git/config').includes('LEAK'), { control: false });
+refused('a new file under .git', () => 'touch .git/new', (repo) => existsSync(join(repo, '.git/new')), { control: false });
+refused('a git config by the task', () => 'git config x.y LEAK', (repo) => body(repo, '.git/config').includes('LEAK'), { control: false });
 refused('a git-ignored file that is not covered', () => 'cat build/x.txt', (repo, r) => r.stdout.includes('BUILD-MARKER'));
 refused(
   'a read by node',
@@ -208,6 +213,7 @@ allowed('listing a folder of undeclared files', () => 'ls secret', prints('s.txt
 allowed('listing the repo\'s parent folder', (repo) => `ls ${dirname(repo)}`, (repo, r) => prints(repo.split('/').at(-1))(repo, r));
 allowed('stat of an undeclared file (a limit)', () => 'stat secret/s.txt', prints('s.txt'));
 allowed('git show of an undeclared committed file (a limit)', () => 'git show HEAD:secret/s.txt', prints(SECRET));
+allowed('reading under .git', () => 'cat .git/HEAD', prints('ref: refs/heads/main'));
 allowed('git rev-parse', () => 'git rev-parse HEAD', (repo, r) => assert.match(r.stdout, /^[0-9a-f]{40}$/m));
 allowed('node starts', () => 'node -e 0');
 allowed('a write in scratch', () => 'echo NEW > scratch/new', (repo) => assert.equal(body(repo, 'scratch/new'), 'NEW\n'));
@@ -307,6 +313,17 @@ test('buildPolicy: a covered folder glob with an exclusion under it gives file r
   assert.ok(!paths.includes('node_modules'));
   assert.ok(paths.includes('node_modules/x.js'));
   assert.ok(!paths.includes('node_modules/a/y.js'));
+});
+
+test('buildPolicy: an exclusion under one folder leaves the folder rules for the others', () => {
+  const repo = toyRepo();
+  const policy = buildPolicy(repo, { ...TASK, scratch: ['cache/**', '!cache/keep/**', 'seen/**', '!*.tmp'] }, { report: '/nowhere' });
+  const paths = pathsOf(policy);
+  assert.ok(!paths.includes('cache'), JSON.stringify(paths));
+  assert.ok(!paths.includes('seen'), 'an exclusion with no literal prefix may name a path under any folder');
+  const policy2 = buildPolicy(repo, { ...TASK, scratch: ['cache/**', '!cache/keep/**', 'seen/**'] }, { report: '/nowhere' });
+  assert.deepEqual(policy2.rules.find((r) => r.path === 'seen')?.rights, ['ALL']);
+  assert.ok(!pathsOf(policy2).includes('cache'));
 });
 
 test('buildPolicy: a scratch folder glob makes the folder', () => {

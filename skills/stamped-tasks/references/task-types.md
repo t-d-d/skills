@@ -25,7 +25,7 @@ Two different jobs that belong in different tiers.
 Good fit when the page is tested in isolation with data stubbed. End-to-end tests against a real backend do not belong here.
 
 - **Inputs:** the page, its components, shared styles and design tokens, fixtures, test code.
-- **Dependency source:** syscall tracing is weak here because a dev server or bundler reads far more than one page uses. Take the per-page module list from the bundler (for example the module graph a Vite or Rollup build can emit) and either generate the `inputs` globs from it or diff it against them as a second coverage check. One task per page keeps reruns narrow.
+- **Dependency source:** `stamp discover` is weak here, and enforcement needs wide globs, because a dev server or bundler reads far more than one page uses. Take the per-page module list from the bundler (for example the module graph a Vite or Rollup build can emit) and either generate the `inputs` globs from it or diff it against them as a second coverage check. One task per page keeps reruns narrow.
 - **Pin:** browser version and fonts, by running in a fixed container image and listing the browser version command in `tools`. Rendering differences between machines otherwise look like regressions.
 - **Fan-out:** a change to a shared component or token reruns every page that uses it. That is correct.
 - **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`, and write new captures to a folder named in `scratch`, since a second run writes over the first run's captures.
@@ -44,15 +44,15 @@ The best fit. Deterministic, slow, and the inputs are a few spec files.
 
 ## Builds and generated artefacts
 
-Generated code, a compiled bundle the repo ships from git, rendered images, a lockfile or a table worked out from other files. Fits when the build is slow, or needs a tool the ordinary test job does not set up, and gives the same bytes every time. A build whose output the repo does not commit fits as a check: name its output folder in the task's `scratch`, and have the task empty it before it builds.
+Generated code, a compiled bundle the repo ships from git, rendered images, a lockfile or a table worked out from other files. Fits when the build is slow, or needs a tool the ordinary test job does not set up, and gives the same bytes every time. A build whose output the repo does not commit fits as a check: name its output folder in the task's `scratch`, as `dist/**`. `run` empties it before the task runs.
 
 - **Inputs:** the sources, the build script and its config, the lockfile.
-- **Outputs:** list every committed file the build writes in `outputs`. `check` then fails on an output edited by hand, and on one committed without its stamp. Keep them out of `.gitignore`: an ignored file cannot be an output. A traced run lists any other file it makes that git sees, and writes no stamp.
+- **Outputs:** list every committed file the build writes in `outputs`. `check` then fails on an output edited by hand, and on one committed without its stamp. Keep them out of `.gitignore`: an ignored file cannot be an output. The kernel refuses an enforced task's write to any other file in the repo.
 - **Pin:** the compiler or generator version in `tools`.
 - **Same bytes:** take the time, the host name, absolute paths and unordered listings out of the output. Sort what the build walks, and set `SOURCE_DATE_EPOCH` in the task's `run` where the tool reads it. `audit` fails on a rerun whose bytes differ, and a build that cannot give the same bytes twice does not belong.
 - **In CI:** a build whose bytes repeat on any machine takes `"ci": "confirm"`, the default, so CI fails where its rerun of an author's stamp writes different bytes. Screenshots and rendered assets, which differ between machines by fonts and rendering, take `"ci": "rebuild"`, so CI commits the ones it built. See "Local stamps versus CI stamps" in `SKILL.md`.
 - **Old outputs:** have the build clear its output folder first, where it writes whole folders. A file an earlier build left there stays in the stamp, and `run` prints it as matched and not written.
-- **Its own last output:** a build that reads what it wrote last time gets no stamp, because the output is no input. A read under `outputs` counts as a read of every output there before the run, so a build that reads back a file it has just written gets none either, once an earlier run has left outputs. Build in a folder git ignores, named in `scratch`, and copy or rename the files into place.
+- **Its own last output:** a build that reads what it wrote last time has an input no hash pins, and enforcement does not refuse the read, since a task may read its outputs. Build from the sources alone. A build that reads back what it writes can build in a folder git ignores, named in `scratch` as `build/**`, which `run` empties first, and copy the files into place. To clear an output folder, use `find dist -mindepth 1 -delete`: an enforced task may not remove the folder itself.
 - **Used by another task:** a task that reads the outputs lists them in its `inputs`, and sits after the build in the config. Where the output is not committed, have each task that needs it build it as part of its own `run`, or that task depends on a git-ignored file the hash cannot see.
 - **Twin:** the same build with the newest version of the generator, scheduled, with its diff reported.
 

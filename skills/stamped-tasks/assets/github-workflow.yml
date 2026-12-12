@@ -1,11 +1,11 @@
 # Copy to .github/workflows/stamp.yml and adjust the lines marked ADJUST.
 #
 # Four jobs:
-#   stamp  pull requests and manual runs: run stale tasks under a trace, and
-#          commit the stamps to the same branch, with the outputs of each
-#          task that got one.
+#   stamp  pull requests and manual runs: run stale tasks with the kernel
+#          enforcing their globs, and commit the stamps to the same branch,
+#          with the outputs of each task that got one.
 #   fork   pull requests from a fork: check every stamp, read-only.
-#   gate   pushes to main: every stamp must be fresh, traced and written by
+#   gate   pushes to main: every stamp must be fresh, enforced and written by
 #          the ci runner, unless its task says trust.
 #   audit  nightly: rerun every task, and fail if a stamp no longer
 #          reproduces, an output comes out different, or a stamp reads stale
@@ -14,15 +14,15 @@
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
 # job reads a fresh stamp as stale. Each job runs the same setup steps (the
-# lines marked ADJUST: setup, and Install strace, since a task's tools may run
-# `strace -V`), and the variables go in the top-level env below, not on one
+# lines marked ADJUST: setup, and Install strace and python3, since a task's
+# tools may run `strace -V`), and the variables go in the top-level env below, not on one
 # step. Change the setup in one job and change it in all four.
 #
 # Each job runs the repo's own copy of stamp.mjs, the one a session runs.
 # stamp.ci.test.mjs runs the named steps below, from the skill's copy of this
 # file (assets/github-workflow.yml). Change a step in both files.
 #
-# A manual run, from a laptop that cannot trace (macOS):
+# A manual run, from a laptop that cannot enforce (macOS):
 #   gh workflow run stamp.yml --ref my-branch
 
 name: stamp
@@ -63,7 +63,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest   # ADJUST: a self-hosted runner must allow ptrace, for strace
+    runs-on: ubuntu-latest   # ADJUST: a self-hosted runner needs a kernel with Landlock, and must allow ptrace, for strace
     # Keyed by the branch alone. A manual run and a pull-request run on one
     # branch fall in different groups above, and without this both would push
     # stamps to the branch at once. The second job waits, and checks out the
@@ -90,9 +90,10 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
-      - name: Install strace
+      - name: Install strace and python3
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       # The exit status is kept for the step after the commit, so the tasks
       # that passed keep their stamps when another task failed.
       - name: Run stale tasks
@@ -104,7 +105,7 @@ jobs:
         #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           status=0
-          node "$STAMP" run --strict || status=$?
+          node "$STAMP" run --require-enforced || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
       # and not in a cancelled job, which would push stamps from a run
@@ -132,13 +133,13 @@ jobs:
         run: |
           exit "${STATUS:-1}"
       - name: Verify
-        run: node "$STAMP" check --require-traced
+        run: node "$STAMP" check --require-enforced
 
   fork:
     # The stamp job skips a fork's pull request, and GitHub shows a skipped job
     # as passed. This job checks the fork's stamps without writing any, so a
     # stale stamp fails here and not on main. Its author makes the stamps on
-    # Linux, where the run is traced. A fork's new stamp, written with no runner
+    # Linux, where the run is enforced. A fork's new stamp, written with no runner
     # named, still fails the gate on main, which wants the ci runner. A
     # reviewer reads the runner in each stamp the fork changes. A maintainer pushes its commits to a
     # branch here, and the stamp job restamps them as runner ci. It does that
@@ -156,11 +157,12 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
-      - name: Install strace
+      - name: Install strace and python3
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Check every stamp
-        run: node "$STAMP" check --require-traced
+        run: node "$STAMP" check --require-enforced
 
   gate:
     if: github.event_name == 'push'
@@ -173,11 +175,12 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
-      - name: Install strace
+      - name: Install strace and python3
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Check the stamps on main
-        run: node "$STAMP" check --require-traced --require-runner=ci
+        run: node "$STAMP" check --require-enforced --require-runner=ci
 
   audit:
     if: github.event_name == 'schedule'
@@ -190,9 +193,10 @@ jobs:
         with:
           node-version-file: .nvmrc   # ADJUST: setup
       - run: npm ci                   # ADJUST: setup, whatever the tasks need
-      - name: Install strace
+      - name: Install strace and python3
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Audit
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)

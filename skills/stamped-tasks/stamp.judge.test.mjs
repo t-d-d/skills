@@ -4,11 +4,12 @@ import { lib } from './stamp.helpers.mjs';
 
 // judgeRun and render: what run makes of a task it ran, and the lines it prints. Each case
 // builds the facts of a run by hand: what gathering the run found. BLOCKED stops the task
-// before it runs, and wins over any other. After a run, the first of these that applies
-// decides the outcome: UNLISTED, FAILED, UNTRACED, refused (UNFOLLOWED or CHANGED), UNSTABLE,
-// CHANGED (differs), UNCOVERED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED.
+// before it runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED).
+// After a run, the first of these that applies decides the outcome: FAILED, REFUSED (a
+// refused read), UNSTABLE, CHANGED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED.
+// judgeRefusals: which of the refusals the reader found count, and how each is told.
 
-const { judgeRun, render, buildTask, FORMAT } = await lib();
+const { judgeRun, render, buildTask, judgeRefusals, FORMAT } = await lib();
 
 const task = (over = {}) => buildTask('t', { run: 'make', inputs: ['src/**'], outputs: ['out/**'], ...over });
 const H = (c) => c.repeat(64);
@@ -21,26 +22,24 @@ const snap = (over = {}) => ({
   outputHash: H('o'),
   ...over,
 });
-const trace = (reads = ['src/a.txt'], probes = []) => ({ reads: new Set(reads), probes: new Set(probes) });
+const none = (over = {}) => ({ reads: [], unplaced: [], writes: [], notes: [], ...over });
 const ctx = (over = {}) => ({
   name: 't',
   task: task(),
-  strict: false,
   confirm: false,
   runner: 'local',
   today: '2026-12-12',
   before: { snap: snap(), stamp: null },
   ...over,
 });
-// A run that passed under a trace and stamps, unless a case says otherwise.
+// A run that passed enforced and stamps, unless a case says otherwise.
 const facts = (over = {}) => ({
   exit: 0,
   seconds: 2.4,
+  refusals: none(),
   after: snap(),
   differs: [],
-  trace: trace(),
-  made: [],
-  unwritten: [],
+  enforced: true,
   result: null,
   lost: null,
   ...over,
@@ -58,45 +57,29 @@ describe('judgeRun: one case per outcome, in order', () => {
     assert.equal(code({ unlisted: ['src/locked'] }), 'UNLISTED');
   });
 
+  test('LINKED: an undeclared file has a second name', () => {
+    assert.equal(code({ linked: ['lib/h.txt'] }), 'LINKED');
+  });
+
+  test('REFUSED: the helper refused to start the task', () => {
+    assert.equal(code({ exit: 125, seconds: 0, refusedToStart: 'descriptor 0 reads the undeclared repo file s.txt' }), 'REFUSED');
+  });
+
   test('FAILED: the task exited non-zero', () => {
     assert.equal(code({ exit: 3, seconds: 1 }), 'FAILED');
   });
 
-  test('UNTRACED: the trace could not be read', () => {
-    assert.equal(code({ exit: 0, seconds: 1, untraced: 'ENOENT' }), 'UNTRACED');
-  });
-
-  test('UNFOLLOWED: the task changed what its paths lead to', () => {
-    assert.equal(code({ exit: 0, seconds: 1, refused: { why: 'remounted', path: null, call: 'mount' } }), 'UNFOLLOWED');
-  });
-
-  test('UNFOLLOWED: the trace does not show where a path leads', () => {
-    assert.equal(code({ exit: 0, seconds: 1, refused: { why: 'unfollowed', path: 'x', call: 'open' } }), 'UNFOLLOWED');
-  });
-
-  test('CHANGED (refused): the task removed a file that was there before', () => {
-    assert.equal(code({ exit: 0, seconds: 1, refused: { why: 'removed', path: 'src/a.txt', call: 'unlink' } }), 'CHANGED');
+  test('REFUSED: the kernel refused a read, though the task passed', () => {
+    assert.equal(code(facts({ refusals: none({ reads: ['secret.txt'] }) })), 'REFUSED');
+    assert.equal(code(facts({ refusals: none({ unplaced: ['x.txt (open)'] }) })), 'REFUSED');
   });
 
   test('UNSTABLE: its inputs changed during the run', () => {
     assert.equal(code(facts({ after: snap({ inputHash: H('b') }) })), 'UNSTABLE');
   });
 
-  test('CHANGED: what was there before differs after, with no call that shows it', () => {
+  test('CHANGED: what was there before differs after', () => {
     assert.equal(code(facts({ differs: [{ what: 'changed', path: 'src/a.txt' }] })), 'CHANGED');
-  });
-
-  test('UNCOVERED: it read a file no glob declares', () => {
-    assert.equal(code(facts({ trace: trace(['src/a.txt', 'secret.cfg']) })), 'UNCOVERED');
-  });
-
-  test('UNCOVERED: it made a file no glob names', () => {
-    assert.equal(code(facts({ made: ['gen/a.txt'] })), 'UNCOVERED');
-  });
-
-  test('UNCOVERED: a probe blocks the stamp only under --strict', () => {
-    assert.equal(code(facts({ trace: trace(['src/a.txt'], ['nope.cfg']) })), 'STAMPED');
-    assert.equal(code(facts({ trace: trace(['src/a.txt'], ['nope.cfg']) }), ctx({ strict: true })), 'UNCOVERED');
   });
 
   test('DIFFERS: confirming, its outputs differ from the stamped ones', () => {
@@ -116,7 +99,7 @@ describe('judgeRun: one case per outcome, in order', () => {
       task: 't',
       format: FORMAT,
       inputHash: H('a'),
-      traced: true,
+      enforced: true,
       runner: 'local',
       passedAt: '2026-12-12',
       seconds: 2,
@@ -130,11 +113,15 @@ describe('judgeRun: one case per outcome, in order', () => {
     });
   });
 
-  test('STAMPED: an untraced run of a task without outputs, marked untraceable', () => {
+  test('STAMPED: a refused write alone does not block the stamp', () => {
+    assert.equal(code(facts({ refusals: none({ writes: ['lambda/__pycache__'] }) })), 'STAMPED');
+  });
+
+  test('STAMPED: an unenforced run of a task without outputs, marked untraceable', () => {
     const t = task({ outputs: undefined, untraceable: true });
-    const r = judgeRun(facts({ trace: null, after: snap({ outputs: {}, outputHash: null }) }), ctx({ task: t, runner: 'ci' }));
+    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }) }), ctx({ task: t, runner: 'ci' }));
     assert.equal(r.code, 'STAMPED');
-    assert.equal(r.stamp.traced, false);
+    assert.equal(r.stamp.enforced, false);
     assert.equal(r.stamp.untraceable, true);
     assert.equal(r.stamp.runner, 'ci');
     assert.equal(Object.hasOwn(r.stamp, 'outputHash'), false);
@@ -142,7 +129,7 @@ describe('judgeRun: one case per outcome, in order', () => {
 
   test('every outcome but STAMPED writes no stamp', () => {
     assert.equal(judgeRun({ exit: 1, seconds: 0 }, ctx()).stamp, null);
-    assert.equal(judgeRun(facts({ made: ['gen/a.txt'] }), ctx()).stamp, null);
+    assert.equal(judgeRun(facts({ refusals: none({ reads: ['x'] }) }), ctx()).stamp, null);
   });
 });
 
@@ -155,16 +142,20 @@ describe('judgeRun: where two outcomes apply, the earlier one wins', () => {
     assert.equal(code({ unlisted: ['x'], exit: 1, seconds: 0 }), 'UNLISTED');
   });
 
-  test('FAILED over UNTRACED', () => {
-    assert.equal(code({ exit: 1, seconds: 0, untraced: 'ENOENT' }), 'FAILED');
+  test('a helper that refused to start over FAILED', () => {
+    assert.equal(code({ exit: 125, seconds: 0, refusedToStart: 'why' }), 'REFUSED');
   });
 
-  test('UNTRACED over refused', () => {
-    assert.equal(code({ exit: 0, seconds: 0, untraced: 'ENOENT', refused: { why: 'removed', path: 'a', call: 'unlink' } }), 'UNTRACED');
+  test('FAILED over a refused read, which prints after it', () => {
+    const r = judgeRun({ exit: 1, seconds: 0, refusals: none({ reads: ['secret.txt'] }) }, ctx());
+    assert.equal(r.code, 'FAILED');
+    const lines = render(r);
+    assert.equal(lines[0], 'FAILED   t  (exit 1). No stamp written.');
+    assert.match(lines.join('\n'), /^REFUSED  t: the task read files[^\n]*\n\s+refused reads \(1\):\n\s+secret\.txt$/m);
   });
 
-  test('refused over UNSTABLE', () => {
-    assert.equal(code(facts({ refused: { why: 'removed', path: 'a', call: 'unlink' }, after: snap({ inputHash: H('b') }) })), 'CHANGED');
+  test('a refused read over UNSTABLE', () => {
+    assert.equal(code(facts({ refusals: none({ reads: ['x'] }), after: snap({ inputHash: H('b') }) })), 'REFUSED');
   });
 
   test('UNSTABLE over CHANGED', () => {
@@ -172,57 +163,62 @@ describe('judgeRun: where two outcomes apply, the earlier one wins', () => {
     assert.equal(r.code, 'UNSTABLE');
   });
 
-  test('CHANGED over UNCOVERED', () => {
-    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }], made: ['gen/a.txt'] })), 'CHANGED');
-  });
-
-  test('UNCOVERED over DIFFERS', () => {
+  test('CHANGED over DIFFERS', () => {
     const before = { snap: snap(), stamp: { runner: 'ci', outputHash: H('p'), outputs: {} } };
-    assert.equal(code(facts({ made: ['gen/a.txt'] }), ctx({ confirm: true, before })), 'UNCOVERED');
+    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }] }), ctx({ confirm: true, before })), 'CHANGED');
   });
 
   test('DIFFERS over NO OUTPUT', () => {
     const before = { snap: snap(), stamp: { runner: 'ci', outputHash: H('p'), outputs: {} } };
     assert.equal(code(facts({ after: snap({ outputs: {}, outputHash: H('e') }) }), ctx({ confirm: true, before })), 'DIFFERS');
   });
-
-  test('an untraced run is never UNCOVERED', () => {
-    assert.equal(code(facts({ trace: null, made: ['gen/a.txt'] })), 'STAMPED');
-  });
 });
 
 describe('render: the lines run prints', () => {
   test('STAMPED, as the CLI tests expect it', () => {
     const lines = render(judgeRun(facts(), ctx()));
-    assert.deepEqual(lines, ['STAMPED  t  (1 files, 1 outputs, traced, 2s)']);
+    assert.deepEqual(lines, ['STAMPED  t  (1 files, 1 outputs, enforced, 2s)']);
     assert.match(lines.join('\n'), /STAMPED\s+t\s+\(1 files/);
   });
 
-  test('STAMPED, untraced, with a result it did not write', () => {
+  test('STAMPED, unenforced, with a result it did not write', () => {
     const t = task({ outputs: undefined, untraceable: true, result: 'r.json' });
-    const r = judgeRun(facts({ trace: null, after: snap({ outputs: {}, outputHash: null }), lost: 'the run did not write it' }), ctx({ task: t }));
+    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }), lost: 'the run did not write it' }), ctx({ task: t }));
     assert.deepEqual(render(r), [
-      'STAMPED  t  (1 files, untraced, as its config says it cannot be traced, 2s)',
+      'STAMPED  t  (1 files, unenforced, as its config says it cannot be traced, 2s)',
       'note: t names "r.json" as its "result", and the run did not write it. The stamp holds null.',
     ]);
   });
 
-  test('UNCOVERED, as the CLI tests expect it: the list, then the line', () => {
-    const lines = render(judgeRun(facts({ made: ['gen/a.txt'] }), ctx()));
-    assert.deepEqual(lines, [
-      '    MADE BUT NOT DECLARED: add to "outputs" where the repo commits them, or to "scratch", or have git ignore them (1):',
-      '      gen/a.txt',
-      'UNCOVERED t: the task passed, and its globs do not cover what it read and made. No stamp written.',
+  test('STAMPED with a refused write: the note, the list, then the line', () => {
+    const r = judgeRun(facts({ refusals: none({ writes: ['lambda/__pycache__'] }) }), ctx());
+    assert.deepEqual(render(r), [
+      'note: t: the kernel refused these writes, and the task went on. A "scratch" glob that names them would allow them.',
+      '    refused writes (1):',
+      '      lambda/__pycache__',
+      'STAMPED  t  (1 files, 1 outputs, enforced, 2s)',
     ]);
-    assert.match(lines.join('\n'), /MADE BUT NOT DECLARED[^\n]*\n\s+gen\/a\.txt\n/);
-    assert.match(lines.join('\n'), /^UNCOVERED t/m);
+    assert.equal(r.notes.length, 3, 'the notes print before the stamp is written');
   });
 
-  test('a list longer than its limit is cut', () => {
-    const made = Array.from({ length: 17 }, (_, i) => `gen/${String(i).padStart(2, '0')}`);
-    const lines = render(judgeRun(facts({ made }), ctx()));
-    assert.equal(lines.length, 1 + 15 + 1 + 1);
-    assert.equal(lines[16], '      ... and 2 more');
+  test('REFUSED for a refused read: the reader\'s lines, with the discover hint', () => {
+    const lines = render(judgeRun(facts({ refusals: none({ reads: ['secret.txt'] }) }), ctx()));
+    assert.equal(lines[0], 'REFUSED  t: the task read files its globs do not declare, and the kernel refused them. No stamp written.');
+    assert.match(lines.join('\n'), /"stamp discover t"/);
+  });
+
+  test('REFUSED for a helper that refused to start names the reason', () => {
+    assert.deepEqual(render(judgeRun({ exit: 125, seconds: 0, refusedToStart: 'descriptor 0 reads the undeclared repo file s.txt; run the task with it elsewhere' }, ctx())), [
+      'REFUSED  t: descriptor 0 reads the undeclared repo file s.txt; run the task with it elsewhere. Not run, and no stamp written.',
+    ]);
+  });
+
+  test('LINKED names the files', () => {
+    assert.deepEqual(render(judgeRun({ linked: ['lib/h.txt'] }, ctx())), [
+      'LINKED   t: these files have a second name, which the task could read unseen. Declare them, or remove the other name. Not run, and no stamp written.',
+      '    files (1):',
+      '      lib/h.txt',
+    ]);
   });
 
   test('BLOCKED names the tasks and the inputs', () => {
@@ -236,5 +232,54 @@ describe('render: the lines run prints', () => {
 
   test('FAILED gives the exit code', () => {
     assert.deepEqual(render(judgeRun({ exit: 3, seconds: 1 }, ctx())), ['FAILED   t  (exit 3). No stamp written.']);
+  });
+});
+
+describe('judgeRefusals: what counts, and how a refused write is told', () => {
+  const ROOT = '/work/repo';
+  const policy = (rules) => ({ root: ROOT, rules: [{ path: '/', rights: ['READ_DIR'] }, ...rules] });
+  const refusals = (over = {}) => ({ reads: [], writes: [], outside: [], outsideFolders: [], unplaced: [], ...over });
+  const judge = (t, rules, r, exists = () => false) => judgeRefusals('t', t, policy(rules), refusals(r), exists);
+
+  test('a refused read of a file the policy lets the task read is dropped: its modes denied it, as a mode of 000 does', () => {
+    const r = judge(task(), [{ path: 'src/a.txt', rights: ['READ_FILE', 'EXECUTE'] }, { path: 'lib', rights: ['READ_FILE', 'READ_DIR'] }], { reads: ['src/a.txt', 'lib/x.js', 'secret.txt'] });
+    assert.deepEqual(r.reads, ['secret.txt']);
+  });
+
+  test('a refused write under a folder the task may write in is dropped: a rename across file systems, which a program then copies', () => {
+    const r = judge(task({ scratch: ['tmp/**'] }), [{ path: 'tmp', rights: ['ALL'] }], { writes: ['tmp/x', 'src/new'], outside: ['/dev/shm/x'] });
+    assert.deepEqual(r.writes, ['src/new']);
+    assert.deepEqual(r.notes, []);
+  });
+
+  test('a refused write under .git or .stamps is told apart, with no advice to add a scratch glob', () => {
+    const r = judge(task(), [{ path: '.git', rights: ['READ_FILE', 'EXECUTE', 'READ_DIR'] }], { writes: ['.git/index.lock', '.stamps/t.json'] });
+    assert.deepEqual(r.writes, []);
+    assert.deepEqual(r.notes, [
+      'note: t: an enforced task may not write under .git or .stamps, and the kernel refused these writes there.',
+      '    refused writes (2):',
+      '      .git/index.lock',
+      '      .stamps/t.json',
+    ]);
+  });
+
+  test('a refused removal of a folder a P/** glob names says to empty it with find', () => {
+    const r = judge(task({ outputs: ['dist/**'] }), [{ path: 'dist', rights: ['ALL'] }], { writes: ['dist'] });
+    assert.deepEqual(r.writes, []);
+    assert.deepEqual(r.notes, ['t: the task tried to remove or rename the folder dist, which its "outputs" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf dist" to "find dist -mindepth 1 -delete".']);
+  });
+
+  test('a refused removal or replacement of the result says to put it in a folder the task owns', () => {
+    const r = judge(task({ result: 'result.json' }), [{ path: 'result.json', rights: ['ALL_FILE'] }], { writes: ['result.json'] });
+    assert.deepEqual(r.writes, []);
+    assert.match(r.notes[0], /^t: the task tried to remove or replace result\.json, which its "result" names\. .*"result": "out\/result\.json" with "scratch": \["out\/\*\*"\]\.$/);
+  });
+
+  test('a new folder directly in a folder above the repo gives the mkdir -p line, and a new file names the limit', () => {
+    const r = judge(task(), [], { outside: ['/work/cache', '/work/new.txt', '/work/there', '/etc/x/y'], outsideFolders: ['/work/cache'] }, (p) => p === '/work/there');
+    assert.deepEqual(r.notes, [
+      't: the task tried to make the folder /work/cache, directly in a folder above the repo, where an enforced task may not make a new entry. Run "mkdir -p /work/cache" before "stamp run".',
+      't: the task tried to make /work/new.txt, directly in a folder above the repo, where an enforced task may not make a new entry. Have it write under $TMPDIR, or in a folder made before "stamp run".',
+    ]);
   });
 });

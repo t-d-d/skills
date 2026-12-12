@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 // copied, so a repo's copy stays tested.
 //
 // Every case builds a git repo in a temporary folder and runs offline. It needs Node and
-// git, and nothing else. Tracing is off except in the end-to-end cases, which skip where
-// strace cannot trace.
+// git, and nothing else. A case that runs a task enforced skips where this machine cannot
+// enforce: it needs Linux with Landlock ABI 2 or later, python3 and strace.
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'stamp.mjs');
 
@@ -18,10 +18,8 @@ export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'stamp.mjs')
 export const lib = () => import(SCRIPT);
 
 // Every temporary folder a case makes, removed when the process exits. The cleanup is set up
-// by the first call, not as this file loads: trace.property.test.mjs imports this file and
-// also runs as a plain script, the task's driver, and a hook from node:test registered at
-// load would turn that script into a test run that prints a report. An after() hook would
-// also belong to whichever test made the first folder, so the cleanup waits for the exit.
+// by the first call, not as this file loads, and waits for the exit: an after() hook would
+// belong to whichever test made the first folder.
 export const temps = [];
 export const tempDir = (prefix) => {
   if (!temps.length) process.once('exit', () => {
@@ -160,68 +158,12 @@ export const tree = (...names) => {
   return t;
 };
 
-// The paths a run lists as read but not declared.
-export const undeclared = (out) => (out.match(/READ BUT NOT DECLARED[^\n]*\n((?:\s{6}\S.*\n)*)/)?.[1] ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+// The paths an enforced run lists as refused reads.
+export const refusedReads = (out) => (out.match(/refused reads \(\d+\):\n((?:\s{6}\S.*\n?)*)/)?.[1] ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
 
-// What a traced case needs, as each test's `skip`: false where it is there, or why it is not.
-export async function traceNeeds() {
-  const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
-  const skip = existsSync(SCRIPT) && !straceAvailable() ? 'strace is absent or cannot trace here' : false;
-  const TRUE = findTrue();
-  const noTool = skip || (TRUE ? false : 'no `true` here runs under another name');
-  const noPython = skip || (spawnSync('python3', ['-c', '']).status === 0 ? false : 'python3 is absent');
-  const noSwap = noPython || (canSwap() ? false : 'python3 cannot swap two names here');
-  return { skip, TRUE, noTool, noPython, noSwap };
+// What an enforced case needs, as each test's `skip`: false where it is there, or why it is not.
+export async function enforceNeeds() {
+  const { enforcementGap } = await lib().catch(() => ({ enforcementGap: () => 'the script' }));
+  const gap = existsSync(SCRIPT) ? enforcementGap() : null;
+  return { skip: gap ? `enforcing a task's globs needs ${gap}, which is missing here` : false };
 }
-
-/**
- * A `true` to copy into a repo, or undefined: run by its copy's name, only the exec shows a read
- * of it. It has to run under another name, which a multi-call binary such as busybox does not.
- */
-export function findTrue() {
-  return ['/bin/true', '/usr/bin/true'].find((f) => {
-    if (!existsSync(f)) return false;
-    const dir = mkdtempSync(join(tmpdir(), 'stamp-tool-'));
-    try {
-      copyFileSync(f, join(dir, 'tool'));
-      return spawnSync(join(dir, 'tool')).status === 0;
-    } catch {
-      return false;
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-}
-
-// A python3 program that swaps the two names it is given, in one step, as no Node call can.
-// It needs ctypes and a libc with renameat2, and exits 1 where the swap fails. 2 is RENAME_EXCHANGE.
-// It exits by sys.exit, not an uncaught error: a hook for uncaught errors, such as Ubuntu's
-// apport, looks for a file named "-c" in the folder it runs in, and a trace shows that probe.
-export const SWAP = `import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);sys.exit(l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)!=0)`;
-
-/** Whether SWAP swaps two names here: it swaps two files in a scratch folder and reads them back. */
-export function canSwap() {
-  let dir;
-  try {
-    dir = mkdtempSync(join(tmpdir(), 'stamp-swap-'));
-    const [a, b] = ['a', 'b'].map((n) => join(dir, n));
-    writeFileSync(a, 'a');
-    writeFileSync(b, 'b');
-    if (spawnSync('python3', ['-I', '-c', SWAP, a, b], { stdio: 'ignore', timeout: 10000 }).status !== 0) return false;
-    return readFileSync(a, 'utf8') === 'b' && readFileSync(b, 'utf8') === 'a';
-  } catch {
-    return false;
-  } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-// What a run says the task did to something from before the run, such as "renamed config.json".
-export const changed = (out) => out.match(/^CHANGED\s+t: the task (.+), which was there before the run \(\w+\)\. No stamp written\.$/m)?.[1] ?? null;
-export const refusedFor = (repo, args = ['run']) => {
-  const r = stamp(repo, args);
-  assert.equal(r.status, 1, r.out);
-  assert.ok(!hasStamp(repo, 't'), r.out);
-  assert.doesNotMatch(r.out, /READ BUT NOT DECLARED|PROBED/, 'the reading ends at the call that broke the rule');
-  return changed(r.out) ?? assert.fail(`no CHANGED line:\n${r.out}`);
-};

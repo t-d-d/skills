@@ -9,7 +9,7 @@ import { readlinkSync } from 'node:fs';
 // of links or folders beyond resolving each path once the run is over, because the kernel
 // already decided.
 //
-// "run --discover" runs the task with nothing enforced, under strace with DISCOVER_STRACE.
+// "stamp discover" runs the task with nothing enforced, under strace with DISCOVER_STRACE.
 // readDiscovery lists the repo files it opened or ran, as advice for writing its globs.
 //
 // -xx prints every string, and every path -y adds, as \xNN bytes, so a name that is not
@@ -19,7 +19,7 @@ import { readlinkSync } from 'node:fs';
 export const REFUSAL_STRACE = ['-f', '-Z', '-qq', '-y', '-xx', '--seccomp-bpf',
   '-e', 'trace=%file,io_uring_setup', '-e', 'inject=io_uring_setup:error=ENOSYS'];
 
-/** strace's flags for "run --discover": the opens, execs and readlinks that worked, and no io_uring. */
+/** strace's flags for "stamp discover": the opens, execs and readlinks that worked, and no io_uring. */
 export const DISCOVER_STRACE = ['-f', '-qq', '-y', '-xx',
   '-e', 'trace=open,openat,openat2,execve,execveat,readlink,readlinkat,io_uring_setup',
   '-e', 'inject=io_uring_setup:error=ENOSYS', '-e', 'status=successful'];
@@ -188,16 +188,16 @@ const split = (path) => {
 };
 
 /**
- * Where an absolute path falls: { rel } inside the repo, { skip } under .git or .stamps, or
- * { outside } with the path as text. A name that is not UTF-8 is kept under the text its
- * bytes decode to, as stamp.mjs keeps it.
+ * Where an absolute path falls: { rel } inside the repo, or { outside } with the path as
+ * text. With `skipOwn`, a path under .git or .stamps gives { skip }. A name that is not
+ * UTF-8 is kept under the text its bytes decode to, as stamp.mjs keeps it.
  */
-const place = (path, root) => {
+const place = (path, root, skipOwn = false) => {
   const text = path.toString('utf8');
   if (text !== root && !text.startsWith(`${root}/`)) return { outside: text };
   const rel = text.slice(root.length + 1) || '.';
   const top = rel.split('/')[0];
-  if (top === '.git' || top === '.stamps') return { skip: true };
+  if (skipOwn && (top === '.git' || top === '.stamps')) return { skip: true };
   return { rel };
 };
 
@@ -217,14 +217,16 @@ const onLink = (parsed) => {
 /**
  * What the kernel refused in an enforced run. `lines` is strace's text, a line at a time,
  * from REFUSAL_STRACE. `root` is the repo's real path. `canRead(rel)` says whether the
- * policy lets the task read a repo path. Gives { reads, writes, outside, unplaced }, each
- * sorted and without repeats: repo-relative paths, absolute paths outside the repo, and
- * relative paths with no folder printed, each with its call as "x.txt (open)".
+ * policy lets the task read a repo path. Gives { reads, writes, outside, outsideFolders,
+ * unplaced }, each sorted and without repeats: repo-relative paths, including those under
+ * .git and .stamps, absolute paths outside the repo, the ones of those a mkdir was refused,
+ * and relative paths with no folder printed, each with its call as "x.txt (open)".
  */
 export function readRefusals(lines, root, canRead) {
   const reads = new Set();
   const writes = new Set();
   const outside = new Set();
+  const outsideFolders = new Set();
   const unplaced = new Set();
   for (const line of lines) {
     const parsed = parseLine(line);
@@ -236,15 +238,15 @@ export function readRefusals(lines, root, canRead) {
         continue;
       }
       const where = place(resolve(path, !onLink(parsed)), root);
-      if (where.skip) continue;
       if (where.outside) {
         outside.add(where.outside);
+        if (parsed.call === 'mkdir' || parsed.call === 'mkdirat') outsideFolders.add(where.outside);
         continue;
       }
       (!exdev && isRead(parsed, where.rel, canRead) ? reads : writes).add(where.rel);
     }
   }
-  return { reads: sorted(reads), writes: sorted(writes), outside: sorted(outside), unplaced: sorted(unplaced) };
+  return { reads: sorted(reads), writes: sorted(writes), outside: sorted(outside), outsideFolders: sorted(outsideFolders), unplaced: sorted(unplaced) };
 }
 
 /**
@@ -273,7 +275,7 @@ const isRead = ({ call, args }, rel, canRead) => {
 export function readDiscovery(lines, root) {
   const files = new Set();
   const add = (path) => {
-    const where = place(path, root);
+    const where = place(path, root, true);
     if (where.rel && where.rel !== '.') files.add(where.rel);
   };
   for (const line of lines) {
@@ -308,7 +310,7 @@ export function printRefusals(task, refusals) {
   const lines = [`REFUSED  ${task}: the task read files its globs do not declare, and the kernel refused them. No stamp written.`];
   if (refusals.reads.length) {
     lines.push(...list('refused reads', refusals.reads),
-      `    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp run --discover ${task}"`,
+      `    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp discover ${task}"`,
       '    lists every file the task reads, where this run may have stopped at the first.');
   }
   if (refusals.writes.length) {
@@ -320,7 +322,7 @@ export function printRefusals(task, refusals) {
 }
 
 /**
- * The lines "run --discover" prints. `files` are the files the task read, `isDeclared(rel)`
+ * The lines "stamp discover" prints. `files` are the files the task read, `isDeclared(rel)`
  * says whether any of the task's globs matches a path, and `declared` lists the files its
  * inputs hash.
  */
