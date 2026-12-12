@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { temps, tempDir, git, write, makeRepo, stamp, stampOf, hasStamp, makeLinkedRepo, LINKED, refusedReads, enforceNeeds, committedOf } from './stamp.helpers.mjs';
@@ -201,6 +201,67 @@ describe('stamp.mjs: an enforced run, links and mounts', () => {
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
     assert.equal(stampOf(repo, 't').enforced, true);
+  });
+
+  // A repo whose git-ignored node_modules holds files that each have a second name in a store
+  // outside the repo, as pnpm makes them.
+  const STORE_LINKED = { 'node_modules/p/a.js': 'a\n', 'node_modules/p/b.js': 'b\n' };
+  const storeRepo = (task, files = {}) => {
+    const repo = makeRepo({ t: task }, { '.gitignore': 'node_modules/\nran.txt\n', ...STORE_LINKED, ...files });
+    const store = realpathSync(tempDir('store-'));
+    for (const [i, f] of Object.keys(STORE_LINKED).entries()) linkSync(join(repo, f), join(store, String(i)));
+    return { repo, store };
+  };
+  const LINKED_LINE = /^LINKED   t: these files have a second name/m;
+
+  test('a task that does not read an ignored folder whose files have a second name outside the repo runs, enforced, and passes', { skip }, () => {
+    const { repo } = storeRepo({ run: 'cat src/a.txt', inputs: ['src/**'] });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, LINKED_LINE);
+    assert.match(r.out, /^STAMPED  t  \(2 files, enforced, \d+s\)$/m);
+    assert.equal(stampOf(repo, 't').enforced, true);
+  });
+
+  test('the same task, reading one of those files by its path in the repo, ends REFUSED', { skip }, () => {
+    const { repo } = storeRepo({ run: 'cat node_modules/p/a.js; cat src/a.txt', inputs: ['src/**'] });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^REFUSED  t:/m);
+    assert.deepEqual(refusedReads(r.out), ['node_modules/p/a.js']);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  const endsLinked = (repo, file) => {
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, LINKED_LINE);
+    assert.match(r.out, new RegExp(`^\\s+files \\(1\\):\\n\\s+${file.replace(/[./]/g, '\\$&')}$`, 'm'));
+    assert.ok(!existsSync(join(repo, 'ran.txt')), 'the task ran');
+    assert.ok(!hasStamp(repo, 't'));
+  };
+  const TASK = { run: 'echo ran > ran.txt; cat src/a.txt', inputs: ['src/**'], scratch: ['ran.txt'] };
+
+  test('beside an ignored linked folder, an undeclared tracked file with a second name still ends LINKED', { skip }, () => {
+    const { repo, store } = storeRepo(TASK, { 'lib/h.txt': 'h\n' });
+    linkSync(join(repo, 'lib/h.txt'), join(store, 'h'));
+    endsLinked(repo, 'lib/h.txt');
+  });
+
+  test('an undeclared file neither tracked nor ignored, with a second name, still ends LINKED', { skip }, () => {
+    const { repo, store } = storeRepo(TASK);
+    write(repo, 'new.txt', 'n\n');
+    linkSync(join(repo, 'new.txt'), join(store, 'n'));
+    endsLinked(repo, 'new.txt');
+  });
+
+  test('an undeclared tracked file that a .gitignore pattern matches, with a second name, still ends LINKED', { skip }, () => {
+    const { repo, store } = storeRepo(TASK);
+    write(repo, 'node_modules/kept.js', 'k\n');
+    git(repo, 'add', '-f', 'node_modules/kept.js');
+    git(repo, 'commit', '-q', '-m', 'kept');
+    linkSync(join(repo, 'node_modules/kept.js'), join(store, 'k'));
+    endsLinked(repo, 'node_modules/kept.js');
   });
 
   const can = (...cmd) => spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 10000 }).status === 0;
