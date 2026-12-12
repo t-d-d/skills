@@ -1091,6 +1091,40 @@ describe('stamp.mjs: a task left to a named runner', () => {
     assert.equal(stamp(committed, ['check']).status, 0);
   });
 
+  test('with no runner named, a rename of an output out of its globs is not deferred', () => {
+    const repo = makeRepo({ t: DEFER }, { 'out/a.txt': 'old\n' });
+    git(repo, 'mv', 'out/a.txt', 'other.txt');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /MISSING\s+t\b/);
+    assert.match(c.out, /out\/a\.txt/);
+  });
+
+  test("with no runner named, narrowing a deferred task's outputs leaves it deferred", () => {
+    const repo = makeRepo({ t: { ...DEFER, run: `${DEFER.run} && mkdir -p out/tmp && echo x > out/tmp/x.txt` } });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamp');
+    config(repo, { t: { ...DEFER, outputs: ['out/**', '!out/tmp/**'] } });
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 0, c.out);
+    assert.match(c.out, /DEFERRED\s+t\b/);
+  });
+
+  test('a deferred task that was fresh and goes stale in the run is deferred, not UNSTABLE', () => {
+    const tasks = { t: { ...DEFER, inputs: ['mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } };
+    const repo = makeRepo(tasks);
+    assert.equal(stamp(repo, ['run', '--no-trace', 'w', 't']).status, 0);
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamps');
+    write(repo, 'src/b.txt', 'changed\n');
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.doesNotMatch(r.out, /UNSTABLE/);
+  });
+
   test('a deferred task run skipped is not run again when a later task writes its inputs', () => {
     const repo = makeRepo({ t: { ...DEFER, inputs: ['src/**', 'mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } });
     const r = stamp(repo, ['run', '--no-trace']);

@@ -23,8 +23,9 @@
 //                                  (the default) reruns it and fails where an output differs,
 //                                  rebuild reruns it and keeps what the rerun wrote.
 //                                  Where no runner is named, a task whose "local" is defer
-//                                  is skipped while its stamp is missing or stale, unless
-//                                  the task is named.
+//                                  is skipped while its stamp is missing or stale and its
+//                                  outputs are the ones its stamp or git holds, unless the
+//                                  task is named.
 //   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
 //                                  pass and the rerun fails, or the rerun writes an output
 //                                  that differs from the stamped one, or a task's stamp is
@@ -1667,21 +1668,29 @@ function cli(root, argv) {
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
-  // The outputs of a task with a missing or stale stamp that nothing vouches for: with a stale
-  // stamp, those that differ from the stamped ones, and with none, those git sees that differ
-  // from what is committed, as a failed run leaves them.
+  // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
+  // for. A stale stamp vouches for a file it holds as it stands, and not for one that differs
+  // from it or is gone. Any other file, and every file where there is no stamp, is vouched for
+  // where git has it committed as it stands, and not where a failed run left it. A path the
+  // task's outputs no longer match is not compared, so narrowing them leaves the task deferred.
   const unvouched = (task, { state, snap, stamp }) => {
-    if (state === 'stale') return (stamp.outputHash ?? null) === snap.outputHash ? [] : fileDrift(stamp.outputs, snap.outputs);
     if (!task.outputs?.length) return [];
+    const isOutput = matcher(outputGlobs(task));
+    const held = (state === 'stale' && stamp.outputs) || {};
+    const now = shorten(snap.outputs);
     const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 }).split('\0').filter(Boolean);
     let changed;
     try {
-      changed = [...git('diff', '--name-only', '-z', 'HEAD', '--'), ...git('ls-files', '-o', '--exclude-standard', '-z')];
+      // With renames shown, a rename out of the globs would list only the new path.
+      changed = [...git('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'), ...git('ls-files', '-o', '--exclude-standard', '-z')];
     } catch {
       changed = Object.keys(snap.outputs); // no commit yet, so nothing is committed
     }
-    const isOutput = matcher(outputGlobs(task));
-    return [...new Set(changed.filter((f) => !ALWAYS_IGNORED(f) && isOutput(f)))].sort();
+    const off = [
+      ...Object.keys(held).filter((f) => held[f] !== now[f]),
+      ...changed.filter((f) => !Object.hasOwn(held, f)),
+    ];
+    return [...new Set(off.filter((f) => !ALWAYS_IGNORED(f) && isOutput(f)))].sort();
   };
 
   // Where no runner is named, a task whose "local" is defer leaves a missing or stale stamp to
@@ -1811,7 +1820,7 @@ function cli(root, argv) {
         console.log(`DEFERRED ${name}  (${state}: ${DEFERS})`);
         if (stamp) printList('drift', describeDrift(stamp, snap));
       } else if (RUNNER === 'local' && task.local === 'defer') {
-        const kept = stamp ? 'the stamp' : 'git';
+        const kept = stamp ? 'its stamp or git' : 'git';
         console.log(`${state.toUpperCase().padEnd(8)} ${name}  (its "local" is defer, and an output is not the one ${kept} holds, so it is not left to a named runner)`);
         if (stamp) printList('drift', describeDrift(stamp, snap));
         printList('outputs', unvouched(task, { state, snap, stamp }));
@@ -2027,7 +2036,8 @@ function cli(root, argv) {
         if (!ok) failed.add(name);
         // A deferred task that was skipped did not run, so another task that writes its inputs
         // is no reason to run it again.
-        if (ok !== SKIPPED) ended.set(name, filesHash(task));
+        if (ok === SKIPPED) ended.delete(name);
+        else ended.set(name, filesHash(task));
       }
       // A blocked task runs again once every task it was blocked by has a stamp.
       const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
