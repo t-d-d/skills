@@ -194,8 +194,10 @@ export function findTrue() {
 }
 
 // A python3 program that swaps the two names it is given, in one step, as no Node call can.
-// It needs ctypes and a libc with renameat2, and fails where the swap fails. 2 is RENAME_EXCHANGE.
-export const SWAP = `import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);assert l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)==0`;
+// It needs ctypes and a libc with renameat2, and exits 1 where the swap fails. 2 is RENAME_EXCHANGE.
+// It exits by sys.exit, not an uncaught error: a hook for uncaught errors, such as Ubuntu's
+// apport, looks for a file named "-c" in the folder it runs in, and a trace shows that probe.
+export const SWAP = `import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);sys.exit(l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)!=0)`;
 
 /** Whether SWAP swaps two names here: it swaps two files in a scratch folder and reads them back. */
 export function canSwap() {
