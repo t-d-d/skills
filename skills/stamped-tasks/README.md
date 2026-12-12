@@ -56,7 +56,7 @@ A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the scrip
 - Delete `stamp.test.mjs`. Its cases are now in the `stamp*.test.mjs` files, and no file of that name is left, so a command that still names it fails rather than run part of the tests.
 - Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
 - Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
-- The test of how long a trace takes to read now counts steps in place of timing them, so it no longer fails by chance on a busy machine.
+- Two tests of how long a trace takes to read now count steps in place of timing them, so they no longer fail by chance on a busy machine: "the steps to read a trace keep step with its length where many processes rename", and the property test's case of 8,000 renames. Each passes where four times the trace takes under 4.4 times the steps. The first used to pass where twice the trace took under three times as long.
 
 ## Updating a copy made before the `local` key
 

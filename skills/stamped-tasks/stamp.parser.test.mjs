@@ -1180,8 +1180,8 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
   });
 
   // Four times the trace takes about four times the steps to read where the time keeps step
-  // with its length: 4.07 times here. Where each rename looks at every process there is, it
-  // takes 4.95 times. The count is of steps, not of time, so a busy machine does not fail it,
+  // with its length: 4.08 times here. Where each rename looks at every process there is, it
+  // takes 4.99 times. The count is of steps, not of time, so a busy machine does not fail it,
   // and the same trace gives the same count each time.
   const fourTimes = (read) => countSteps(() => read(4000)).steps / countSteps(() => read(1000)).steps;
 
@@ -1219,15 +1219,41 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
         let text = '';
         for (let i = 0; i < n; i++) if (!/z/.test((text += 'x'))) text += 'y';
       },
+      'a generator run again for each value': (n) => {
+        function* upTo(k) {
+          for (let i = 0; i < k; i++) yield i;
+        }
+        for (let i = 0; i < n; i++) for (const j of upTo(i)) if (j < 0) break;
+      },
+      'a walk over the characters of a string that grows': (n) => {
+        let text = '';
+        for (let i = 0; i < n; i++) for (const c of (text += 'x')) if (c === 'z') break;
+      },
     };
     for (const [name, square] of Object.entries(squares)) {
       assert.ok(fourTimes(square) > 10, `${name} took ${fourTimes(square).toFixed(2)} times the steps`);
     }
-    const line = (n) => {
-      const seen = new Set();
-      for (let i = 0; i < n; i++) if (!seen.has(i)) seen.add(i);
+    const lines = {
+      'a lookup in a Set': (n) => {
+        const seen = new Set();
+        for (let i = 0; i < n; i++) if (!seen.has(i)) seen.add(i);
+      },
+      'a split, a match and a replace by a regular expression': (n) => {
+        const text = 'line\n'.repeat(n);
+        text.split(/\r?\n/);
+        [...text.matchAll(/^line/gm)];
+        text.replace(/line/g, 'x');
+      },
+      'a global regular expression run to the end of a string': (n) => {
+        const text = 'line\n'.repeat(n);
+        const re = /line/g;
+        while (re.exec(text));
+      },
     };
-    assert.ok(fourTimes(line) < 4.4, `the line took ${fourTimes(line).toFixed(2)} times the steps`);
+    for (const [name, line] of Object.entries(lines)) {
+      assert.ok(fourTimes(line) < 4.4, `${name} took ${fourTimes(line).toFixed(2)} times the steps`);
+    }
+    assert.equal(countSteps(() => 0).steps, 0, 'a read that does nothing takes no steps');
   });
 
 

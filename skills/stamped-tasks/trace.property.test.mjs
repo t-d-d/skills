@@ -1415,8 +1415,8 @@ async function cases() {
       }
 
       // Reading a trace takes steps in step with its length. A trace of 8,000 renames, from a real
-      // run, takes about four times the steps to read as its first 2,000: 3.95 times here, and
-      // 4.8 times where each rename looks at every rename before it. Under 4.4 times passes.
+      // run, takes about four times the steps to read as its first 2,000: 4.02 times here, and
+      // 4.86 times where each rename looks at every rename before it. Under 4.4 times passes.
       // The count is of steps, not of time, so a busy machine does not fail it.
       test('reading a trace of 8,000 renames takes under 4.4 times the steps of one of 2,000', { skip: tracer ? 'traced' : skip }, async () => {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
@@ -1442,7 +1442,10 @@ async function cases() {
             assert.equal(value.refused, null);
             return steps;
           };
-          const ratio = steps(whole) / steps(quarter);
+          // The lines before the first rename, where the shell and its libraries load, are in
+          // both, so their steps are taken off each.
+          const start = steps(lines.slice(0, renames[0]).join('\n'));
+          const ratio = (steps(whole) - start) / (steps(quarter) - start);
           assert.ok(ratio < 4.4, `8,000 renames took ${ratio.toFixed(2)} times the steps to read of 2,000`);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
