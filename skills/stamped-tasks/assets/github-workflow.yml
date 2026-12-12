@@ -9,7 +9,7 @@
 #   gate   pushes to main: every stamp must be fresh and enforced.
 #   audit  nightly: rerun every task fresh in .stamps, and fail if a stamp no
 #          longer reproduces, an output comes out different, or a stamp reads
-#          stale, missing or unenforced here.
+#          anything but fresh and enforced here.
 #
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
@@ -24,7 +24,8 @@
 #
 # By default a development machine pushes no stamps: its plain `stamp run`
 # leaves .stamps alone, and this workflow writes them. A repo that trusts its
-# development machines may have them run `stamp run --write` and commit .stamps. Who may change .stamps is for a
+# development machines may have them run `stamp run --write` and commit
+# .stamps. Who may change .stamps is for a
 # GitHub rule, such as a ruleset that lets only this workflow's token push it.
 #
 # A manual run, from a laptop that cannot enforce (macOS):
