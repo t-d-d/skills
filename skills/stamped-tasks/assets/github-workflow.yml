@@ -25,8 +25,12 @@
 # By default a development machine pushes no stamps: its plain `stamp run`
 # leaves .stamps alone, and this workflow writes them. A repo that trusts its
 # development machines may have them run `stamp run --write` and commit
-# .stamps. Who may change .stamps is for a
-# GitHub rule, such as a ruleset that lets only this workflow's token push it.
+# .stamps.
+#
+# The secret STAMP_KEY signs the stamps. With it, `run --write` signs each
+# stamp it writes, and the stamp, gate and audit jobs rerun any task whose
+# stamp they did not sign. A repo with no such secret works as before. The
+# fork job gets no secrets, so it reads stamps as a machine with no key does.
 #
 # A manual run, from a laptop that cannot enforce (macOS):
 #   gh workflow run stamp.yml --ref my-branch
@@ -99,8 +103,9 @@ jobs:
         # ADJUST: secrets the tasks need, such as a model API key for evals.
         # A variable set only here is not seen by check, so it must not be
         # one a task names in `env`. Those go in the top-level env.
-        # env:
-        #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        env:
+          STAMP_KEY: ${{ secrets.STAMP_KEY }}
+          # MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           status=0
           node "$STAMP" run --write || status=$?
@@ -129,6 +134,8 @@ jobs:
         run: |
           exit "${STATUS:-1}"
       - name: Verify
+        env:
+          STAMP_KEY: ${{ secrets.STAMP_KEY }}
         run: node "$STAMP" check
 
   fork:
@@ -172,6 +179,8 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Check the stamps on main
+        env:
+          STAMP_KEY: ${{ secrets.STAMP_KEY }}
         run: node "$STAMP" check
 
   audit:
@@ -191,8 +200,9 @@ jobs:
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Audit
         # ADJUST: the same secrets as the stamp job's "Run stale tasks" step.
-        # env:
-        #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        env:
+          STAMP_KEY: ${{ secrets.STAMP_KEY }}
+          # MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)
       # go here as further steps. They report, and write no stamp.

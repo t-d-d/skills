@@ -9,7 +9,7 @@ A skill, a script and the script's tests. A task is a slow check (LLM evals, lar
 - The stamp is a file in the repo, so it holds on every branch that has the same inputs. There is no cache server.
 - A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
-- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so outputs that differ by machine cannot be stamped.
+- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so files that differ by machine cannot be outputs.
 - An enforced task may write only what it names as scratch, as an output or as its result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
@@ -42,10 +42,22 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 - **What enforcement does not see.** The skill's "What enforcement does not see" lists it: folder listings, content read through git, a daemon started before the run, a second mount of the repo, among others.
 - **Inputs that are not files.** A model behind an alias, a remote API, the clock. Pin them through `env` or `tools`.
 - **Flaky tasks.** One pass is recorded as a pass, and a build that does not give the same bytes twice is recorded as built. Only `audit` finds this, so schedule it.
-- **Forgery.** Anyone who can push to `.stamps` can write a stamp, `"enforced": true` included. A GitHub rule on who may change `.stamps` is the defence.
+- **Forgery.** Anyone who can push to `.stamps` can write a stamp, `"enforced": true` included. With the secret `STAMP_KEY` set, CI reruns any task whose stamp it did not sign. Anyone who can change the workflow on a branch that gets the secret can read the key.
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
 
 ## Changes
+
+### 2026-12-12: stamps can be signed
+
+**What changed.** With the secret `STAMP_KEY` set, `stamp run --write` signs each stamp it writes to `.stamps`, and a stamp there that is unsigned or does not verify is never fresh: `check` prints `UNSIGNED` and fails, and `run` reruns the task. A stamp a plain run remembers is never signed. The key leaves the environment before any task, `tools` command or `discover` run. `check --require-runner` now says who may write `.stamps` is for `STAMP_KEY`.
+
+**What a copy does.**
+
+1. Make a key with `openssl rand -hex 32`, and store it as the Actions secret `STAMP_KEY`.
+2. Take the new `assets/github-workflow.yml`, which passes the secret to the `stamp`, `gate` and `audit` jobs.
+3. Open a pull request. Its `stamp` job reruns every task once and signs the stamps.
+
+**What to expect.** A repo that sets no key sees no change: a `signature` field is ignored, and the format version did not rise.
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 

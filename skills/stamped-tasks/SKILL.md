@@ -61,7 +61,7 @@ A stamp holds the input hash, whether the run was enforced (`enforced`), the dat
 
 ## Outputs
 
-`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So outputs that differ by machine, such as screenshots, cannot be stamped. A task that reads another task's outputs lists them as inputs and comes after it in the config.
+`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So files that differ by machine, such as screenshots, cannot be `outputs`. Write them to `scratch` and have the task judge them. A task that reads another task's outputs lists them as inputs and comes after it in the config.
 
 - `run --write` stamps a task with `outputs` only where each file they match is the one the last commit holds: none changed, none added, none missing. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
 - A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale.
@@ -101,7 +101,7 @@ stamp list
 stamp outputs --nul                      # the paths the outputs of the tasks fresh in .stamps match
 ```
 
-`check` prints each task as `fresh`, `fresh (here)` (fresh only by the stamp this machine remembers), `UNENFORCED` (the stamp in `.stamps` is from a run that did not enforce), `STALE` (the inputs changed), `MISSING` (no stamp), `UNREADABLE` (the stamp in `.stamps` is not a JSON object, as one left with merge conflict markers), or `ALTERED` (the inputs match the stamp and an output does not). It lists the files under each, and the stamp's path and fault for `UNREADABLE`. `run` runs a task that is not fresh. `run --write` writes over an unreadable stamp, except where nothing can be written at its path, as with a folder there: then it names the file and says to fix or delete it. A task that passes without writing the `result` it names, or leaves one that cannot be read, gets its stamp, with a note that names the path.
+`check` prints each task as `fresh`, `fresh (here)` (fresh only by the stamp this machine remembers), `UNENFORCED` (the stamp in `.stamps` is from a run that did not enforce), `UNSIGNED` (CI did not sign the stamp in `.stamps`: let CI write it), `STALE` (the inputs changed), `MISSING` (no stamp), `UNREADABLE` (the stamp in `.stamps` is not a JSON object, as one left with merge conflict markers), or `ALTERED` (the inputs match the stamp and an output does not). It lists the files under each, and the stamp's path and fault for `UNREADABLE`. `run` runs a task that is not fresh. `run --write` writes over an unreadable stamp, except where nothing can be written at its path, as with a folder there: then it names the file and says to fix or delete it. A task that passes without writing the `result` it names, or leaves one that cannot be read, gets its stamp, with a note that names the path.
 
 `discover` runs one task with no Landlock under strace and writes no stamp. It empties the task's scratch first, as `run` does, then lists the files the task read that its globs do not declare, and those they declare that it never read. It exits with the task's exit status. It takes exactly one task name and no flag, and exits 2 otherwise, or where strace is missing.
 
@@ -190,7 +190,9 @@ By default a development machine never pushes stamps, and CI writes them:
 - **A plain `run` enforces where the machine can.** Where it cannot, it runs the task unenforced and says what is missing. No flag turns enforcement off: `stamp discover` and `audit` are the unenforced runs.
 - **`run --write` needs enforcement.** Where the machine cannot enforce, it exits 1 before any task runs and says what is missing. So a repo whose CI cannot enforce cannot have committed stamps.
 - **A repo that trusts its development machines** has them run `stamp run --write` and commit `.stamps`.
-- **A repo that does not** adds a GitHub rule on who may change `.stamps`, such as a ruleset or CODEOWNERS that lets only the workflow's bot push it. The `enforced` field can be edited by hand, so the gate is only as strong as that rule.
+- **A repo that does not** sets a key. A stamp is a file, and without a key the tool cannot tell who wrote it. Set the secret `STAMP_KEY` in CI, and `run --write` signs each stamp it writes. CI then reruns any task whose committed stamp it did not sign, so a stamp written by hand, or a conflict resolved by hand, costs one rerun and nothing else. A machine with no key takes committed stamps as they are. The key is as safe as the workflow: anyone who can change the workflow or this tool on a branch whose CI gets the secret can read it, so have those changes reviewed.
+- **Dependabot's pull requests** get the key only if it is also stored as a Dependabot secret.
+- **After the key is first set or changed**, every stamp is `UNSIGNED` in CI, so the next pull request's `stamp` job reruns every task once.
 
 Things to tell the user when wiring this up:
 
@@ -251,7 +253,7 @@ What enforcement stops, besides an undeclared read:
 
 ## Keeping it honest
 
-- A stamp is a claim anyone can type. § Where stamps live says how a GitHub rule narrows that.
+- A stamp is a claim anyone can type. § Where stamps live says how a key narrows that.
 - When `audit` reports a disagreement, demote the task to always-run until the cause is found. Do not just restamp it.
 - Give each stamped task an exploratory twin that is reported but does not gate: fresh seeds for property tests, the newest model for evals, the newest browser for page tests. The stamp says the task passed under pinned conditions; the twin says when those conditions are going stale.
 

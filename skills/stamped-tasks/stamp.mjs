@@ -33,6 +33,9 @@
 //                                  task's stamp there is not fresh and enforced, so it could
 //                                  not be audited. A result that differs from the stamped one
 //                                  is printed and does not fail.
+//                                  With STAMP_KEY set, run --write signs each stamp it writes
+//                                  to .stamps, and a stamp there that is unsigned or does not
+//                                  verify is never fresh: check prints UNSIGNED for it.
 //   list                           Show each task's state.
 //   outputs [task...] [--nul]      Print each path the "outputs" of the tasks fresh in .stamps
 //                                  match, one a line.
@@ -43,7 +46,7 @@
 // and strace 5.15 or later.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,6 +70,31 @@ class UsageError extends Error {}
 const die = (msg) => {
   throw new UsageError(msg);
 };
+
+// ---------- signing ----------
+
+/** A value as JSON with each object's keys sorted, so the text does not depend on how a file orders them. */
+const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
+  : isObject(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+  : JSON.stringify(v));
+
+/**
+ * The signature a stamp in .stamps carries where STAMP_KEY is set: an HMAC-SHA256 in hex, keyed
+ * by the key's bytes, over the task's name and every field of the stamp but `signature`. The
+ * name is the one the stamp's file has, so a stamp copied to another task's file does not verify.
+ */
+export function signStamp(stamp, name, key) {
+  const { signature, ...rest } = stamp;
+  return createHmac('sha256', Buffer.from(key, 'utf8')).update(canonical({ task: name, stamp: rest })).digest('hex');
+}
+
+/** Whether a stamp's `signature` is the one `key` gives it, compared in constant time. */
+export function verifyStamp(stamp, name, key) {
+  if (typeof stamp.signature !== 'string') return false;
+  const want = Buffer.from(signStamp(stamp, name, key), 'utf8');
+  const got = Buffer.from(stamp.signature, 'utf8');
+  return got.length === want.length && timingSafeEqual(got, want);
+}
 
 // ---------- globs ----------
 
@@ -830,12 +858,13 @@ function prepare(root, task) {
 
 // ---------- what run does, and what check and list say ----------
 //
-// `st` is a task's state: `state` (fresh, stale, missing, unreadable or altered) and `stamp`
+// `st` is a task's state: `state` (fresh, unsigned, stale, missing, unreadable or altered) and `stamp`
 // (its `enforced`, or null) of the stamp in .stamps, and `local`, the same of the stamp this
 // machine remembers. A stamp in .stamps that is not enforced is never fresh. A local one is
 // fresh whether or not its run was enforced. Neither function reads a file, the process or the
 // env.
 
+// A stamp in .stamps that would be fresh and is not signed by STAMP_KEY, where one is set, is `unsigned`.
 const freshInRepo = (st) => st.state === 'fresh' && st.stamp?.enforced === true;
 const freshHere = (st) => st.local?.state === 'fresh';
 
@@ -855,7 +884,8 @@ export function plan(st, { write, force, canEnforce }) {
 /**
  * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, "fresh (here)"
  * for a task fresh only by the stamp this machine remembers, UNENFORCED for a fresh stamp in
- * .stamps that is not enforced, or the state of `shown`, the stamp that says why: UNREADABLE,
+ * .stamps that is not enforced, UNSIGNED for one that would be fresh and is not signed by
+ * STAMP_KEY, or the state of `shown`, the stamp that says why: UNREADABLE,
  * ALTERED, MISSING or STALE. That is the stamp in .stamps, or the local one where .stamps has
  * none or the local one is altered, so the drift is from the last pass on this machine. A stamp
  * in .stamps that cannot be read fails whatever the local one says: the file is broken.
@@ -865,6 +895,7 @@ export function verdict(st) {
   if (freshInRepo(st)) return { code: 'fresh', ok: true, shown: st };
   if (freshHere(st)) return { code: 'fresh (here)', ok: true, shown: st.local };
   if (st.state === 'fresh') return { code: 'UNENFORCED', ok: false, shown: st };
+  if (st.state === 'unsigned') return { code: 'UNSIGNED', ok: false, shown: st };
   const shown = (st.state === 'missing' && st.local?.stamp) || st.local?.state === 'altered' ? st.local : st;
   return { code: shown.state.toUpperCase(), ok: false, shown };
 }
@@ -1189,7 +1220,7 @@ export function render(r) {
 
 // The flags that are gone, by name, and the line each exits 2 with.
 const ENFORCEMENT_GONE = 'enforcement is no longer a flag, and `stamp run --write` writes only enforced stamps';
-const WHO_WRITES = 'Who may change .stamps is for a GitHub rule, such as a ruleset that lets only CI push it';
+const WHO_WRITES = 'Who may write .stamps is for STAMP_KEY: with it set, CI reruns any task whose stamp it did not sign';
 const GONE = {
   '--require-enforced': `--require-enforced is gone: ${ENFORCEMENT_GONE}`,
   '--no-enforce': `--no-enforce is gone: ${ENFORCEMENT_GONE}`,
@@ -1203,6 +1234,10 @@ const GONE = {
 const REMEMBERED = 'Remembered on this machine. stamp run --write writes the stamps the repo commits.';
 
 function cli(root, argv) {
+  // The signing key. It leaves the environment here, so no task, tool or discover run sees it,
+  // and no task's "env" can hash it.
+  const key = process.env.STAMP_KEY || null;
+  delete process.env.STAMP_KEY;
   const stampsDir = path.join(root, '.stamps');
   // The stamps this clone or worktree remembers, in its own git folder, where git never sees them.
   let localDir;
@@ -1231,30 +1266,36 @@ function cli(root, argv) {
     if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { unreadable: 'not a JSON object' };
     return { stamp };
   };
+  // A stamp written to .stamps is signed where there is a key. A local one never is.
   const writeStamp = (name, stamp, local) => {
+    const { signature, ...rest } = stamp;
+    if (!local && key) rest.signature = signStamp(rest, name, key);
+    stamp = rest;
     fs.mkdirSync(path.dirname(stampPath(name, local)), { recursive: true });
     fs.writeFileSync(stampPath(name, local), `${JSON.stringify(stamp, null, 2)}\n`);
   };
   const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
 
-  // How a stamp stands against a snapshot: fresh | stale | missing | unreadable | altered. An
-  // altered task's inputs match its stamp and its outputs do not: one was edited, added or
-  // removed after the run that wrote the stamp.
-  const judge = (read, snap) => {
+  // How a stamp stands against a snapshot: fresh | unsigned | stale | missing | unreadable |
+  // altered. An altered task's inputs match its stamp and its outputs do not: one was edited,
+  // added or removed after the run that wrote the stamp. With a key, a stamp in .stamps that
+  // would be fresh and does not verify is unsigned. A local stamp is never asked for a signature.
+  const judge = (read, snap, name, local) => {
     if (!read) return { state: 'missing', stamp: null };
     if (read.unreadable) return { state: 'unreadable', stamp: null, why: read.unreadable, stuck: Boolean(read.stuck) };
     const { stamp } = read;
     if (stamp.inputHash !== snap.inputHash) return { state: 'stale', stamp };
-    return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', stamp };
+    if ((stamp.outputHash ?? null) !== snap.outputHash) return { state: 'altered', stamp };
+    return { state: !local && key && !verifyStamp(stamp, name, key) ? 'unsigned' : 'fresh', stamp };
   };
   // The state of the stamp in .stamps, with `snap`, and with `local`, the state of the stamp
   // this machine remembers, where `here` is true. A local stamp that cannot be read is taken
   // for none: it is this machine's own record, and a run writes over it.
   const stateOf = (name, task, { here = false } = {}) => {
     const snap = snapshot(root, task, process.env, tree);
-    const st = { ...judge(readStamp(name, false), snap), snap };
+    const st = { ...judge(readStamp(name, false), snap, name, false), snap };
     if (!here) return st;
-    const local = judge(readStamp(name, true), snap);
+    const local = judge(readStamp(name, true), snap, name, true);
     return { ...st, local: local.state === 'unreadable' ? { state: 'missing', stamp: null } : local };
   };
 
@@ -1301,6 +1342,8 @@ function cli(root, argv) {
         console.log(`fresh (here) ${name}  (passed on this machine, not yet in .stamps)`);
       } else if (code === 'UNENFORCED') {
         console.log(`UNENFORCED ${name}  (the stamp in .stamps was written by a run that did not enforce the task's globs)`);
+      } else if (code === 'UNSIGNED') {
+        console.log(`UNSIGNED ${name}  (the stamp in .stamps is not signed by this repo's key, so CI did not write it)`);
       } else if (code === 'UNREADABLE') {
         // `run --write` cannot write over a stamp it cannot read at all, so naming it would not help.
         const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or have "stamp run --write ${name}" write a new one`;
@@ -1445,6 +1488,7 @@ function cli(root, argv) {
       const { state, stamp, why } = stateOf(name, task);
       if (state !== 'fresh' || stamp.enforced !== true) {
         const reason = state === 'fresh' ? 'the stamp was written by a run that did not enforce the task\'s globs'
+          : state === 'unsigned' ? 'the stamp is not signed by this repo\'s key'
           : state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here`;
         console.log(`${(state === 'fresh' ? 'UNENFORCED' : state.toUpperCase()).padEnd(8)} ${name}  (not audited: ${reason})`);
         unaudited++;

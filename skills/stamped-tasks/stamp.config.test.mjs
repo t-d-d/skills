@@ -211,10 +211,10 @@ describe('stamp.mjs: the keys and flags that are gone', () => {
   });
 
   for (const arg of ['--require-runner=ci', '--require-runner', '--require-author=stamp-bot']) {
-    test(`check ${arg} exits 2, says the flag is gone, and leaves who may change .stamps to a GitHub rule`, () => {
+    test(`check ${arg} exits 2, says the flag is gone, and leaves who may write .stamps to STAMP_KEY`, () => {
       const r = stamp(makeRepo({ t: PASS }), ['check', arg]);
       assert.equal(r.status, 2, r.out);
-      assert.match(r.out, new RegExp(`^stamp: ${arg.split('=')[0]} is gone\\. Who may change \\.stamps is for a GitHub rule`, 'm'));
+      assert.match(r.out, new RegExp(`^stamp: ${arg.split('=')[0]} is gone\\. Who may write \\.stamps is for STAMP_KEY`, 'm'));
     });
   }
 
