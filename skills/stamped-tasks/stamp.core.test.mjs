@@ -89,11 +89,13 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
 
   test('an env variable that is unset and one set to "" hash apart, either way round', () => {
     const repo = makeRepo({ t: { ...PASS, env: ['MODEL'] } });
-    stamp(repo, ['run', '--no-trace']);
+    const unset = stamp(repo, ['run', '--no-trace']);
+    assert.equal(unset.status, 0, unset.out);
     assert.equal(stamp(repo, ['check']).status, 0);
     assert.match(stamp(repo, ['check'], { MODEL: '' }).out, /STALE\s+t/);
 
-    stamp(repo, ['run', '--no-trace'], { MODEL: '' });
+    const empty = stamp(repo, ['run', '--no-trace'], { MODEL: '' });
+    assert.equal(empty.status, 0, empty.out);
     assert.equal(stamp(repo, ['check'], { MODEL: '' }).status, 0);
     assert.match(stamp(repo, ['check']).out, /STALE\s+t/);
   });

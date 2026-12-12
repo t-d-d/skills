@@ -201,9 +201,10 @@ describe('stamp.mjs: the trace parser', () => {
   });
 });
 
-// One case per call name the parser knows to look or open with, each line as strace 6.8 prints
-// that call. The names are written out here, not taken from the script, so a name the script
-// drops fails its own case.
+// One case per name in the script's PROBE and OPEN lists, each line as strace 6.8 prints that
+// call. The names are written out here, not taken from the script, so a name the script drops
+// fails its own case. The script does not export the lists, so no check sees a name it adds:
+// give a new name its case here.
 describe('stamp.mjs: the trace parser, on each call it reads a look or an open from', () => {
   const ROOT = '/repo';
   const parse = async (before, line) => (await lib()).parseTrace(line, ROOT, before);
@@ -247,6 +248,12 @@ describe('stamp.mjs: the trace parser, on each call it reads a look or an open f
       assert.equal(t.refused, null);
     });
   }
+
+  test('readlink of a link from before the run is a read of the link', async () => {
+    const t = await parse(tree('src/a.txt', ['lnk', 'src/a.txt']), `100 readlink("${ROOT}/lnk", "src/a.txt", 512) = 9`);
+    assert.deepEqual([...t.reads], ['lnk']);
+    assert.equal(t.refused, null);
+  });
 });
 
 describe('stamp.mjs: the trace parser walks links over the tree from before the run', () => {
