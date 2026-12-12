@@ -108,7 +108,7 @@ A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp 
 A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in the skill's "What a traced task may not change". After updating such a copy:
 
 - Every stamp reads stale once, since the script's format version rose. Run the stale tasks under a trace and commit the stamps, as the `stamp` job does on a pull request.
-- A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**", "**/__pycache__/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
+- A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
 - A task that then shows scratch files as read but not declared read under a scratch glob that held files before the run. Add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
 - A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
 - A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there. A rename from scratch to outside the repo is fine, as pip makes when it removes a package from a `.venv` that is scratch, but the name may not come back into the repo outside scratch.
@@ -135,6 +135,16 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
 
 ## Changes
+
+### 2026-12-12: scratch and outputs name a folder or a file
+
+**What changed.** An entry of `scratch` or `outputs` is now `P/**`, where `P` has no wildcard, or a path with no wildcard. Any other entry exits 2 before any task runs and names the task, the key and the entry: a `!` pattern, or a wildcard elsewhere, such as `docs/*.html`, `logs/*.log` or `**`. Before, such an entry was accepted, and an enforced task could not make a new file where it pointed. `inputs` and `covered` still take any glob and `!` patterns.
+
+**What a copy does.**
+
+1. Change each `scratch` or `outputs` entry of another form to `P/**` or a file's name. Move generated files that share a folder with files written by hand into a folder of their own.
+
+**What to expect.** Nothing else. The format version did not rise, so no stamp goes stale unless its `scratch` or `outputs` changed.
 
 ### 2026-12-12: the trace reader and the `untraceable` key are gone
 
