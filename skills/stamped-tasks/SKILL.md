@@ -55,6 +55,7 @@ Coverage is re-verified on every full run, and a full run happens when the input
 - `tools`: commands whose output pins a version (`node --version`, `npx playwright --version`).
 - `result`: optional file the task writes (scores, counts). It is copied into the stamp so drift shows up in the git diff. Exclude it from `inputs`. The task may rewrite it without naming it in `scratch`. A task that reads it back names it in `covered`, as a read under scratch needs.
 - `outputs`: globs of the files a build writes that the repo commits. `!` excludes. The stamp holds a hash of each file git sees that they match, and `check` fails on one edited, added or removed after the run. A file they match is never one of the same task's inputs, so a build does not make itself stale. The task may remove, rename and rewrite them, as it may its `scratch`. Keep them out of `.gitignore`: an ignored file cannot be an output, and a task whose `outputs` match no file git sees gets no stamp.
+- `ci`: what a named runner, such as CI, does with a fresh stamp another runner wrote: `trust`, `confirm` (the default) or `rebuild`. See § Local stamps versus CI stamps. It is not part of the hash, so changing it leaves the stamp fresh.
 - `untraceable`: `true` for a task that cannot run under a trace: one that runs strace or a debugger itself, since Linux gives a process one tracer, one that cannot do without io_uring, or one that mounts. See § A task that cannot be traced.
 
 Stamps live in `.stamps/<task>.json` and are committed. Each holds the input hash, whether the run was traced, the date, the result, and a per-file hash manifest so `check` can say which file changed. A build's stamp also holds a hash of its outputs and a manifest of them.
@@ -154,14 +155,30 @@ An untraced run, and a task marked `untraceable`, are not held to the rule, sinc
 
 ## Local stamps versus CI stamps
 
-Anyone can run `stamp run` locally and commit the result. That is useful for iterating, and on a branch it is enough to make `check` pass. CI is the more trusted writer, because it traces and runs in a clean, pinned environment, so the workflow sets `STAMP_RUNNER=ci`. A named runner reruns any fresh stamp that was written by a different runner, and records its own name in the stamp. The effect is that a locally written stamp gets replaced by a CI one the first time the branch goes through the `stamp` job, and the main gate only accepts stamps whose last commit came from the bot.
+Anyone can run `stamp run` locally and commit the result. That is useful for iterating, and on a branch it is enough to make `check` pass. CI is the more trusted writer, because it traces and runs in a clean, pinned environment. `STAMP_RUNNER` tells the script that it runs in CI: the workflow sets it to `ci`, and the script records it in each stamp it writes as the runner's name. A run with no name is the runner `local`.
+
+A named runner skips a fresh stamp it wrote itself. A fresh stamp another runner wrote it handles as the task's `ci` key says:
+
+| `ci` | What the named runner does | Suits |
+|---|---|---|
+| `trust` | Skips the task, as it skips its own fresh stamp. | A repo whose authors build in a pinned environment it trusts, such as a cloud session, and wants no second run. |
+| `confirm` | Runs the task again. Where every output matches the stamped one, it writes its own stamp. Where one differs, `run` prints `DIFFERS` with the task and each output that differs, writes no stamp, and exits 1. | A build that gives the same bytes on any machine, such as generated code and data tables. A difference means the author's environment is off or the build does not repeat. |
+| `rebuild` | Runs the task again, keeps the outputs the rerun wrote, and writes its own stamp. | Screenshots and rendered assets, which differ between machines by fonts and rendering, so CI builds the ones that ship. |
+
+- **The default is `confirm`.** A task with no `ci` key behaves as `confirm`. A task with no `outputs` has nothing to compare, so `confirm` and `rebuild` both run it again and write the stamp.
+- **A failed `confirm`** leaves the stamp file as it was and the rerun's outputs in the working tree, so `git diff` shows the difference. The task then reads `ALTERED`, so `outputs` prints none of its paths and the workflow's commit step commits nothing for it.
+- **A missing or stale stamp** is run and stamped whatever the key says, and its outputs are committed with it. Nobody settled on any bytes, so there is nothing to compare.
+- **An untraced stamp.** A run that can trace still reruns a fresh untraced stamp. Where a named runner does that to another runner's stamp, `rebuild` keeps the rerun's outputs, and `trust` and `confirm` are held to `confirm`.
+- **The key is not part of the hash**, so changing it leaves every stamp fresh. With no runner named it changes nothing. A value other than the three exits 2.
+
+The effect is that a locally written stamp is confirmed or replaced by a CI one the first time the branch goes through the `stamp` job, unless its task says `trust`, and the main gate only accepts stamps whose last commit came from the bot. A `trust` stamp stays as its author committed it, so a repo with a `trust` task drops `--require-author` from the gate on main.
 
 Things to tell the user when wiring this up:
 
 - **Pushes with the default token do not trigger workflows.** The stamp commit would land on the PR with no checks against it. The example workflow takes an optional `STAMP_PUSH_TOKEN` secret (GitHub App token or fine-grained PAT) so the push triggers a normal rerun, which finds everything fresh and commits nothing.
 - **Squash merges rewrite the author**, so `--require-author` on main fails after a squash. In a squash-merge repo, drop that flag and make the `stamp` job a required check on PRs instead.
 - **The author check stops accidents, not forgery.** A git author name can be set to anything. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/` (a ruleset or CODEOWNERS on that path), or have CI create the commit through the GitHub API so it is signed.
-- **Cost moves to CI.** A locally stamped task runs once more in CI. For an expensive eval, skip the local full run and dispatch the workflow instead.
+- **Cost moves to CI.** A locally stamped task runs once more in CI, unless it says `trust`. For an expensive eval, skip the local full run and dispatch the workflow instead.
 - **Self-hosted runners** need ptrace permitted in the container for `strace` to work. Verify with a one-task run before relying on it.
 
 ## Concurrent PRs

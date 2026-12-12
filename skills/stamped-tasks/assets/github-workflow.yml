@@ -41,8 +41,13 @@ concurrency:
 
 env:
   STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
-  # A named runner reruns a stamp another runner wrote, so a stamp from a
-  # laptop is replaced by a traced one the first time its branch gets here.
+  # STAMP_RUNNER only tells the script that it runs in CI. A fresh stamp
+  # another runner wrote, such as one from a laptop, it handles as the task's
+  # "ci" key says: trust skips the task, confirm (the default) runs it again
+  # and fails where an output differs from the stamped one, and rebuild runs
+  # it again and commits the outputs the rerun wrote. A missing or stale stamp
+  # is run and committed whatever the key says. A repo with a trust task drops
+  # --require-author from the gate job, since the author commits that stamp.
   STAMP_RUNNER: ci
   # ADJUST: each variable a task names in `env`, set here so every job hashes
   # the same value. Keep secrets out of a task's `env`: a fork's job gets none.

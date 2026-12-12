@@ -684,6 +684,224 @@ describe('stamp.mjs: who wrote the stamp', () => {
   });
 });
 
+// The example workflow's steps, read and run as a GitHub runner runs them.
+const WORKFLOW = join(dirname(SCRIPT), 'assets', 'github-workflow.yml');
+const text = () => readFileSync(WORKFLOW, 'utf-8');
+
+/** The `run: |` script of the step with this name, read without a YAML parser. */
+const step = (name) => {
+  const lines = text().split('\n');
+  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+  assert.ok(at >= 0, `the workflow has no step named "${name}"`);
+  const indent = lines[at].indexOf('-') + 2;
+  let runAt = -1;
+  for (let i = at + 1; i < lines.length && runAt < 0; i++) {
+    if (lines[i].trim().startsWith('- ')) break;
+    if (lines[i].slice(indent) === 'run: |') runAt = i;
+  }
+  assert.ok(runAt >= 0, `the step "${name}" has no run: | script`);
+  const body = [];
+  for (const l of lines.slice(runAt + 1)) {
+    if (l.trim() && l.search(/\S/) <= indent) break;
+    body.push(l.slice(indent + 2));
+  }
+  return body.join('\n');
+};
+
+// The bash a GitHub runner gives a run: step, with `env` and PATH only.
+const runStep = (name, env, cwd) =>
+  spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step(name)], {
+    env: { PATH: process.env.PATH ?? '', ...env },
+    encoding: 'utf-8',
+    cwd,
+  });
+
+// A named runner that meets a fresh stamp another runner wrote does what the task's "ci" says:
+// skip it, rerun and fail where an output differs, or rerun and keep what the rerun wrote.
+describe('stamp.mjs: what a named runner does with a stamp another runner wrote', async () => {
+  const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
+  // A build whose output says who ran it, so a runner can be made to write different bytes.
+  const WHO = { run: 'mkdir -p out && { tr a-z A-Z < src/a.txt; printf %s "$WHO"; } > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] };
+  const withCi = (ci) => (ci === undefined ? { ...WHO } : { ...WHO, ci });
+  const ci = (repo, who = '', args = ['run', '--no-trace']) => stamp(repo, args, { STAMP_RUNNER: 'ci', WHO: who });
+  const stampText = (repo) => readFileSync(join(repo, '.stamps', 't.json'), 'utf-8');
+  /** A repo with task t, stamped by the local runner. */
+  const stampedLocally = (value, files = {}) => {
+    const repo = makeRepo({ t: withCi(value) }, files);
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 't').runner, 'local');
+    return repo;
+  };
+
+  test('a trust task is skipped, and its command does not run', () => {
+    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'], ci: 'trust' } });
+    stamp(repo, ['run', '--no-trace']);
+    const before = stampText(repo);
+    const r = ci(repo);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /fresh\s+t .*skipped/);
+    assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\n');
+    assert.equal(stampText(repo), before);
+  });
+
+  for (const value of ['confirm', undefined]) {
+    const what = value ? 'a confirm task' : 'a task with no "ci" key';
+
+    test(`${what} whose rerun writes the same outputs gets a stamp that names the runner`, () => {
+      const repo = stampedLocally(value);
+      const r = ci(repo);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /RUN\s+t/);
+      assert.equal(stampOf(repo, 't').runner, 'ci');
+      assert.equal(stamp(repo, ['check']).status, 0);
+    });
+
+    test(`${what} whose rerun writes a different output gets no stamp, and run names the task and the file`, () => {
+      const repo = stampedLocally(value);
+      const before = stampText(repo);
+      const r = ci(repo, 'ci');
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /DIFFERS\s+t\b/);
+      assert.match(r.out, /changed\s+out\/a\.txt/);
+      assert.equal(stampText(repo), before, 'the stamp file is byte for byte what it was');
+      assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\nci', "the rerun's output stays in the working tree");
+      assert.match(stamp(repo, ['check']).out, /ALTERED\s+t/);
+      assert.equal(stamp(repo, ['outputs']).out, '');
+    });
+  }
+
+  test('a rebuild task whose rerun writes a different output gets a stamp with the new hashes', () => {
+    const repo = stampedLocally('rebuild');
+    const was = stampOf(repo, 't').outputs['out/a.txt'];
+    const r = ci(repo, 'ci');
+    assert.equal(r.status, 0, r.out);
+    const s = stampOf(repo, 't');
+    assert.equal(s.runner, 'ci');
+    assert.notEqual(s.outputs['out/a.txt'], was);
+    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.equal(stamp(repo, ['outputs']).out, 'out/a.txt\n');
+  });
+
+  for (const value of ['trust', 'confirm', 'rebuild', undefined]) {
+    test(`a missing or a stale stamp is run and stamped, with no comparison, under ${value ?? 'no key'}`, () => {
+      const missing = makeRepo({ t: withCi(value) });
+      const r = ci(missing, 'ci');
+      assert.equal(r.status, 0, r.out);
+      assert.equal(stampOf(missing, 't').runner, 'ci');
+
+      const stale = stampedLocally(value);
+      write(stale, 'src/b.txt', 'changed\n');
+      const s = ci(stale, 'ci');
+      assert.equal(s.status, 0, s.out);
+      assert.equal(stampOf(stale, 't').runner, 'ci');
+      assert.equal(readFileSync(join(stale, 'out/a.txt'), 'utf-8'), 'A\nci');
+      assert.equal(stamp(stale, ['check']).status, 0);
+    });
+  }
+
+  for (const value of ['trust', 'confirm', 'rebuild']) {
+    test(`with no runner named, a ${value} task runs as it does with no key`, () => {
+      // A stamp the ci runner wrote is fresh to the local runner, and skipped.
+      const repo = makeRepo({ t: withCi(value) });
+      ci(repo);
+      const r = stamp(repo, ['run', '--no-trace'], { WHO: 'local' });
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /fresh\s+t .*skipped/);
+      assert.equal(stampOf(repo, 't').runner, 'ci');
+      // --force reruns it and keeps what the rerun wrote.
+      const f = stamp(repo, ['run', '--no-trace', '--force'], { WHO: 'local' });
+      assert.equal(f.status, 0, f.out);
+      assert.equal(stampOf(repo, 't').runner, 'local');
+      assert.equal(stamp(repo, ['check']).status, 0);
+    });
+  }
+
+  test("changing a task's ci value leaves its stamp fresh", () => {
+    const repo = stampedLocally('confirm');
+    for (const value of ['trust', 'rebuild', undefined]) {
+      config(repo, { t: withCi(value) });
+      const r = stamp(repo, ['check']);
+      assert.equal(r.status, 0, `${value}: ${r.out}`);
+    }
+  });
+
+  for (const value of ['always', 'Trust', true, 1, null]) {
+    test(`a ci value of ${JSON.stringify(value)} exits 2 and names the task and the key`, () => {
+      const repo = makeRepo({ t: { ...PASS, ci: value } });
+      for (const args of [['run', '--no-trace'], ['check']]) {
+        const r = stamp(repo, args);
+        assert.equal(r.status, 2, r.out);
+        assert.match(r.out, /task "t"/);
+        assert.match(r.out, /"ci"/);
+      }
+    });
+  }
+
+  describe('under a trace', () => {
+    const skip = existsSync(SCRIPT) && !straceAvailable() ? 'strace is absent or cannot trace here' : false;
+
+    test('a run that can trace reruns a fresh untraced stamp under trust, and fails it where an output differs', { skip }, () => {
+      const same = stampedLocally('trust');
+      const r = ci(same, '', ['run']);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(stampOf(same, 't').traced, true);
+      assert.equal(stampOf(same, 't').runner, 'ci');
+
+      const differs = stampedLocally('trust');
+      const before = stampText(differs);
+      const d = ci(differs, 'ci', ['run']);
+      assert.equal(d.status, 1, d.out);
+      assert.match(d.out, /DIFFERS\s+t\b/);
+      assert.equal(stampText(differs), before);
+    });
+
+    test('with no runner named, a traced run replaces an untraced stamp under trust, as with no key', { skip }, () => {
+      const repo = stampedLocally('trust');
+      const r = stamp(repo, ['run'], { WHO: 'local' });
+      assert.equal(r.status, 0, r.out);
+      assert.equal(stampOf(repo, 't').traced, true);
+      assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\nlocal');
+    });
+  });
+
+  describe('and the commit step', () => {
+    const commit = (work) => runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    /** An origin, and a clone of it whose local stamp and output are pushed. */
+    const pushedLocally = (value) => {
+      const origin = makeRepo({ t: withCi(value) });
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+      git(origin, 'checkout', '-q', '--detach');
+      stamp(work, ['run', '--no-trace']);
+      git(work, 'add', '-A');
+      git(work, 'commit', '-q', '-m', 'local stamp');
+      git(work, 'push', '-q', 'origin', 'HEAD:main');
+      return { origin, work };
+    };
+
+    for (const value of ['confirm', undefined]) {
+      test(`commits nothing after a failed confirm, under ${value ?? 'no key'}`, () => {
+        const { origin, work } = pushedLocally(value);
+        const head = git(origin, 'rev-parse', 'main');
+        assert.equal(ci(work, 'ci').status, 1);
+        const r = commit(work);
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(git(origin, 'rev-parse', 'main'), head);
+      });
+    }
+
+    test('commits the stamp with the outputs after a rebuild', () => {
+      const { origin, work } = pushedLocally('rebuild');
+      assert.equal(ci(work, 'ci').status, 0);
+      const r = commit(work);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json\nout/a.txt');
+      assert.equal(git(origin, 'show', 'main:out/a.txt'), 'A\nci');
+    });
+  });
+});
+
 // A task that runs strace or a debugger itself cannot run under the trace `run` puts on it,
 // since Linux gives a process one tracer. Its config says so with "untraceable": true.
 describe('stamp.mjs: a task its config says cannot run under a trace', () => {
@@ -3484,36 +3702,6 @@ describe('stamp.mjs: a traced run, end to end', async () => {
 // does. A repo that changes a step in its own copy of the workflow changes
 // the example here to match, so the step stays tested.
 describe('the example workflow', () => {
-  const WORKFLOW = join(dirname(SCRIPT), 'assets', 'github-workflow.yml');
-  const text = () => readFileSync(WORKFLOW, 'utf-8');
-
-  /** The `run: |` script of the step with this name, read without a YAML parser. */
-  const step = (name) => {
-    const lines = text().split('\n');
-    const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
-    assert.ok(at >= 0, `the workflow has no step named "${name}"`);
-    const indent = lines[at].indexOf('-') + 2;
-    let runAt = -1;
-    for (let i = at + 1; i < lines.length && runAt < 0; i++) {
-      if (lines[i].trim().startsWith('- ')) break;
-      if (lines[i].slice(indent) === 'run: |') runAt = i;
-    }
-    assert.ok(runAt >= 0, `the step "${name}" has no run: | script`);
-    const body = [];
-    for (const l of lines.slice(runAt + 1)) {
-      if (l.trim() && l.search(/\S/) <= indent) break;
-      body.push(l.slice(indent + 2));
-    }
-    return body.join('\n');
-  };
-
-  // The bash a GitHub runner gives a run: step, with `env` and PATH only.
-  const runStep = (name, env, cwd) =>
-    spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step(name)], {
-      env: { PATH: process.env.PATH ?? '', ...env },
-      encoding: 'utf-8',
-      cwd,
-    });
   const githubOutput = () => join(tempDir('stamped-out-'), 'output');
 
   test('no script takes a ${{ }} expression, so each runs here as it runs there', () => {

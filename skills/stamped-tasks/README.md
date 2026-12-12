@@ -11,6 +11,7 @@ A stamped task's passing result is committed to git as a stamp, and the task rer
 - A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand or committed without its stamp.
 - A traced task that changes a file from before the run gets no stamp, unless the task names the file as scratch or as an output. So does one that makes a file git sees and does not name.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
+- A task says what CI does with a stamp its author wrote: trust it, confirm that a rerun writes the same outputs, or rebuild the outputs and commit CI's.
 
 ## When a session runs it
 
@@ -46,6 +47,14 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Names each file a task makes that git sees. A traced run now ends `UNCOVERED` and lists it as made but not declared. List it in `outputs` where the repo commits it, in `scratch` where it does not, or have git ignore it. The `result` file needs no entry.
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` reruns one listed first, and says so.
+
+## Updating a copy made before the `ci` key
+
+A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp another runner wrote, and commits whatever the rerun built. After updating such a copy:
+
+- CI no longer replaces a build's outputs unless the task says `"ci": "rebuild"`. With no key a task is held to `confirm`: CI runs it again, and where an output differs from the stamped one, `run` prints `DIFFERS`, writes no stamp and exits 1. Give a task whose outputs differ between machines, such as screenshots and rendered assets, `"ci": "rebuild"`.
+- A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author committed it. Drop `--require-author` from the workflow's gate job where a task says `trust`.
+- No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
 
 ## Updating a copy made before the `scratch` key
 
