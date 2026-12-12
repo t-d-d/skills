@@ -117,12 +117,12 @@ describe('judgeRun: one case per outcome, in order', () => {
     assert.equal(code(facts({ refusals: none({ writes: ['lambda/__pycache__'] }) })), 'STAMPED');
   });
 
-  test('STAMPED: an unenforced run of a task without outputs, marked untraceable', () => {
-    const t = task({ outputs: undefined, untraceable: true });
+  test('STAMPED: an unenforced run of a task without outputs', () => {
+    const t = task({ outputs: undefined });
     const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }) }), ctx({ task: t, runner: 'ci' }));
     assert.equal(r.code, 'STAMPED');
     assert.equal(r.stamp.enforced, false);
-    assert.equal(r.stamp.untraceable, true);
+    assert.equal(Object.hasOwn(r.stamp, 'untraceable'), false);
     assert.equal(r.stamp.runner, 'ci');
     assert.equal(Object.hasOwn(r.stamp, 'outputHash'), false);
   });
@@ -182,10 +182,10 @@ describe('render: the lines run prints', () => {
   });
 
   test('STAMPED, unenforced, with a result it did not write', () => {
-    const t = task({ outputs: undefined, untraceable: true, result: 'r.json' });
+    const t = task({ outputs: undefined, result: 'r.json' });
     const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }), lost: 'the run did not write it' }), ctx({ task: t }));
     assert.deepEqual(render(r), [
-      'STAMPED  t  (1 files, unenforced, as its config says it cannot be traced, 2s)',
+      'STAMPED  t  (1 files, unenforced, 2s)',
       'note: t names "r.json" as its "result", and the run did not write it. The stamp holds null.',
     ]);
   });

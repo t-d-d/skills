@@ -150,10 +150,24 @@ describe('stamp.mjs: a config or a command that would crash', () => {
     assert.doesNotMatch(r.out, /\n\s+at /);
   });
 
-  test('an "untraceable" that is not true or false exits 2 and names the key', () => {
-    const r = stamp(makeRepo({ t: { ...PASS, untraceable: 'yes' } }), ['check']);
-    assert.equal(r.status, 2, r.out);
-    assert.match(r.out, /"untraceable"/);
+  test('a task with the "untraceable" key, now gone, exits 2, names the task, and says it is not a stamped task', () => {
+    for (const value of [true, false]) {
+      for (const args of [['check'], ['run'], ['list']]) {
+        const r = stamp(makeRepo({ t: PASS, u: { ...PASS, untraceable: value } }), args);
+        assert.equal(r.status, 2, r.out);
+        assert.match(r.out, /task "u"/);
+        assert.match(r.out, /"untraceable" key is gone/);
+        assert.match(r.out, /a task that cannot run enforced is not a stamped task/i);
+        // false was the default, so the task can run enforced and only the key goes.
+        if (value) {
+          assert.match(r.out, /run it as an ordinary CI step/);
+        } else {
+          assert.match(r.out, /delete the key/);
+          assert.doesNotMatch(r.out, /CI step/);
+        }
+        assert.doesNotMatch(r.out, /\n\s+at /);
+      }
+    }
   });
 
   test('a "result" that is not a path exits 2 and names the key', () => {
@@ -460,92 +474,14 @@ describe('stamp.mjs: a task left to a named runner', async () => {
   }
 });
 
-// A task that runs strace or a debugger itself cannot run under the strace `run` puts on it,
-// since Linux gives a process one tracer. Its config says so with "untraceable": true, and it
-// runs unenforced.
-describe('stamp.mjs: a task its config says cannot be traced', () => {
-  // The task fails when something traces it, as a task that runs strace itself does.
-  const NOT_TRACED = { run: "cat src/a.txt && grep -Eq '^TracerPid:[[:space:]]+0$' /proc/self/status", inputs: ['src/**'], untraceable: true };
-  const noProc = existsSync('/proc/self/status') ? false : 'no /proc here';
-
-  for (const args of [['run'], ['run', '--require-enforced']]) {
-    test(`${args.join(' ')} stamps it unenforced, and the stamp says why`, { skip: noProc }, () => {
-      const repo = makeRepo({ t: NOT_TRACED });
-      const r = stamp(repo, args);
-      assert.equal(r.status, 0, r.out);
-      assert.match(r.out, /STAMPED\s+t .*unenforced, as its config says it cannot be traced/);
-      const s = stampOf(repo, 't');
-      assert.equal(s.enforced, false);
-      assert.equal(s.untraceable, true);
-    });
-  }
-
-  test('check --require-enforced passes its stamp, and check marks it', () => {
-    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
-    stamp(repo, ['run']);
-    for (const args of [['check'], ['check', '--require-enforced']]) {
-      const r = stamp(repo, args);
-      assert.equal(r.status, 0, r.out);
-      assert.match(r.out, /fresh\s+t .*UNTRACEABLE: nothing enforced its globs/);
-    }
-    assert.match(stamp(repo, ['list']).out, /fresh\s+t .*untraceable/);
-  });
-
-  test('taking the key out of the config makes the stamp stale', () => {
-    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
-    stamp(repo, ['run']);
-    config(repo, { t: PASS });
-    const r = stamp(repo, ['check', '--require-enforced']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /STALE\s+t/);
-  });
-
-  test('a task without the key, stamped with --no-enforce, is still refused, and is not marked', () => {
-    const repo = makeRepo({ t: PASS, u: { ...PASS, untraceable: true } });
-    stamp(repo, ['run', '--no-enforce']);
-    const r = stamp(repo, ['check', '--require-enforced']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNENFORCED\s+t/);
-    assert.match(r.out, /fresh\s+u .*UNTRACEABLE/);
-    assert.doesNotMatch(stamp(repo, ['check']).out, /fresh\s+t .*UNTRACEABLE/);
-  });
-
-  test('a stamp that does not say why it is unenforced is refused, though the config has the key', () => {
-    const repo = makeRepo({ t: { ...PASS, untraceable: true } });
-    stamp(repo, ['run']);
-    const s = stampOf(repo, 't');
-    delete s.untraceable;
-    write(repo, '.stamps/t.json', JSON.stringify(s));
-    const r = stamp(repo, ['check', '--require-enforced']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNENFORCED\s+t/);
-  });
-
-  test('"untraceable": false leaves the hash as it is without the key', async () => {
-    const { snapshot, buildTask } = await lib();
-    const repo = makeRepo({ t: PASS });
-    assert.equal(snapshot(repo, buildTask('t', { ...PASS, untraceable: false }), {}).inputHash, snapshot(repo, buildTask('t', PASS), {}).inputHash);
-  });
-
-  test('a named runner reruns its stamp, still unenforced', { skip: noProc }, () => {
-    const repo = makeRepo({ t: NOT_TRACED });
-    stamp(repo, ['run']);
-    const r = stamp(repo, ['run', '--require-enforced'], { STAMP_RUNNER: 'ci' });
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /RUN\s+t/);
-    assert.equal(stampOf(repo, 't').runner, 'ci');
-    assert.equal(stampOf(repo, 't').enforced, false);
-  });
-});
-
 // loadTasks builds each task once. A glob that starts ./ matches what it names, a key the
 // script does not know is refused, and the hash of a task as it was written stays the same.
 describe('stamp.mjs: each task built once from its config', async () => {
   const { skip: noEnforce } = await enforceNeeds();
 
   // Every key set, and the plainest task. The values are what the script wrote once FORMAT
-  // rose to 12, so a change to how a task is built that moves the hash fails here. A change
-  // that raises FORMAT on purpose sets them anew.
+  // rose to 12 (for FULL, once the "untraceable" key was gone), so a change to how a task is
+  // built that moves the hash fails here. A change that raises FORMAT on purpose sets them anew.
   const FULL = {
     run: 'mkdir -p out && cat src/a.txt > out/a.txt',
     inputs: ['src/**', '!src/b.txt'],
@@ -555,7 +491,6 @@ describe('stamp.mjs: each task built once from its config', async () => {
     env: ['MODEL'],
     tools: ['echo v1'],
     result: 'reports/r.json',
-    untraceable: true,
     ci: 'trust',
     local: 'require',
   };
@@ -563,7 +498,7 @@ describe('stamp.mjs: each task built once from its config', async () => {
     const repo = makeRepo({ full: FULL, pass: PASS });
     const r = stamp(repo, ['run', '--no-enforce'], { MODEL: 'a' });
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 'full').inputHash, '225fc36ad3bbb6800f99463fb977d7a93ac69b69e788357a16fdbeea560b2a3d');
+    assert.equal(stampOf(repo, 'full').inputHash, '4034dfdb6aea8a84fbfa98b417f17dd584af5151926bedf34fff6e81ec2a855d');
     assert.equal(stampOf(repo, 'pass').inputHash, '684527c8656d65792d3bac0477f7d2d739a69436d52b82e36f51a629caf7bca3');
     assert.equal((await lib()).FORMAT, 12);
   });
@@ -650,8 +585,8 @@ describe('stamp.mjs: each task built once from its config', async () => {
     const { buildTask } = await lib();
     const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['./out/**', './o/x'], result: './r/./x.json' });
     assert.deepEqual(
-      { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, env: t.env, tools: t.tools, result: t.result, untraceable: t.untraceable, ci: t.ci, local: t.local },
-      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['out/**', 'o/x'], env: [], tools: [], result: 'r/x.json', untraceable: false, ci: 'confirm', local: 'require' },
+      { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, env: t.env, tools: t.tools, result: t.result, ci: t.ci, local: t.local },
+      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['out/**', 'o/x'], env: [], tools: [], result: 'r/x.json', ci: 'confirm', local: 'require' },
     );
     assert.equal(t.isInput('src/a.txt'), true);
     assert.equal(t.isInput('src/b.txt'), false);
