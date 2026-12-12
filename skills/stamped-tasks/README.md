@@ -12,6 +12,7 @@ A stamped task's passing result is committed to git as a stamp, and the task rer
 - A traced task that changes a file from before the run gets no stamp, unless the task names the file as scratch or as an output. So does one that makes a file git sees and does not name.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 - A task says what CI does with a stamp its author wrote: trust it, confirm that a rerun writes the same outputs, or rebuild the outputs and commit CI's.
+- A task can be left to CI, so a machine that cannot run it still passes the local check.
 
 ## When a session runs it
 
@@ -55,6 +56,12 @@ A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the scrip
 - Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
 - Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
 - The test of how long a trace takes to read now counts steps in place of timing them, so it no longer fails by chance on a busy machine.
+
+## Updating a copy made before the `local` key
+
+A repo with a copy changes nothing unless it wants to defer a task. A task with no `local` key behaves as before. No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps.
+
+To let a machine that cannot run a task pass the local check, give the task `"local": "defer"`. See "Leaving a task to CI" in `SKILL.md`.
 
 ## Updating a copy made before the `ci` key
 
