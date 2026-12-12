@@ -8,6 +8,7 @@
 //                                  no runner is named, a missing or stale stamp of a task
 //                                  whose "local" is defer, and whose outputs are the ones
 //                                  its stamp or git holds, prints DEFERRED and does not fail.
+//                                  So does its fresh untraced stamp under --require-traced.
 //                                  A stamp that is not a JSON object prints UNREADABLE and
 //                                  fails, whatever "local" and STAMP_RUNNER say.
 //   run    [task...] [--force] [--no-trace] [--strict]
@@ -1991,8 +1992,9 @@ function cli(root, argv) {
 
   // The state plan and verdict take, with `off`, the outputs nothing vouches for. Those are
   // looked for only where the two read `vouched`, since that asks git which files changed.
-  const judged = (task, st) => {
-    const off = RUNNER === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') ? unvouched(task, st) : [];
+  // `run` with the task named never leaves it, so it does not look.
+  const judged = (task, st, named = false) => {
+    const off = !named && RUNNER === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') ? unvouched(task, st) : [];
     return { ...st, off, vouched: off.length === 0 };
   };
   const DEFERS = 'its "local" is defer, so a named runner such as CI runs it';
@@ -2171,7 +2173,7 @@ function cli(root, argv) {
         return SKIPPED;
       };
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
-      const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before);
+      const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before, named);
       const p = plan(task, st, { runner: RUNNER, named, force, canTrace });
       if (p.skip === 'DEFERRED' && before.state !== 'fresh') return skip(before.state);
       if (before.state === 'unreadable') {

@@ -70,7 +70,7 @@ Below, `stamp` stands for `node` followed by the script's path.
 
 ```bash
 stamp check                              # gate: is every stamp fresh?
-stamp check --require-traced             # CI gate: also reject untraced stamps
+stamp check --require-traced             # CI gate: also reject untraced stamps, but a deferred task's where no runner is named
 stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp (whole name or email)
 stamp run                                # run stale tasks under a trace, write stamps
 stamp run eval-summaries --force
@@ -199,7 +199,7 @@ A machine that cannot run a task cannot write its stamp: it lacks the toolchain,
 - **A skipped deferred task blocks nothing.** Its outputs in the tree are the ones its stamp or git holds, so a task that reads them stays fresh, or runs as it would with no deferred task. It reads stale once a named runner rebuilds them, and runs again there.
 - **`ALTERED` still fails.** A deferred task whose inputs match its stamp and whose outputs do not was edited by hand or half committed.
 - **A named runner ignores the key.** The `stamp` job runs a deferred task and commits its stamp and outputs, and the `fork` and `gate` jobs fail where the stamp is still missing or stale.
-- **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task, or a maintainer pushes the branch to the repo.
+- **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task by name under a trace, or a maintainer pushes the branch to the repo. A local `check --require-traced` passes the task's untraced stamp, and the `fork` job, where a runner is named, fails it.
 - **The key is not part of the hash,** so changing it leaves every stamp fresh. A value other than the two exits 2.
 
 Defer a task that some authors cannot run where they work. Keep `require` where every author can run it, so a stale stamp is caught before the push.
@@ -237,7 +237,7 @@ This is the main operational cost of keeping results in git, so explain it when 
 
 ## Tracing needs Linux
 
-`strace` works on Linux, including most containers and cloud agent sessions. On macOS there is no practical equivalent without sudo and weakened system protection, so `run` there writes a stamp marked `"traced": false`. `check --require-traced` rejects those, and a later `run` on Linux re-executes them under a trace. So a Mac can do the cheap check and quick untraced iterations, and the stamp that main relies on comes from a traced run.
+`strace` works on Linux, including most containers and cloud agent sessions. On macOS there is no practical equivalent without sudo and weakened system protection, so `run` there writes a stamp marked `"traced": false`. `check --require-traced` rejects those, except a deferred task's where no runner is named, and a later `run` on Linux re-executes them under a trace. So a Mac can do the cheap check and quick untraced iterations, and the stamp that main relies on comes from a traced run.
 
 ## A task that cannot be traced
 
