@@ -2,7 +2,7 @@
 // stamp.mjs: record a slow command's passing result in git, and rerun the command only when
 // its input files change. The command is a check, or a build whose outputs the repo commits.
 //
-//   check  [task...] [--require-traced] [--require-author=<name or email>]
+//   check  [task...] [--require-traced] [--require-runner=<name>]
 //                                  Do the committed stamps still match the inputs, and the
 //                                  committed outputs still match the stamps? Cheap. Where
 //                                  no runner is named, a missing or stale stamp of a task
@@ -1888,9 +1888,10 @@ export function plan(task, st, { runner, named, force, canTrace }) {
  * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, DEFERRED,
  * UNTRACED, UNTRUSTED, UNREADABLE, ALTERED, MISSING, STALE, or UNVOUCHED for a missing or
  * stale stamp a deferred task cannot leave, as an output is not one its stamp or git holds.
- * `ctx.authorProblem` is why the stamp's author is not the one --require-author wants, or null.
+ * `ctx.requireRunner` is the runner --require-runner wants to have written a fresh stamp, or
+ * null. A task whose "ci" is trust is exempt: its author's stamp is meant to stay.
  */
-export function verdict(task, st, { runner, requireTraced, authorProblem }) {
+export function verdict(task, st, { runner, requireTraced, requireRunner }) {
   const local = runner === 'local' && task.local === 'defer';
   if (st.state === 'fresh') {
     // A task whose config says it cannot run under a trace passes untraced. The key is in the
@@ -1899,7 +1900,7 @@ export function verdict(task, st, { runner, requireTraced, authorProblem }) {
     const untraced = requireTraced && !st.stamp.traced && !untraceable;
     // Where no runner is named, run leaves an untraced deferred stamp to the named runner.
     if (untraced && !local) return { code: 'UNTRACED', ok: false };
-    if (authorProblem) return { code: 'UNTRUSTED', ok: false };
+    if (requireRunner && task.ci !== 'trust' && st.stamp.runner !== requireRunner) return { code: 'UNTRUSTED', ok: false };
     return untraced ? { code: 'DEFERRED', ok: true } : { code: 'fresh', ok: true };
   }
   if (st.state === 'unreadable' || st.state === 'altered') return { code: st.state.toUpperCase(), ok: false };
@@ -2091,35 +2092,19 @@ function cli(root, argv) {
     }
   };
 
-  // Who last committed the stamp file: its whole author name or its whole email must be the
-  // one wanted. This catches a stamp written outside CI by accident. A git author name can be
-  // set to anything, so it does not stop a deliberate liar.
-  const stampAuthorProblem = (name, wanted) => {
-    const rel = `.stamps/${name}.json`;
-    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-    if (git('status', '--porcelain', '--', rel)) return 'the stamp has uncommitted changes';
-    const [authorName, email] = git('log', '-1', '--format=%an%x00%ae', '--', rel).split('\0');
-    if (authorName === wanted || email === wanted) return null;
-    return `the stamp was last committed by "${authorName} <${email}>", not "${wanted}"`;
-  };
-
   const check = (tasks, flags) => {
     let bad = 0;
-    const wantAuthor = flags.get('--require-author');
-    if (wantAuthor) {
-      const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], { cwd: root, encoding: 'utf8' }).trim();
-      if (shallow === 'true') die('--require-author needs full history (fetch-depth: 0 in actions/checkout)');
-    }
+    const requireRunner = flags.get('--require-runner') ?? null;
     for (const [name, task] of tasks) {
       const st = judged(task, stateOf(name, task));
       const { state, snap, stamp, off } = st;
-      const authorProblem = state === 'fresh' && wantAuthor ? stampAuthorProblem(name, wantAuthor) : null;
-      const { code, ok } = verdict(task, st, { runner: RUNNER, requireTraced: flags.has('--require-traced'), authorProblem });
+      const { code, ok } = verdict(task, st, { runner: RUNNER, requireTraced: flags.has('--require-traced'), requireRunner });
       if (!ok) bad++;
       if (code === 'UNTRACED') {
         console.log(`UNTRACED ${name}  (the stamp was written without a file-access trace)`);
       } else if (code === 'UNTRUSTED') {
-        console.log(`UNTRUSTED ${name}  (${authorProblem})`);
+        const by = stamp.runner === undefined ? 'the stamp names no runner' : `runner "${stamp.runner}" wrote the stamp`;
+        console.log(`UNTRUSTED ${name}  (${by}, not "${requireRunner}")`);
       } else if (code === 'fresh') {
         const mark = !stamp.traced && task.untraceable && stamp.untraceable === true ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
@@ -2143,7 +2128,7 @@ function cli(root, argv) {
         if (off.length) printList('outputs', off);
       }
     }
-    if (bad) console.log(`\n${bad} task(s) need "stamp run"${wantAuthor ? ' in CI' : ''}.`);
+    if (bad) console.log(`\n${bad} task(s) need "stamp run"${requireRunner ? ' in CI' : ''}.`);
     return bad ? 1 : 0;
   };
 
@@ -2412,7 +2397,7 @@ function cli(root, argv) {
     for (const [name, task] of tasks) {
       const st = judged(task, stateOf(name, task));
       const { snap, stamp } = st;
-      const { code } = verdict(task, st, { runner: RUNNER, requireTraced: false, authorProblem: null });
+      const { code } = verdict(task, st, { runner: RUNNER, requireTraced: false, requireRunner: null });
       const state = code === 'DEFERRED' ? 'deferred' : st.state;
       const extra = stamp
         ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}`
@@ -2436,7 +2421,7 @@ function cli(root, argv) {
 
   // Each command's flags. A flag that takes a value is written --flag=value.
   const FLAGS = {
-    check: { '--require-traced': false, '--require-author': true },
+    check: { '--require-traced': false, '--require-runner': true },
     run: { '--force': false, '--no-trace': false, '--strict': false },
     audit: {},
     list: {},
@@ -2445,13 +2430,14 @@ function cli(root, argv) {
   const [cmd, ...rest] = argv;
   const commands = { check, run, audit, list, outputs };
   if (!Object.hasOwn(commands, cmd)) {
-    console.error('usage: stamp.mjs <check|run|audit|list|outputs> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-author=<name or email>] [--nul]');
+    console.error('usage: stamp.mjs <check|run|audit|list|outputs> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-runner=<name>] [--nul]');
     return 2;
   }
   const flags = new Map();
   for (const a of rest.filter((x) => x.startsWith('--'))) {
     const eq = a.indexOf('=');
     const flag = eq < 0 ? a : a.slice(0, eq);
+    if (cmd === 'check' && flag === '--require-author') die('check no longer takes --require-author: use --require-runner=<name>, which reads the runner the stamp names');
     const takesValue = FLAGS[cmd][flag];
     if (takesValue === undefined) die(`${cmd} does not take ${a}`);
     if (takesValue && (eq < 0 || eq === a.length - 1)) die(`${flag} needs a value: ${flag}=<value>`);

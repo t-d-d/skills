@@ -94,11 +94,11 @@ describe('stamp.mjs: flags and config the script does not take', () => {
     });
   }
 
-  for (const flag of ['--require-author', '--require-author=']) {
+  for (const flag of ['--require-runner', '--require-runner=']) {
     test(`check ${flag} with no value exits 2 and names the flag`, () => {
       const r = stamp(stamped(), ['check', flag]);
       assert.equal(r.status, 2, r.out);
-      assert.match(r.out, /--require-author/);
+      assert.match(r.out, /--require-runner/);
     });
   }
 
