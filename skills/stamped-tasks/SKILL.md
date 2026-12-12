@@ -186,15 +186,16 @@ Things to tell the user when wiring this up:
 
 A machine that cannot run a task cannot write its stamp: it lacks the toolchain, a key the task needs, or Linux. Where `check` runs in a pre-commit hook or before a push, such a machine is blocked on every change to the task's inputs, though the `stamp` job would run the task and commit the stamp. A task with `"local": "defer"` lets it through.
 
-`local` is read only where no runner is named, which is where `STAMP_RUNNER` is unset:
+`local` is read only where no runner is named, which is where `STAMP_RUNNER` is unset, empty or `local`:
 
 | `local` | What the script does where no runner is named |
 |---|---|
 | `require` | `check` fails on a missing or a stale stamp, and `run` runs the task. This is the default. |
 | `defer` | `check` prints a missing or a stale stamp as `DEFERRED`, says a named runner will run the task, and does not fail for it. `run` with no task named skips the task and says so. |
 
+- **Only outputs something vouches for are left.** A deferred task is left to a named runner only while its outputs in the tree are the ones its stale stamp holds or, where it has no stamp, the ones git has committed. Where one differs, as after an edit by hand or a failed run, `check` prints `STALE` or `MISSING` with the outputs that differ and fails, and `run` runs the task.
 - **A deferred task can still be run by hand.** `run` with the task named runs it and stamps it as any other.
-- **A skipped deferred task blocks nothing.** Its outputs in the tree are the committed ones, so a task that reads them stays fresh, or runs as it would with no deferred task. It reads stale once a named runner rebuilds them, and runs again there.
+- **A skipped deferred task blocks nothing.** Its outputs in the tree are the ones its stamp or git holds, so a task that reads them stays fresh, or runs as it would with no deferred task. It reads stale once a named runner rebuilds them, and runs again there.
 - **`ALTERED` still fails.** A deferred task whose inputs match its stamp and whose outputs do not was edited by hand or half committed.
 - **A named runner ignores the key.** The `stamp` job runs a deferred task and commits its stamp and outputs, and the `fork` and `gate` jobs fail where the stamp is still missing or stale.
 - **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task, or a maintainer pushes the branch to the repo.
