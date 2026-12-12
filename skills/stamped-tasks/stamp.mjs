@@ -2119,7 +2119,9 @@ function cli(root, argv) {
         return SKIPPED;
       };
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
-      if (!named && deferred(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before)) return skip(before.state);
+      if (!named && deferred(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before)) {
+        return skip(before.state === 'unreadable' ? `${unreadableLine(name, before.why)}, so fix or delete it` : before.state);
+      }
       if (before.state === 'unreadable') {
         if (before.stuck) {
           console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written.`);
