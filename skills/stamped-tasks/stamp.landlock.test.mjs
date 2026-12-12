@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { git, initRepo, tempDir, temps, write } from './stamp.helpers.mjs';
+import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
+
+// The Landlock runner: landlock.py, which applies a ruleset and execs a command, and
+// landlock.mjs, which builds the ruleset from a task and the repo's files. Nothing in stamp.mjs
+// calls them yet.
+//
+// Each case builds the toy repo below in a temporary folder and runs a bash command under the
+// ruleset. A refused case first runs the same command without Landlock in a second repo, to
+// show that it would leak there. The cases need python3 and bash. Where the kernel's Landlock
+// ABI is below 2 they skip, but for the two cases that check the helper refuses to start, which
+// need only python3.
+
+const ABI = landlockAbi();
+const NO_LANDLOCK = ABI < 2 && `Landlock ABI ${ABI} here is below 2, or python3 is missing`;
+const HAS_PYTHON = spawnSync('python3', ['--version']).status === 0;
+
+const SECRET = 'SECRET-MARKER';
+const TASK = {
+  inputs: ['src/**', 'stamp.config.json'],
+  covered: ['node_modules/**'],
+  scratch: ['scratch/**'],
+  outputs: [],
+  result: 'res.json',
+};
+
+/** The toy repo, committed, by its real path. */
+function toyRepo() {
+  const repo = realpathSync(tempDir('landlock-'));
+  initRepo(repo);
+  write(repo, 'src/in.txt', 'IN-MARKER\n');
+  write(repo, 'secret/s.txt', `${SECRET}\n`);
+  symlinkSync('../secret/s.txt', join(repo, 'src/link-to-secret'));
+  symlinkSync('in.txt', join(repo, 'src/link-to-in'));
+  write(repo, 'scratch/keep', 'keep\n');
+  write(repo, 'res.json', '{"old":1}\n');
+  write(repo, '.gitignore', 'node_modules/\nbuild/\n');
+  write(repo, 'node_modules/x.js', 'NODE-MARKER\n');
+  write(repo, 'build/x.txt', 'BUILD-MARKER\n');
+  write(repo, 'stamp.config.json', JSON.stringify({ tasks: { toy: { run: 'true', ...TASK } } }));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'start');
+  return repo;
+}
+
+/** A folder beside the repo, made now, before any policy is built. */
+const beside = () => realpathSync(tempDir('landlock-side-'));
+
+const env = (home) => ({ PATH: process.env.PATH ?? '', HOME: home, TMPDIR: home, LANG: 'C', LC_ALL: 'C' });
+
+/** Runs `cmd` with bash in `repo`, with no Landlock. */
+function plain(repo, cmd, { stdio } = {}) {
+  const side = beside();
+  return spawnSync('bash', ['-c', cmd], { cwd: repo, encoding: 'utf8', stdio, env: env(side) });
+}
+
+/** Runs `cmd` with bash in `repo` under the policy for `task`. Gives spawnSync's result and the report. */
+function enforce(repo, cmd, { maxAbi, stdio, task = TASK } = {}) {
+  const side = beside();
+  const report = join(side, 'report.json');
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, task, { report })));
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', cmd], { maxAbi });
+  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', stdio, env: env(side) });
+  r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+  return r;
+}
+
+const DENIED = /Permission denied|Operation not permitted/;
+// A link or rename that would give a file more rights than it has fails with EXDEV.
+const CROSS = /Invalid cross-device link/;
+const printsSecret = (repo, r) => (r.stdout ?? '').includes(SECRET);
+
+/**
+ * A command the ruleset refuses. `cmd` takes the repo and gives the command; `leaked` says
+ * whether the command got through. The command must leak without Landlock, and must not under
+ * it, failing with a refusal the kernel gave.
+ */
+function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied = DENIED, control = true, task = TASK } = {}) {
+  test(`refused: ${name}`, { skip }, (t) => {
+    if (control) {
+      const open = toyRepo();
+      const r = plain(open, cmd(open));
+      if (control === 'skip-if-not-leaking' && !leaked(open, r)) return t.skip('it fails here without Landlock too');
+      assert.ok(leaked(open, r), `the command does not leak without Landlock either: ${r.stdout} ${r.stderr}`);
+    }
+    const repo = toyRepo();
+    const r = enforce(repo, cmd(repo), { task });
+    assert.ok(!leaked(repo, r), `the command leaked under Landlock: ${r.stdout} ${r.stderr}`);
+    assert.notEqual(r.status, 0, 'the command exits 0');
+    assert.match(r.stderr, denied);
+    assert.equal(r.report, null, `the helper refused to start: ${JSON.stringify(r.report)}`);
+  });
+}
+
+/** A command the ruleset lets through. `check` looks at the repo and the result. */
+function allowed(name, cmd, check = () => {}, { skip = NO_LANDLOCK, maxAbi } = {}) {
+  test(`allowed: ${name}`, { skip }, () => {
+    const repo = toyRepo();
+    const r = enforce(repo, cmd(repo), { maxAbi });
+    assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr}`);
+    check(repo, r);
+  });
+}
+
+const prints = (text) => (repo, r) => assert.ok(r.stdout.includes(text), `"${text}" not in: ${r.stdout}`);
+const body = (repo, path) => readFileSync(join(repo, path), 'utf8');
+
+// ---------- refused reads ----------
+
+refused('a plain read of an undeclared file', () => 'cat secret/s.txt');
+refused('a read through ..', () => 'cat src/../secret/s.txt');
+refused('a read from a subfolder', () => 'cd src && cat ../secret/s.txt');
+refused('a read through a declared link', () => 'cat src/link-to-secret');
+refused('a read through a link beside the repo, made before the run', (repo) => {
+  const side = beside();
+  symlinkSync(join(repo, 'secret/s.txt'), join(side, 'l'));
+  return `cat ${side}/l`;
+});
+refused('a read through a link the task makes in scratch', (repo) => `ln -s ${repo}/secret/s.txt scratch/l && cat scratch/l`);
+refused('a read through /proc/self/root', (repo) => `cat /proc/self/root${repo}/secret/s.txt`);
+refused('a git-ignored file that is not covered', () => 'cat build/x.txt', (repo, r) => r.stdout.includes('BUILD-MARKER'));
+refused(
+  'a read by node',
+  () => `node -e "process.stdout.write(require('fs').readFileSync('secret/s.txt', 'utf8'))"`,
+  printsSecret,
+  { denied: /EACCES/ },
+);
+
+// ---------- refused links and renames ----------
+
+refused('a hard link into scratch', () => 'ln secret/s.txt scratch/h && cat scratch/h', printsSecret, { denied: CROSS });
+refused('a hard link into a folder beside the repo', () => {
+  const side = beside();
+  return `ln secret/s.txt ${side}/h && cat ${side}/h`;
+}, printsSecret, { denied: CROSS });
+refused('a rename into scratch', () => 'mv secret/s.txt scratch/m && cat scratch/m');
+
+// ---------- inherited descriptors ----------
+
+test('refused: a descriptor opened on an undeclared file before the run', { skip: NO_LANDLOCK }, () => {
+  const cmd = 'cat <&3; cat /proc/self/fd/3';
+  const open = toyRepo();
+  const fd0 = openSync(join(open, 'secret/s.txt'), 'r');
+  try {
+    assert.ok(plain(open, cmd, { stdio: ['ignore', 'pipe', 'pipe', fd0] }).stdout.includes(SECRET), 'no leak without Landlock');
+  } finally {
+    closeSync(fd0);
+  }
+  const repo = toyRepo();
+  const fd = openSync(join(repo, 'secret/s.txt'), 'r');
+  try {
+    const r = enforce(repo, cmd, { stdio: ['ignore', 'pipe', 'pipe', fd] });
+    assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+    assert.notEqual(r.status, 0);
+  } finally {
+    closeSync(fd);
+  }
+});
+
+// ---------- refused writes ----------
+
+refused('a write to a declared input', () => 'echo LEAK > src/in.txt', (repo) => body(repo, 'src/in.txt').includes('LEAK'));
+refused('a new file in a source folder', () => 'touch src/new', (repo) => existsSync(join(repo, 'src/new')));
+refused('a new folder in a source folder', () => 'mkdir src/d', (repo) => existsSync(join(repo, 'src/d')));
+refused('removing a declared input', () => 'rm src/in.txt', (repo) => !existsSync(join(repo, 'src/in.txt')));
+refused('a rename out of scratch', () => 'mv scratch/keep src/x', (repo) => existsSync(join(repo, 'src/x')));
+// truncate(2) by path, which needs no open for writing. Coreutils' truncate opens the file, which
+// WRITE_FILE refuses at any ABI.
+const TRUNCATE = 'python3 -c "import os; os.truncate(\'src/in.txt\', 0)"';
+refused('a truncate of a declared input', () => TRUNCATE, (repo) => statSync(join(repo, 'src/in.txt')).size === 0, {
+  skip: NO_LANDLOCK || (ABI < 3 && `Landlock ABI ${ABI} here handles no truncate`),
+});
+allowed(
+  'a truncate of a declared input below ABI 3 (a limit, which the tree check covers)',
+  () => TRUNCATE,
+  (repo) => assert.equal(statSync(join(repo, 'src/in.txt')).size, 0),
+  { maxAbi: 2 },
+);
+refused('a new entry in the repo\'s parent folder', (repo) => {
+  const leak = join(dirname(repo), `landlock-leak-${randomBytes(6).toString('hex')}`);
+  temps.push(leak);
+  return `touch ${leak} && echo MADE`;
+}, (repo, r) => r.stdout.includes('MADE'));
+refused(
+  'a bind mount in a new namespace',
+  () => 'unshare -rm sh -c "mount --bind secret scratch && echo MOUNTED"',
+  (repo, r) => r.stdout.includes('MOUNTED'),
+  {
+    skip: NO_LANDLOCK || (spawnSync('unshare', ['--help']).error && 'unshare is missing'),
+    control: 'skip-if-not-leaking',
+  },
+);
+
+// ---------- allowed ----------
+
+allowed('reading a declared input', () => 'cat src/in.txt', prints('IN-MARKER'));
+allowed('reading a declared link to a declared input', () => 'cat src/link-to-in', prints('IN-MARKER'));
+allowed('reading the config', () => 'cat stamp.config.json', prints('"tasks"'));
+allowed('reading a covered git-ignored file', () => 'cat node_modules/x.js', prints('NODE-MARKER'));
+allowed('listing a folder of undeclared files', () => 'ls secret', prints('s.txt'));
+allowed('listing the repo\'s parent folder', (repo) => `ls ${dirname(repo)}`, (repo, r) => prints(repo.split('/').at(-1))(repo, r));
+allowed('stat of an undeclared file (a limit)', () => 'stat secret/s.txt', prints('s.txt'));
+allowed('git show of an undeclared committed file (a limit)', () => 'git show HEAD:secret/s.txt', prints(SECRET));
+allowed('git rev-parse', () => 'git rev-parse HEAD', (repo, r) => assert.match(r.stdout, /^[0-9a-f]{40}$/m));
+allowed('node starts', () => 'node -e 0');
+allowed('a write in scratch', () => 'echo NEW > scratch/new', (repo) => assert.equal(body(repo, 'scratch/new'), 'NEW\n'));
+allowed('a rename within scratch', () => 'mv scratch/keep scratch/moved', (repo) => assert.equal(body(repo, 'scratch/moved'), 'keep\n'));
+allowed('a rewrite of the result in place', () => 'echo \'{"new":1}\' > res.json', (repo) => assert.equal(body(repo, 'res.json'), '{"new":1}\n'));
+allowed('reading a file beside the repo', () => {
+  const side = beside();
+  writeFileSync(join(side, 'f'), 'BESIDE-MARKER\n');
+  return `cat ${side}/f`;
+}, prints('BESIDE-MARKER'));
+test('allowed: writing in a folder made beside the repo before the run', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const r = enforce(repo, 'echo T > "$TMPDIR/t" && cat "$TMPDIR/t"');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'T\n');
+});
+test('allowed: the helper writes nothing to stderr on a clean run', { skip: NO_LANDLOCK }, () => {
+  const r = enforce(toyRepo(), 'true');
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+});
+
+// ---------- descriptors 0 to 2, and refusals to start ----------
+
+/** Runs `cmd` with descriptor `n` open on `path` in the repo with `flags`. */
+function withDescriptor(n, path, flags, cmd) {
+  const repo = toyRepo();
+  const fd = openSync(join(repo, path), flags);
+  try {
+    const stdio = ['ignore', 'pipe', 'pipe'];
+    stdio[n] = fd;
+    return { repo, r: enforce(repo, cmd, { stdio }) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const refusedToStart = (r, reason) => {
+  assert.equal(r.status, 125, `exit ${r.status}: ${r.stderr}`);
+  assert.match(r.report?.refused ?? '', reason);
+  assert.match(r.stderr, new RegExp(`^stamp landlock: .*${reason.source}`, 'm'));
+};
+
+test('refused to start: stdin from an undeclared repo file', { skip: NO_LANDLOCK }, () => {
+  const { r } = withDescriptor(0, 'secret/s.txt', 'r', 'cat; echo RAN');
+  refusedToStart(r, /descriptor 0/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+test('allowed: stdin from a declared repo file', { skip: NO_LANDLOCK }, () => {
+  const { r } = withDescriptor(0, 'src/in.txt', 'r', 'cat');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'IN-MARKER\n');
+});
+test('allowed: stdout to a repo file opened for writing', { skip: NO_LANDLOCK }, () => {
+  const { repo, r } = withDescriptor(1, 'out.log', 'w', 'echo LOGGED');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(body(repo, 'out.log'), 'LOGGED\n');
+});
+test('refused to start: stdout to an undeclared repo file opened for reading and writing', { skip: NO_LANDLOCK }, () => {
+  const { repo, r } = withDescriptor(1, 'out.log', 'w+', 'echo LOGGED');
+  refusedToStart(r, /descriptor 1/);
+  assert.equal(body(repo, 'out.log'), '');
+});
+
+test('refused to start: --max-abi=1', { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+  const r = enforce(toyRepo(), 'echo RAN', { maxAbi: 1 });
+  refusedToStart(r, ABI >= 1 ? /below 2/ : /no Landlock/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+test('refused to start: --max-abi=0', { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+  const r = enforce(toyRepo(), 'echo RAN', { maxAbi: 0 });
+  refusedToStart(r, /no Landlock/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+
+// ---------- buildPolicy, run nothing ----------
+
+const pathsOf = (policy) => policy.rules.map((r) => r.path);
+
+test('buildPolicy: a covered folder glob is one folder rule', () => {
+  const repo = toyRepo();
+  write(repo, 'node_modules/a/y.js', 'y\n');
+  const policy = buildPolicy(repo, TASK, { report: '/nowhere' });
+  const rule = policy.rules.find((r) => r.path === 'node_modules');
+  assert.ok(rule, JSON.stringify(policy.rules));
+  assert.deepEqual([...rule.rights].sort(), ['EXECUTE', 'READ_DIR', 'READ_FILE']);
+  assert.deepEqual(pathsOf(policy).filter((p) => p.startsWith('node_modules/')), []);
+  assert.equal(policy.root, repo);
+  assert.equal(policy.report, '/nowhere');
+});
+
+test('buildPolicy: a covered folder glob with an exclusion under it gives file rules', () => {
+  const repo = toyRepo();
+  write(repo, 'node_modules/a/y.js', 'y\n');
+  const policy = buildPolicy(repo, { ...TASK, covered: ['node_modules/**', '!node_modules/a/**'] }, { report: '/nowhere' });
+  const paths = pathsOf(policy);
+  assert.ok(!paths.includes('node_modules'));
+  assert.ok(paths.includes('node_modules/x.js'));
+  assert.ok(!paths.includes('node_modules/a/y.js'));
+});
+
+test('buildPolicy: a scratch folder glob makes the folder', () => {
+  const repo = toyRepo();
+  const policy = buildPolicy(repo, { ...TASK, scratch: ['out/**'] }, { report: '/nowhere' });
+  assert.ok(statSync(join(repo, 'out')).isDirectory());
+  assert.deepEqual(policy.rules.find((r) => r.path === 'out')?.rights, ['ALL']);
+});
+
+test('buildPolicy: linked lists an undeclared file with a second name', () => {
+  const repo = toyRepo();
+  const side = beside();
+  linkSync(join(repo, 'secret/s.txt'), join(side, 's'));
+  linkSync(join(repo, 'src/in.txt'), join(side, 'in'));
+  linkSync(join(repo, '.git/HEAD'), join(side, 'head'));
+  const { linked } = buildPolicy(repo, TASK, { report: '/nowhere' });
+  assert.deepEqual(linked, ['secret/s.txt']);
+});
+
+test('buildPolicy: a result under a covered folder gets a write rule', () => {
+  const repo = toyRepo();
+  write(repo, 'node_modules/res.json', '{}\n');
+  const policy = buildPolicy(repo, { ...TASK, result: 'node_modules/res.json' }, { report: '/nowhere' });
+  assert.deepEqual(policy.rules.find((r) => r.path === 'node_modules/res.json')?.rights, ['ALL_FILE']);
+  assert.ok(policy.rules.some((r) => r.path === 'node_modules'), 'the covered folder keeps its one rule');
+});
+
+test('buildPolicy: a folder glob through a link in the repo gives no folder rule', () => {
+  const repo = toyRepo();
+  write(repo, 'secret/sub/k', 'k\n');
+  symlinkSync('secret', join(repo, 'vendor'));
+  const policy = buildPolicy(repo, { ...TASK, covered: ['vendor/sub/**'], scratch: ['vendor/new/**'] }, { report: '/nowhere' });
+  const paths = pathsOf(policy);
+  assert.ok(!paths.some((p) => p.startsWith('vendor')), JSON.stringify(paths));
+  assert.ok(!existsSync(join(repo, 'secret/new')), 'made a folder through the link');
+});
+
+refused('a read through a link in the repo that a covered folder glob passes', (repo) => {
+  write(repo, 'secret/sub/k', `${SECRET}\n`);
+  symlinkSync('secret', join(repo, 'vendor'));
+  return 'cat vendor/sub/k';
+}, printsSecret, { task: { ...TASK, covered: ['vendor/sub/**'] } });
+
+test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);
+  temps.push(report);
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report })));
+  const fd = openSync(join(repo, 'secret/s.txt'), 'r');
+  try {
+    const [file, ...args] = enforced(policyPath, ['cat']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'], env: env(side) });
+    assert.equal(r.status, 125, r.stderr);
+    assert.match(JSON.parse(readFileSync(report, 'utf8')).refused, /descriptor 0/);
+  } finally {
+    closeSync(fd);
+  }
+});
+
+test('refused to start: a bad --max-abi or a missing policy exits 125 with no traceback', { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+  const side = beside();
+  for (const args of [['--max-abi=x', join(side, 'p.json'), '--', 'true'], [join(side, 'missing.json'), '--', 'true']]) {
+    const r = spawnSync('python3', ['-I', HELPER, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 125, `${args}: ${r.stderr}`);
+    assert.match(r.stderr, /^stamp landlock: /);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+  }
+});
+
+test('buildPolicy: a nested repo git lists as a folder gets no folder rule', () => {
+  const repo = toyRepo();
+  write(repo, 'src/nested/secret.txt', 's\n');
+  initRepo(join(repo, 'src/nested'));
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/nested')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a tracked path whose folder is now a link gets no rule', () => {
+  const repo = toyRepo();
+  write(repo, 'secret/in.txt', 's\n');
+  rmSync(join(repo, 'src'), { recursive: true });
+  symlinkSync('secret', join(repo, 'src'));
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.includes('src/in.txt'), JSON.stringify(paths));
+});
