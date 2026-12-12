@@ -2930,6 +2930,38 @@ describe('stamp.mjs: the tree before a run, and what differs after it', () => {
     assert.deepEqual(changedSince(root, before), [{ path: 'src', what: 'changed' }]);
   });
 
+  test('a folder from before the run whose owner changed differs as "changed"', async () => {
+    const { scanTree, changedSince } = await lib();
+    const root = repoWith();
+    const before = scanTree(root);
+    // Taken from the other side, as a chown needs a right a test may not have.
+    before.get('src').gid += 1n;
+    assert.deepEqual(changedSince(root, before), [{ path: 'src', what: 'changed' }]);
+  });
+
+  test('a second name outside the repo is matched only to the file from before the run that it is', async () => {
+    const { scanTree, sameFiles } = await lib();
+    const root = repoWith();
+    const store = realpathSync(tempDir('store-'));
+    linkSync(join(root, 'src/a.txt'), join(store, 'a'));
+    linkSync(join(root, 'tmp/t1'), join(store, 't'));
+    const fresh = () => scanTree(root);
+    const paths = [join(store, 'a'), join(store, 't'), join(store, 'gone')];
+    assert.deepEqual([...sameFiles(root, fresh(), paths)].sort(), ['src/a.txt', 'tmp/t1']);
+    // A file scratch holds is left out.
+    assert.deepEqual([...sameFiles(root, fresh(), paths, (rel) => rel.startsWith('tmp'))], ['src/a.txt']);
+    // An inode number freed in the run and given to a new file: born at another time, or, where
+    // the file system keeps no birth time, with no name in the repo left holding it.
+    const reborn = fresh();
+    reborn.get('src/a.txt').btime = 1n;
+    assert.deepEqual([...sameFiles(root, reborn, [join(store, 'a')])], []);
+    const timeless = fresh();
+    timeless.get('src/a.txt').btime = 0n;
+    assert.deepEqual([...sameFiles(root, timeless, [join(store, 'a')])], ['src/a.txt']);
+    rmSync(join(root, 'src/a.txt'));
+    assert.deepEqual([...sameFiles(root, timeless, [join(store, 'a')])], []);
+  });
+
   test('nothing differs after a run that only reads and makes new names', async () => {
     const { scanTree, changedSince } = await lib();
     const root = repoWith();
@@ -4082,7 +4114,7 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     }
   });
 
-  test('a repo file read by a hard link outside the repo, made before the run, is a read', { skip }, () => {
+  test('a repo file read by a hard link outside the repo, made before the run, is a read, and a scratch file is not', { skip }, () => {
     const store = realpathSync(tempDir('store-'));
     const repo = makeRepo({ t: { run: `cat ${store}/store-x > /dev/null; cat ${store}/store-t > /dev/null; cat src/a.txt`, inputs: ['src/a.txt'], scratch: ['tmp/**'] } }, { 'b.txt': 'b\n', '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' });
     linkSync(join(repo, 'b.txt'), join(store, 'store-x'));
@@ -4090,7 +4122,8 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /^UNCOVERED t/m);
-    assert.deepEqual(undeclared(r.out), ['b.txt', 'tmp/t1']);
+    // A package manager links its store into a scratch folder. A read of the store is no read of scratch.
+    assert.deepEqual(undeclared(r.out), ['b.txt']);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {

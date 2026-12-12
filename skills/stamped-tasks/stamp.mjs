@@ -270,7 +270,7 @@ export function scanTree(root, unlisted = []) {
         }
         const st = fs.lstatSync(at(raw), { bigint: true });
         const kind = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'f';
-        const entry = { kind, dev: st.dev, ino: st.ino, mode: st.mode, size: st.size, mtime: st.mtimeNs, ctime: st.ctimeNs, nlink: st.nlink };
+        const entry = { kind, dev: st.dev, ino: st.ino, mode: st.mode, uid: st.uid, gid: st.gid, size: st.size, mtime: st.mtimeNs, ctime: st.ctimeNs, btime: st.birthtimeNs, nlink: st.nlink };
         if (kind === 'l') entry.link = fs.readlinkSync(at(raw));
         if (!raw.equals(Buffer.from(rel))) entry.raw = raw;
         tree.set(rel, entry);
@@ -291,7 +291,7 @@ export function scanTree(root, unlisted = []) {
  * count, so a write, a new mode, a hard link and a move away and back all show. One that
  * differs only by how many names it has is `linked`: another name for it came or went, in
  * the repo or outside it, and nothing wrote it. A folder's times change when a name is added
- * to it, so a folder is held only to being the same folder with the same mode.
+ * to it, so a folder is held only to being the same folder with the same mode and owner.
  */
 export function changedSince(root, before, exempt = () => false) {
   const out = [];
@@ -307,7 +307,7 @@ export function changedSince(root, before, exempt = () => false) {
     const kind = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'f';
     if (kind !== was.kind || st.ino !== was.ino) out.push({ path: rel, what: 'replaced' });
     else if (kind === 'd') {
-      if (st.mode !== was.mode) out.push({ path: rel, what: 'changed' });
+      if (st.mode !== was.mode || st.uid !== was.uid || st.gid !== was.gid) out.push({ path: rel, what: 'changed' });
     } else {
       const rest = st.size === was.size && st.mtimeNs === was.mtime && st.mode === was.mode;
       if (rest && st.nlink !== was.nlink) out.push({ path: rel, what: 'linked' });
@@ -459,28 +459,44 @@ export function settleLinked(root, before, differs, trace) {
 }
 
 /**
- * The files from before the run, in `before`, that are the file at each path in `paths`
- * once the run is over: a file outside the repo may be a second name for one in it. A path
- * that is gone by then, or holds a file the repo held none of, gives none.
+ * The files from before the run, in `before`, under `root`, that are the file at each path in
+ * `paths` once the run is over: a file outside the repo may be a second name for one in it. A
+ * path that is gone by then, or holds a file the repo held none of, gives none. Neither does a
+ * file `exempt` takes, as scratch is: a package manager links its store into a scratch folder,
+ * and a read of the store is a read outside the repo. An inode number freed in the run may be
+ * given to a new file, so a match counts only where the file was born when the one from
+ * before the run was, or where a name in the repo still holds it.
  */
-export function sameFiles(before, paths) {
+export function sameFiles(root, before, paths, exempt = () => false) {
   const id = (st) => `${st.dev}:${st.ino}`;
   const named = new Map();
   for (const [rel, was] of before) {
-    if (was.kind !== 'f' || !(was.nlink >= 2n)) continue;
+    if (was.kind !== 'f' || !(was.nlink >= 2n) || exempt(rel)) continue;
     const key = id(was);
     if (!named.has(key)) named.set(key, []);
     named.get(key).push(rel);
   }
   const out = new Set();
   if (named.size === 0) return out;
-  for (const abs of paths) {
+  const holds = (rel, st) => {
     try {
-      const st = fs.lstatSync(abs, { bigint: true });
-      if (st.isFile()) for (const rel of named.get(id(st)) ?? []) out.add(rel);
+      return id(fs.lstatSync(path.join(root, rel), { bigint: true })) === id(st);
     } catch {
-      // gone
+      return false;
     }
+  };
+  for (const abs of paths) {
+    let st;
+    try {
+      st = fs.lstatSync(abs, { bigint: true });
+    } catch {
+      continue;
+    }
+    const rels = st.isFile() ? named.get(id(st)) : undefined;
+    if (!rels) continue;
+    const born = before.get(rels[0]).btime;
+    const same = born ? st.birthtimeNs === born : rels.some((rel) => holds(rel, st));
+    if (same) for (const rel of rels) out.add(rel);
   }
   return out;
 }
@@ -1818,8 +1834,8 @@ function cli(root, argv) {
         return { ...done, untraced: e.code ?? e.message };
       }
       if (parsed.refused) return { ...done, trace: parsed, differs: [], before };
-      // A file from before the run that the run's own input comes from is read, under scratch
-      // too, as a read of it by name is.
+      // A file from before the run that the run's own input comes from is read. One under
+      // scratch is matched by its inode, so it alone is read, not all its glob held.
       try {
         const st = fs.fstatSync(0, { bigint: true });
         if (st.isFile()) for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev) parsed.reads.add(rel);
@@ -1828,7 +1844,7 @@ function cli(root, argv) {
       }
       // A file outside the repo that the task read may be a second name for one in it, made
       // before the run. Where that name still holds it once the run is over, the file is read.
-      for (const rel of sameFiles(before, parsed.outside)) parsed.reads.add(rel);
+      for (const rel of sameFiles(root, before, parsed.outside, area.has)) parsed.reads.add(rel);
       return { ...done, trace: parsed, differs: settleLinked(root, before, changedSince(root, before, area.has), parsed), before };
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

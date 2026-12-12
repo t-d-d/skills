@@ -26,7 +26,9 @@
 //   the child was in. Some paths wind through scratch and back out, by a `..` or a link there.
 // - Some names hold ") = -1" or ") = -2", as the end of a call does in the trace.
 // - The folder outside the repo holds second names, made before the run, for a tracked file
-//   and a file under scratch. A read of one is a read of that file, by its inode.
+//   and a file under scratch. A read of the first is a read of the tracked file, by its inode.
+//   The second is as a package manager's store is to a scratch folder it links into, and a read
+//   of it is a read outside the repo.
 // - A step may read the run's standard input, a file from before the run that the run was
 //   started with. No open shows it, and its inode says which file it is.
 // - A step may open a name with no O_DIRECTORY and sync it, as a program that syncs a folder
@@ -121,7 +123,8 @@ const FOLDERS_BEFORE = [...new Set([...FILES, TOOL].flatMap((f) => f.split('/').
 const token = (name) => `@@ORIG:${name}@@`;
 const TOKENS = /@@ORIG:([^@]+)@@/g;
 // Second names, made before the run in the folder outside the repo, for a tracked file and a
-// file under scratch. A read of one is a read of the file in the repo.
+// file under scratch. A read of the first is a read of the file in the repo, and of the second
+// a read outside it.
 const STORE = { h1: 'b) = -1.txt', h2: 'tmp/t1' };
 // The one input. No step touches it, nor `.gitignore` or the config.
 const INPUT = 'keep.txt';
@@ -571,7 +574,10 @@ function driver(scriptFile) {
     escaped = false;
     if (s.op === 'read' || s.op === 'readout') {
       const p = s.op === 'readout' ? path.join(out, s.p) : spell(s.p);
-      if (s.op === 'readout' && fled.has(s.p.split('/')[0])) scratchRead = true;
+      const fledRead = s.op === 'readout' && fled.has(s.p.split('/')[0]);
+      if (fledRead) scratchRead = true;
+      // Outside the repo, a second name for a file under scratch that left no scratch is no read.
+      const counts = (name) => s.op !== 'readout' || fledRead || !under(name);
       const via = new Set();
       const to = walk(p, true, via);
       if (escaped) continue;
@@ -582,11 +588,11 @@ function driver(scriptFile) {
       quiet(() => {
         if (to && fs.statSync(to).isDirectory()) return;
         const bytes = fs.readFileSync(p, 'latin1');
-        for (const [, name] of bytes.matchAll(TOKENS)) reads.add(name);
+        for (const [, name] of bytes.matchAll(TOKENS)) if (counts(name)) reads.add(name);
         // The program holds no token, so its inode says a read of it. Outside the repo, a
         // second name for a file from before the run is a read of that file, whatever it holds.
         const name = to && inodes.get(fs.statSync(to).ino);
-        if (name === TOOL || (name && s.op === 'readout')) reads.add(name);
+        if (name === TOOL || (name && s.op === 'readout' && counts(name))) reads.add(name);
         for (const l of via) throughRead.add(l);
       });
     } else if (s.op === 'write' || s.op === 'append' || s.op === 'mkfile') {
@@ -1128,7 +1134,7 @@ export const FIXED = [
     ],
   },
   {
-    name: 'second names outside the repo, made before the run, for a tracked file and a scratch file',
+    name: 'second names outside the repo, made before the run: one for a tracked file is read, and one for a scratch file is not',
     steps: [
       { op: 'readout', p: 'h1' },
       { op: 'readout', p: 'h2' },
