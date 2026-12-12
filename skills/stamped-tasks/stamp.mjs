@@ -302,9 +302,9 @@ function runTool(cmd, root) {
 }
 
 /**
- * The tree as one command reads it until a task runs: git's list of files, what git's index
- * records, whether git reads the executable bit from the disk, each file's hash and each tool's
- * output, each found once and kept. A task's run changes the tree, so whatever runs a task
+ * The tree as one command reads it until a task runs: git's list of files, which of them differ
+ * from the last commit, what git's index records, whether git reads the executable bit from the
+ * disk, each file's hash and what each task's tools print, each found once and kept. A task's run changes the tree, so whatever runs a task
  * calls `drop` after it, and the next read finds it all again.
  */
 export class Tree {
@@ -315,6 +315,7 @@ export class Tree {
 
   drop() {
     this.listed = undefined;
+    this.changed = undefined;
     this.index = undefined;
     this.modeOn = undefined;
     this.hashes = new Map();
@@ -336,7 +337,11 @@ export class Tree {
     return (this.modeOn ??= fileModeOn(this.root));
   }
 
-  /** The hash `make` gives for `f`, kept while what lstat says of it, `st`, is the same. */
+  /**
+   * The hash `make` gives for `f`, kept while what lstat says of it, `st`, is the same. A link's
+   * hash holds what it points at, and a submodule's what is in it, and lstat shows neither, so
+   * for those only `drop` keeps the hash true.
+   */
   hash(f, st, make) {
     const key = [st.dev, st.ino, st.size, st.mode, st.mtimeMs, st.ctimeMs].join(':');
     const had = this.hashes.get(f);
@@ -346,10 +351,15 @@ export class Tree {
     return hash;
   }
 
-  /** What a tool says, as runTool gives it. */
-  tool(cmd) {
-    if (!this.tools.has(cmd)) this.tools.set(cmd, runTool(cmd, this.root));
-    return this.tools.get(cmd);
+  /**
+   * What a task's tool says, as runTool gives it. Each task runs its own tools, so two that
+   * list one command each get what it printed when it ran for them.
+   */
+  tool(task, cmd) {
+    if (!this.tools.has(task)) this.tools.set(task, new Map());
+    const said = this.tools.get(task);
+    if (!said.has(cmd)) said.set(cmd, runTool(cmd, this.root));
+    return said.get(cmd);
   }
 }
 
@@ -401,7 +411,7 @@ export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
   const tools = {};
   const toolsFailed = [];
   for (const cmd of task.tools) {
-    const { value, failed } = tree.tool(cmd);
+    const { value, failed } = tree.tool(task, cmd);
     tools[cmd] = value;
     if (failed) toolsFailed.push([cmd, failed]);
   }
@@ -2305,12 +2315,11 @@ function cli(root, argv, { runner }) {
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
-  // The files git sees that differ from the last commit, or null where there is none. One scan
-  // serves a command, and `run` forgets it before each task, since a task changes the tree.
-  // Any other git failure ends the command: it would change which tasks are left to a runner.
-  let changedFiles;
+  // The files git sees that differ from the last commit, or null where there is none. The tree
+  // keeps them until a task runs. Any other git failure ends the command: it would change which
+  // tasks are left to a runner.
   const uncommitted = () => {
-    if (changedFiles !== undefined) return changedFiles;
+    if (tree.changed !== undefined) return tree.changed;
     const git = (...args) => {
       const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
       return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
@@ -2322,12 +2331,12 @@ function cli(root, argv, { runner }) {
       const r = git(...args);
       if (!r.ok) {
         const head = git('rev-parse', '--verify', '-q', 'HEAD');
-        if (head.status === 1 && !head.out) return (changedFiles = null);
+        if (head.status === 1 && !head.out) return (tree.changed = null);
         die(`git ${args.join(' ')} failed: ${r.why}`);
       }
       found.push(...r.out.split('\0').filter(Boolean));
     }
-    return (changedFiles = found);
+    return (tree.changed = found);
   };
 
   // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
@@ -2419,7 +2428,6 @@ function cli(root, argv, { runner }) {
     // stamp in this run and left its outputs as its stamp or git holds them, so it blocks no
     // task that reads them.
     const runOne = (name, task, force) => {
-      changedFiles = undefined;
       const before = stateOf(name, task);
       const skip = (why, then = 'Name the task to run it here.') => {
         console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. ${then})`);

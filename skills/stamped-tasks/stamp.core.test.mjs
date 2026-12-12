@@ -738,11 +738,15 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
 describe('stamp.mjs: one command reads the tree once until a task runs', () => {
   // Each tool and each git call writes a line to a file outside the repo, so counting the lines
   // counts the calls. git is found through a wrapper first in PATH.
-  const counted = () => {
+  const wrapGit = () => {
     const dir = tempDir('stamp-count-');
     const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).stdout.trim();
     write(dir, 'bin/git', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/git.log'\nexec '${real}' "$@"\n`);
     chmodSync(join(dir, 'bin/git'), 0o755);
+    return dir;
+  };
+  const counted = () => {
+    const dir = wrapGit();
     const repo = makeRepo({
       a: { run: 'cat in.txt', inputs: ['in.txt'], tools: [`echo x >> '${dir}/a.log'`] },
       b: { run: 'cat in.txt', inputs: ['in.txt'], tools: [`echo y >> '${dir}/b.log'`] },
@@ -788,5 +792,16 @@ describe('stamp.mjs: one command reads the tree once until a task runs', () => {
     assert.equal(r.listings, 3, r.out);
     assert.equal(run(['check']).listings, 1);
     assert.equal(run(['list']).listings, 1);
+  });
+
+  test('git asks which files changed once in a run that runs no task', () => {
+    const dir = wrapGit();
+    const DEFER = { run: 'true', inputs: ['src/**'], local: 'defer' };
+    const repo = makeRepo({ a: { ...DEFER, outputs: ['oa/**'] }, b: { ...DEFER, outputs: ['ob/**'] } });
+    const r = stamp(repo, ['run', '--no-trace'], { PATH: `${dir}/bin:${process.env.PATH ?? ''}` });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+a\b[\s\S]*DEFERRED\s+b\b/);
+    const diffs = readFileSync(join(dir, 'git.log'), 'utf-8').split('\n').filter((l) => l.startsWith('diff --name-only'));
+    assert.equal(diffs.length, 1, r.out);
   });
 });
