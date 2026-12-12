@@ -734,3 +734,59 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
     assert.equal(stampOf(repo, 't').result, null);
   });
 });
+
+describe('stamp.mjs: one command reads the tree once until a task runs', () => {
+  // Each tool and each git call writes a line to a file outside the repo, so counting the lines
+  // counts the calls. git is found through a wrapper first in PATH.
+  const counted = () => {
+    const dir = tempDir('stamp-count-');
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).stdout.trim();
+    write(dir, 'bin/git', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/git.log'\nexec '${real}' "$@"\n`);
+    chmodSync(join(dir, 'bin/git'), 0o755);
+    const repo = makeRepo({
+      a: { run: 'cat in.txt', inputs: ['in.txt'], tools: [`echo x >> '${dir}/a.log'`] },
+      b: { run: 'cat in.txt', inputs: ['in.txt'], tools: [`echo y >> '${dir}/b.log'`] },
+    }, { 'in.txt': 'in\n' });
+    const lines = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf-8').split('\n').filter(Boolean) : []);
+    const run = (args) => {
+      for (const name of ['a.log', 'b.log', 'git.log']) rmSync(join(dir, name), { force: true });
+      const r = stamp(repo, args, { PATH: `${dir}/bin:${process.env.PATH ?? ''}` });
+      return { ...r, a: lines('a.log').length, b: lines('b.log').length, listings: lines('git.log').filter((l) => l.startsWith('ls-files -co')).length };
+    };
+    return run;
+  };
+
+  test("run runs a task's tools before and after its run, and once more only where a later task ran", () => {
+    const run = counted();
+    const r = run(['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    // a: before its run, after it, and after b ran, to see b left its stamp fresh.
+    assert.equal(r.a, 3, r.out);
+    assert.equal(r.b, 2, r.out);
+  });
+
+  test("run of one task runs its tools twice, once before the run and once after it", () => {
+    const r = counted()(['run', '--no-trace', 'a']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.a, 2, r.out);
+    assert.equal(r.b, 0, r.out);
+  });
+
+  test("check runs each task's tools once", () => {
+    const run = counted();
+    assert.equal(run(['run', '--no-trace']).status, 0);
+    const r = run(['check']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.a, 1, r.out);
+    assert.equal(r.b, 1, r.out);
+  });
+
+  test('git lists the tree once per command, and once more after each task that runs', () => {
+    const run = counted();
+    const r = run(['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.listings, 3, r.out);
+    assert.equal(run(['check']).listings, 1);
+    assert.equal(run(['list']).listings, 1);
+  });
+});
