@@ -7,9 +7,10 @@ A skill, a script and the script's tests, for commands too slow to run on every 
 A stamped task's passing result is committed to git as a stamp, and the task reruns only when its input files change.
 
 - The stamp is a file in the repo, so it is valid on a laptop, on a pull request and on main. There is no cache server.
-- A task declares its inputs as globs. Each full run is traced, and a task that read a file its globs do not cover gets no stamp.
+- A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
 - A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand or committed without its stamp.
-- A traced task that changes a file from before the run gets no stamp, unless the task names the file as scratch or as an output. So does one that makes a file git sees and does not name.
+- An enforced task may write only what it names as scratch, as an output or as its result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
+- `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 - A task says what CI does with a stamp its author wrote: trust it, confirm that a rerun writes the same outputs, or rebuild the outputs and commit CI's.
 - A task can be left to CI, so a machine that cannot run it still passes the local check.
@@ -21,16 +22,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## What it needs
 
 - Node 18 or later and git, for the script. It has no other dependency.
-- `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run in CI runs the task again. Where the task's outputs come out different there, it fails unless the task says `"ci": "rebuild"`.
-- bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo.
-- python3 with `ctypes`, and Linux with Landlock ABI 2 or later, for the Landlock runner's tests, `stamp.landlock.test.mjs`. Without them it skips its cases. Nothing in the script runs the runner yet.
-- `strace`, python3 with `ctypes` on a libc with `renameat2`, and a `true` at `/bin` or `/usr/bin` that runs under another name, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
+- Linux with Landlock ABI 2 or later (kernel 5.19), python3 with `ctypes`, and `strace` 5.15 or later, to enforce a run. ABI 3 (kernel 6.2) is advised. On macOS, and where one of these is missing or ptrace is not allowed, a run writes a stamp marked unenforced, and an enforced run in CI runs the task again. Where the task's outputs come out different there, it fails unless the task says `"ci": "rebuild"`.
+- bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo. The enforced cases skip where enforcement is not possible.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
 
-- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs`, `refusals.mjs`, `landlock.mjs`, `landlock.py` and `trace.property.test.mjs`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp*.test.mjs` alone. The tests are split over ten files so that none takes long alone, and `node --test` runs the files side by side.
+- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs`, `refusals.mjs`, `landlock.mjs` and `landlock.py`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
+- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. The tests are split over ten files so that none takes long alone, and `node --test` runs the files side by side.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -43,11 +42,11 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 This skill replaces `stamped-tests`. The script, the config file and the `.stamps/` folder keep their names, and a config with no `outputs` means what it meant, but for the new check on files a task makes. A repo with a copy of the old skill:
 
-- Copies this folder in place of the old one, and names the new path wherever the repo named the old: the workflow's `STAMP`, the test command, the lint and type-check exclusions, the property test's task, and the line in `CLAUDE.md`. The old folder upstream holds only a `SKILL.md` that points here.
+- Copies this folder in place of the old one, and names the new path wherever the repo named the old: the workflow's `STAMP`, the test command, the lint and type-check exclusions, and the line in `CLAUDE.md`. The old folder upstream holds only a `SKILL.md` that points here.
 - Takes the "Commit stamps" step from `assets/github-workflow.yml`, which now commits each fresh task's outputs with its stamp. The step runs `stamp.mjs outputs`, so it needs `STAMP`, which the workflow's top-level `env` sets.
-- Runs every task once, under a trace, and commits the stamps. The format version rose, so every stamp reads stale.
-- Names each file a task makes that git sees. A traced run now ends `UNCOVERED` and lists it as made but not declared. List it in `outputs` where the repo commits it, in `scratch` where it does not, or have git ignore it. The `result` file needs no entry.
-- Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
+- Runs every task once, enforced, and commits the stamps. The format version rose, so every stamp reads stale.
+- Names each file a task makes in the repo. An enforced task may write only what its `outputs`, `scratch` and `result` name. List a file in `outputs` where the repo commits it, and in `scratch` where it does not. The `result` file needs no entry.
+- Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may write what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` exits 2 where one is listed first, and names the order it needs.
 
 ## Updating a copy made before the order was required
@@ -63,7 +62,7 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 
 The gate's author check is gone. It read who last committed each stamp with `git log`, so it needed full history, failed after a squash merge, and had to be dropped where a task said `"ci": "trust"`. `check --require-runner=<name>` reads the `runner` each stamp records from `STAMP_RUNNER` instead, and passes a `trust` task's stamp whoever wrote it. `check` given the old flag now exits 2 and names `--require-runner`. After updating such a copy, change the workflow's gate job:
 
-- Run `check --require-traced --require-runner=ci`, where `ci` is the value the workflow sets in `STAMP_RUNNER`.
+- Run `check --require-enforced --require-runner=ci`, where `ci` is the value the workflow sets in `STAMP_RUNNER`.
 - Drop `fetch-depth: 0` from its checkout, and the comment about squash merges above the check.
 - A repo that dropped the author check because it squashes or has a `trust` task can put the runner check on the gate now.
 - The gate passes a `trust` task's stamp whoever wrote it, where the author check failed one the author committed. A pull request that sets a task's `ci` to `trust` now gets that task past the gate, so review it as a hand-written stamp.
@@ -127,31 +126,40 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - CI runners start from a clean checkout, so a task can pass there and end `CHANGED` on a laptop that holds an earlier run's files. Run each task twice in a row locally to find its scratch. Two tasks that one `run` executes and that share a cache are the same case in CI: the second finds the first one's files there.
 - Nothing changes in the workflow file, the commands or the stamps' layout.
 
-## Running the property test
-
-`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task changed and read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tasks/`:
-
-```json
-{
-  "stamped-tasks-trace": {
-    "run": "STAMP_PROPERTY_NO_SKIP=1 node --test .claude/skills/stamped-tasks/trace.property.test.mjs",
-    "inputs": [".claude/skills/stamped-tasks/**"],
-    "env": ["STAMP_PROPERTY_CASES", "STAMP_PROPERTY_SEED", "STAMP_PROPERTY_SCRIPT"],
-    "tools": ["node --version", "strace -V", "git --version"],
-    "untraceable": true
-  }
-}
-```
-
-- Its scratch repos sit outside the repo, so the task reads only the skill's folder.
-- The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
-- No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as the `stamp.traced*.test.mjs` files skip theirs. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. A step that runs a program copies `true` from `/bin` or `/usr/bin` and runs the copy under another name, and a case with one skips where that fails, as it does with busybox. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
-- `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
-
 ## What it cannot see
 
+- **What enforcement does not see.** The skill's "What enforcement does not see" lists it: folder listings, content read through git, a daemon started before the run, a second mount of the repo, among others.
 - **Inputs that are not files.** A model behind an alias, a remote API, the clock. Pin them through `env` or `tools`.
 - **Flaky tasks.** One pass is recorded as a pass, and a build that does not give the same bytes twice is recorded as built. Only `audit` finds this, so schedule it.
 - **Forgery.** The runner check stops a stamp written outside CI by accident. Anyone can set `STAMP_RUNNER=ci`.
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
+
+## Changes
+
+### 2026-12-12: run enforces each task's globs (format 12)
+
+**What changed.** `run` has the kernel, through Landlock, refuse a task any read its globs do not declare and any write outside its `scratch`, `outputs` and `result`, in place of reading a trace. `stamp discover <task>` lists what a task read, to write its globs from. The names below changed, and no old one is kept as a second spelling: an old flag exits 2 and names the new one.
+
+| Old | New |
+|---|---|
+| the stamp's `traced` field | `enforced` |
+| `check --require-traced` | `check --require-enforced` |
+| `run --no-trace` | `run --no-enforce` |
+| `run --strict` | `run --require-enforced` |
+| `UNTRACED`, and "untraced" in a printed line | `UNENFORCED`, "unenforced" |
+
+**What a copy does.**
+
+1. Change the workflow's flags as the table says, or take the jobs from `assets/github-workflow.yml`. Its "Install strace and python3" steps install python3 where a job runs in a container that lacks it.
+2. Change any text of the repo's own that says "traced", such as a `CLAUDE.md` line or a runbook. The sections above on earlier versions say traced: read enforced, and where they differ from this entry, this entry holds.
+3. Install python3 beside strace, and strace 5.15 or later. Give a self-hosted runner a kernel with Landlock ABI 2 or later, as well as ptrace.
+4. Name in `scratch` each new file a task writes outside its `scratch`, `outputs` and `result`, such as a cache. Python's `__pycache__` needs no entry: `run` sends it to a temporary folder.
+5. Check that no task writes under `.git` (`git add`, `git commit`, `git config`) or reads `.stamps`.
+6. Check that no task relies on what an earlier run left in its scratch: `run`, `discover` and `audit` empty scratch first. Name a scratch folder as `P/**`, and drop a `scratch` glob that matches a tracked file, which now exits 2.
+7. Check that no build script removes its output or scratch folder whole. Change `rm -rf dist` to `find dist -mindepth 1 -delete`.
+8. Put a `result` that a task renames into place under a scratch folder, as `"result": "out/result.json"` with `"scratch": ["out/**"]`.
+9. Make, before `stamp run`, any folder a task makes directly in a folder above the repo. `run` prints the `mkdir -p` line.
+10. Drop the `covered` globs added only for reads under scratch, which now read what this run wrote.
+11. Delete `trace.property.test.mjs`, and the stamped task that ran it, if the repo had one.
+
+**What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request. A refused read ends `REFUSED` with no stamp, and a refused write alone prints a note. `run --require-enforced` only refuses to stamp a run that was not enforced. `run` no longer lists probes, files made but not declared, or declared files not read: `stamp discover` lists the last.

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // refusals.mjs reads strace's text for the enforced run: which reads and writes the kernel
-// refused. It also lists, for "run --discover", the repo files a task opened with nothing
+// refused. It also lists, for "stamp discover", the repo files a task opened with nothing
 // enforced. These cases build strace's lines by hand, with `hex` writing a path as strace's
 // -xx does, so each case reads as the path it is about. The last cases run strace itself.
 
@@ -39,7 +39,7 @@ describe('refusals.mjs: readRefusals', () => {
   test('a refused openat of an undeclared repo file for reading is a read', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([`512 openat(${fd(ROOT)}, ${q('secret/s.txt')}, O_RDONLY|O_CLOEXEC) ${EACCES}`], ROOT, readsNone);
-    assert.deepEqual(r, { reads: ['secret/s.txt'], writes: [], outside: [], unplaced: [] });
+    assert.deepEqual(r, { reads: ['secret/s.txt'], writes: [], outside: [], outsideFolders: [], unplaced: [] });
   });
 
   test('a relative path is placed by AT_FDCWD<dir> and by 3<dir>, and open("x.txt") with no folder is unplaced', async () => {
@@ -97,7 +97,7 @@ describe('refusals.mjs: readRefusals', () => {
   test('a refused execve of a repo script is a read', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([`514 execve(${q(`${ROOT}/scripts/build.sh`)}, [${q('build.sh')}], 0x7ffd /* 12 vars */) ${EACCES}`], ROOT, readsAll);
-    assert.deepEqual(r, { reads: ['scripts/build.sh'], writes: [], outside: [], unplaced: [] });
+    assert.deepEqual(r, { reads: ['scripts/build.sh'], writes: [], outside: [], outsideFolders: [], unplaced: [] });
   });
 
   test('a refused rename and an EXDEV link give writes for both paths', async () => {
@@ -110,7 +110,7 @@ describe('refusals.mjs: readRefusals', () => {
     assert.deepEqual(r.reads, []);
   });
 
-  test('ENOENT, EEXIST, successful and unfinished lines are ignored, and so is a refused path under .git or .stamps', async () => {
+  test('ENOENT, EEXIST, successful and unfinished lines are ignored', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([
       `512 openat(${fd(ROOT)}, ${q('gone.txt')}, O_RDONLY) = -1 ENOENT (No such file or directory)`,
@@ -118,12 +118,20 @@ describe('refusals.mjs: readRefusals', () => {
       `512 openat(${fd(ROOT)}, ${q('ok.txt')}, O_RDONLY) = 3<${hex(`${ROOT}/ok.txt`)}>`,
       `512 openat(${fd(ROOT)}, ${q('half.txt')}, O_RDONLY <unfinished ...>`,
       `512 <... openat resumed>) = 3<${hex(`${ROOT}/half.txt`)}>`,
-      `512 openat(${fd(ROOT)}, ${q('.git/config')}, O_RDONLY) ${EACCES}`,
-      `512 openat(${fd(ROOT)}, ${q('.stamps/t.json')}, O_WRONLY|O_CREAT|O_TRUNC, 0644) ${EACCES}`,
       `512 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=513} ---`,
       `512 +++ exited with 0 +++`,
     ], ROOT, readsNone);
-    assert.deepEqual(r, { reads: [], writes: [], outside: [], unplaced: [] });
+    assert.deepEqual(r, { reads: [], writes: [], outside: [], outsideFolders: [], unplaced: [] });
+  });
+
+  test('a refused path under .git or .stamps is listed as any other, since an enforced task may not write there', async () => {
+    const { readRefusals } = await lib();
+    const r = readRefusals([
+      `512 openat(${fd(ROOT)}, ${q('.git/index.lock')}, O_RDWR|O_CREAT|O_EXCL, 0666) ${EACCES}`,
+      `512 openat(${fd(ROOT)}, ${q('.stamps/t.json')}, O_RDONLY) ${EACCES}`,
+    ], ROOT, readsNone);
+    assert.deepEqual(r.writes, ['.git/index.lock']);
+    assert.deepEqual(r.reads, ['.stamps/t.json']);
   });
 
   test('a path outside the repo goes to outside, absolute', async () => {
@@ -133,7 +141,17 @@ describe('refusals.mjs: readRefusals', () => {
       `512 openat(${fd(ROOT)}, ${q('/etc/shadow')}, O_RDONLY) ${EACCES}`,
       `512 openat(${fd(ROOT)}, ${q('/work/repository-not/y')}, O_RDONLY) ${EACCES}`,
     ], ROOT, readsNone);
-    assert.deepEqual(r, { reads: [], writes: [], outside: ['/etc/shadow', '/work/other/x', '/work/repository-not/y'], unplaced: [] });
+    assert.deepEqual(r, { reads: [], writes: [], outside: ['/etc/shadow', '/work/other/x', '/work/repository-not/y'], outsideFolders: [], unplaced: [] });
+  });
+
+  test('a refused mkdir outside the repo is listed in outsideFolders too', async () => {
+    const { readRefusals } = await lib();
+    const r = readRefusals([
+      `512 mkdir(${q('/work/cache')}, 0777) ${EACCES}`,
+      `512 openat(${fd(ROOT)}, ${q('../new.txt')}, O_WRONLY|O_CREAT|O_TRUNC, 0644) ${EACCES}`,
+    ], ROOT, readsNone);
+    assert.deepEqual(r.outside, ['/work/cache', '/work/new.txt']);
+    assert.deepEqual(r.outsideFolders, ['/work/cache']);
   });
 
   test('a name with a byte that is not UTF-8 decodes to its bytes, and is placed through a link with such a name', async () => {
@@ -170,13 +188,13 @@ describe('refusals.mjs: readRefusals', () => {
   test('a refused symlink names the link it would make, and not its target', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([`512 symlinkat(${q('../secret/s.txt')}, ${fd(ROOT)}, ${q('src/l')}) ${EACCES}`], ROOT, readsAll);
-    assert.deepEqual(r, { reads: [], writes: ['src/l'], outside: [], unplaced: [] });
+    assert.deepEqual(r, { reads: [], writes: ['src/l'], outside: [], outsideFolders: [], unplaced: [] });
   });
 
   test('a descriptor that is not a folder places nothing: the path is unplaced', async () => {
     const { readRefusals } = await lib();
     const r = readRefusals([`512 inotify_add_watch(3<${hex('anon_inode:inotify')}>, ${q('src')}, IN_MODIFY) ${EACCES}`], ROOT, readsNone);
-    assert.deepEqual(r, { reads: [], writes: [], outside: [], unplaced: ['src (inotify_add_watch)'] });
+    assert.deepEqual(r, { reads: [], writes: [], outside: [], outsideFolders: [], unplaced: ['src (inotify_add_watch)'] });
   });
 
   test('a line strace writes without -o, under [pid N], is read too', async () => {
@@ -222,7 +240,7 @@ describe('refusals.mjs: what is printed', () => {
       '    refused reads (2):',
       '      secret/s.txt',
       '      src/x.css',
-      '    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp run --discover t"',
+      '    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp discover t"',
       '    lists every file the task reads, where this run may have stopped at the first.',
       '    refused writes (1):',
       '      lambda/__pycache__',
@@ -239,7 +257,7 @@ describe('refusals.mjs: what is printed', () => {
       'REFUSED  t: the task read files its globs do not declare, and the kernel refused them. No stamp written.',
       '    refused reads (1):',
       '      a.txt',
-      '    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp run --discover t"',
+      '    Add each to "inputs", or to "covered" if a hashed input pins it. "stamp discover t"',
       '    lists every file the task reads, where this run may have stopped at the first.',
     ]);
   });

@@ -2,25 +2,26 @@
 // stamp.mjs: record a slow command's passing result in git, and rerun the command only when
 // its input files change. The command is a check, or a build whose outputs the repo commits.
 //
-//   check  [task...] [--require-traced] [--require-runner=<name>]
+//   check  [task...] [--require-enforced] [--require-runner=<name>]
 //                                  Do the committed stamps still match the inputs, and the
 //                                  committed outputs still match the stamps? Cheap. Where
 //                                  no runner is named, a missing or stale stamp of a task
 //                                  whose "local" is defer, and whose outputs are the ones
 //                                  its stamp or git holds, prints DEFERRED and does not fail.
-//                                  So does its fresh untraced stamp under --require-traced.
+//                                  So does its fresh unenforced stamp under --require-enforced.
 //                                  A stamp that is not a JSON object prints UNREADABLE and
 //                                  fails, whatever "local" and STAMP_RUNNER say.
-//   run    [task...] [--force] [--no-trace] [--strict]
-//                                  Run stale tasks under a file-access trace, check that the
-//                                  declared globs cover what was read, and write stamps. A
-//                                  traced task that removes, renames, replaces or writes what
-//                                  was there before it ran, outside its "scratch" and its
-//                                  "outputs", gets none, and so does one that makes a file git
-//                                  sees outside those and its "result". A task listed before
-//                                  one whose "outputs" it reads exits 2. --strict refuses
-//                                  --no-trace. A task with "untraceable": true runs with no
-//                                  trace, with or without --strict. A named runner
+//   run    [task...] [--force] [--no-enforce] [--require-enforced]
+//                                  Run stale tasks with the kernel enforcing their globs
+//                                  (Landlock, with strace to read what it refused), and
+//                                  write stamps. A task that read a file its globs do not
+//                                  declare gets none, and so does one that changed what was
+//                                  there before it ran, outside its "scratch", its "outputs"
+//                                  and its "result". Scratch is emptied before the task runs.
+//                                  A task listed before one whose "outputs" it reads exits 2.
+//                                  Where enforcement is missing, the stamp says enforced:
+//                                  false, and --require-enforced refuses to write it. A task
+//                                  with "untraceable": true runs unenforced. A named runner
 //                                  (STAMP_RUNNER) does with a fresh stamp another runner
 //                                  wrote what the task's "ci" says: trust skips it, confirm
 //                                  (the default) reruns it and fails where an output differs,
@@ -29,6 +30,10 @@
 //                                  is skipped while its stamp is missing or stale and its
 //                                  outputs are the ones its stamp or git holds, unless the
 //                                  task is named.
+//   discover <task>                Run one task unenforced under strace, list the files it
+//                                  read that its globs do not declare and the declared ones
+//                                  it never read, and write no stamp. Exits with the task's
+//                                  exit status.
 //   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
 //                                  pass and the rerun fails, or the rerun writes an output
 //                                  that differs from the stamped one, or a task's stamp is
@@ -40,7 +45,8 @@
 //                                  a line, for a workflow to commit beside the stamps.
 //
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed.
-// Needs Node 18 or later and git. Tracing needs strace, so Linux.
+// Needs Node 18 or later and git. Enforcing needs Linux with Landlock ABI 2 or later, python3,
+// and strace 5.15 or later.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -48,12 +54,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildPolicy, enforced as underLandlock, landlockAbi } from './landlock.mjs';
+import { DISCOVER_STRACE, REFUSAL_STRACE, printDiscovery, printRefusals, readDiscovery, readRefusals } from './refusals.mjs';
 
 // The version of the hashing and coverage rules. It is part of every input hash, so raising
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
-// for: which files are hashed, how, or what the trace accepts. A release that changes none
-// of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 11;
+// for: which files are hashed, how, or what a run accepts. A release that changes none of
+// those leaves it alone, and existing stamps stay fresh. 12: the kernel enforces a task's
+// globs in place of the trace reader, and a stamp says `enforced` in place of `traced`, so
+// every stamp runs once under the new model.
+export const FORMAT = 12;
 
 // What a named runner does with a fresh stamp another runner wrote, by a task's "ci" key:
 // skip it, rerun the task and fail where an output differs, or rerun it and keep its outputs.
@@ -139,6 +149,11 @@ export function buildTask(name, t) {
   if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
   if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
   const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
+  // An enforced task may not write under .git or .stamps, so no glob may say it does.
+  for (const key of ['scratch', 'outputs']) {
+    const bad = globs[key].find((g) => !g.startsWith('!') && ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
+    if (bad !== undefined) die(`task "${name}": "${key}" may not name a path under .git or .stamps, as ${JSON.stringify(bad)} does`);
+  }
   return {
     name,
     run: t.run,
@@ -745,9 +760,199 @@ export function sameFiles(root, before, paths, exempt = () => false) {
   return out;
 }
 
-export function straceAvailable() {
+// The oldest strace that prints the folder after AT_FDCWD, which the refusal reader needs to
+// place a relative path. Its NEWS file has it in 5.15.
+export const STRACE_MIN = [5, 15];
+
+/** The installed strace's version as [major, minor], or null where it cannot be run. */
+export function straceVersion() {
+  const r = spawnSync('strace', ['-V'], { encoding: 'utf8' });
+  const m = r.status === 0 ? r.stdout.match(/version (\d+)\.(\d+)/) : null;
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+/** Whether strace is STRACE_MIN or later, on Linux, and can run `true` with `flags`, the reader's by default. */
+export function straceAvailable(flags = REFUSAL_STRACE) {
   if (process.platform !== 'linux') return false;
-  return spawnSync('strace', [...STRACE, '-o', os.devNull, 'true']).status === 0;
+  const v = straceVersion();
+  if (!v || v[0] < STRACE_MIN[0] || (v[0] === STRACE_MIN[0] && v[1] < STRACE_MIN[1])) return false;
+  return spawnSync('strace', [...flags, '-o', os.devNull, 'true']).status === 0;
+}
+
+const STRACE_NEEDED = `strace ${STRACE_MIN.join('.')} or later, with ptrace allowed`;
+
+/**
+ * What this machine lacks to enforce a task's globs, or null where it lacks nothing.
+ * STAMP_LANDLOCK_MAX_ABI makes `run` act as if the kernel's Landlock ABI were at most that,
+ * so the tests can see a machine without it.
+ */
+export function enforcementGap(env = process.env) {
+  if (process.platform !== 'linux') return 'Linux';
+  if (spawnSync('python3', ['-c', '']).status !== 0) return 'python3';
+  let abi = landlockAbi();
+  const max = Number.parseInt(env.STAMP_LANDLOCK_MAX_ABI ?? '', 10);
+  if (Number.isInteger(max)) abi = Math.min(abi, max);
+  if (abi < 1) return 'a kernel with Landlock';
+  if (abi < 2) return `Landlock ABI 2 or later, where this kernel has ${abi}`;
+  if (!straceAvailable()) return STRACE_NEEDED;
+  return null;
+}
+
+// ---------- scratch and the result, before a task's command runs ----------
+
+const hasWildcard = (g) => /[*?]/.test(g);
+// What lstat says of a path, or undefined where nothing can be there, as under a file.
+const lstatOf = (abs) => {
+  try {
+    return fs.lstatSync(abs);
+  } catch {
+    return undefined;
+  }
+};
+/** Whether the folder at `abs` is one, and no link leads to it from above. */
+const realFolder = (abs) => {
+  try {
+    return fs.lstatSync(abs).isDirectory() && fs.realpathSync(abs) === abs;
+  } catch {
+    return false;
+  }
+};
+
+/** The folders P that a task's `P/**` or `P/` globs name, with a literal P. */
+export function wholeFolders(globs) {
+  return globs.filter((g) => !g.startsWith('!'))
+    .map((g) => (g.endsWith('/') ? `${g}**` : g))
+    .filter((g) => g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))
+    .map((g) => g.slice(0, -3));
+}
+
+/**
+ * Exit 2 where a task's "scratch" matches a file git tracks, naming the task, the glob and
+ * the file: `run`, `discover` and `audit` empty scratch before the task runs.
+ */
+function refuseTrackedScratch(root, tasks) {
+  const tracked = gitRecords(root, ['ls-files', '-z']).map((raw) => raw.toString('utf8'));
+  for (const [name, task] of tasks) {
+    if (!task.scratch.length) continue;
+    const file = tracked.find((f) => !ALWAYS_IGNORED(f) && task.isScratch(f));
+    if (file === undefined) continue;
+    const glob = task.scratch.find((g) => !g.startsWith('!') && globToRe(g).test(file));
+    die(`task "${name}": its "scratch" glob ${JSON.stringify(glob)} matches ${file}, which git tracks. A task's scratch is emptied before it runs, so a scratch glob may match no tracked file`);
+  }
+}
+
+/**
+ * Removes every file the task's "scratch" globs match, links as links, then every folder under
+ * a `P/**` folder that this leaves empty. P itself stays, or is made. A file a "!" pattern
+ * leaves out stays. Nothing under .git or .stamps is touched, and no link is followed.
+ */
+export function emptyScratch(root, task) {
+  if (!task.scratch.length) return;
+  const starts = [...new Set(task.scratch.filter((g) => !g.startsWith('!')).map((g) => {
+    const lit = g.slice(0, g.search(/[*?]|$/));
+    return lit.includes('/') ? lit.slice(0, lit.lastIndexOf('/')) : '';
+  }))].sort();
+  const roots = starts.filter((d, i) => !starts.slice(0, i).some((o) => o === '' || d === o || d.startsWith(`${o}/`)));
+  const remove = (rel) => {
+    const abs = path.join(root, rel);
+    const st = lstatOf(abs);
+    if (!st) return;
+    if (st.isDirectory()) {
+      if (abs !== root && !realFolder(abs)) return;
+      let names;
+      try {
+        names = fs.readdirSync(abs);
+      } catch {
+        return; // a folder that cannot be listed holds nothing this can remove
+      }
+      for (const name of names) {
+        const child = rel ? `${rel}/${name}` : name;
+        // A nested repo's git folder is never scratch, whatever a glob such as **/logs/** matches.
+        if (!ALWAYS_IGNORED(child) && name !== '.git') remove(child);
+      }
+    } else if (task.isScratch(rel)) {
+      fs.unlinkSync(abs);
+    }
+  };
+  for (const start of roots) remove(start);
+  for (const p of wholeFolders(task.scratch)) {
+    const abs = path.join(root, p);
+    const prune = (dir) => {
+      let ents;
+      try {
+        ents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of ents) {
+        if (!e.isDirectory() || e.name === '.git') continue;
+        const sub = path.join(dir, e.name);
+        prune(sub);
+        if (fs.readdirSync(sub).length === 0) fs.rmdirSync(sub);
+      }
+    };
+    if (realFolder(abs)) prune(abs);
+    else makeFolder(root, p);
+  }
+}
+
+/** Makes the folder `rel` and those above it, and gives the ones it made, top first. Makes none through a link. */
+function makeFolder(root, rel) {
+  const made = [];
+  let have = rel;
+  while (have !== '.' && !lstatOf(path.join(root, have))) {
+    made.unshift(have);
+    have = path.posix.dirname(have);
+  }
+  if (!realFolder(have === '.' ? root : path.join(root, have))) return null;
+  for (const d of made) fs.mkdirSync(path.join(root, d));
+  return made;
+}
+
+/**
+ * Readies the repo for a task's command, wherever the script runs one: empties its scratch,
+ * makes its "result" file empty whether or not it was there, and makes empty each file its
+ * "scratch" or "outputs" names with no wildcard that is not there, so a policy can grant it.
+ * Gives `made`, the files it made, and `done()`, which removes each the task left empty, and
+ * the folders made for them where they are empty.
+ */
+function prepare(root, task) {
+  emptyScratch(root, task);
+  const made = [];
+  const folders = [];
+  const ready = (rel, empty) => {
+    const abs = path.join(root, rel);
+    const st = lstatOf(abs);
+    if (st) {
+      if (empty && st.isFile()) fs.closeSync(fs.openSync(abs, fs.constants.O_WRONLY | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW));
+      return;
+    }
+    const dirs = makeFolder(root, path.posix.dirname(rel));
+    if (dirs === null) return;
+    folders.push(...dirs);
+    fs.closeSync(fs.openSync(abs, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644));
+    // Older than any input, so a make-style build does not take the empty file for a fresh one.
+    fs.utimesSync(abs, 0, 0);
+    made.push(rel);
+  };
+  if (task.result) ready(task.result, true);
+  for (const g of [...task.scratch, ...task.outputs]) {
+    if (!g.startsWith('!') && !g.endsWith('/') && !hasWildcard(g) && !ALWAYS_IGNORED(g)) ready(g, false);
+  }
+  const done = () => {
+    for (const rel of made) {
+      const st = lstatOf(path.join(root, rel));
+      if (st?.isFile() && st.size === 0) fs.unlinkSync(path.join(root, rel));
+    }
+    for (const d of folders.reverse()) {
+      try {
+        fs.rmdirSync(path.join(root, d));
+      } catch {
+        // not empty, or gone
+      }
+    }
+  };
+  return { made, done };
 }
 
 const OPEN = new Set(['open', 'openat', 'openat2', 'creat']);
@@ -1963,7 +2168,7 @@ export const blocksStamp = (coverage, { strict }) =>
 // ---------- what run does, and what check and list say ----------
 //
 // `st` is a task's state: `state` (fresh, stale, missing, unreadable or altered), `stamp`
-// (its `runner`, `traced` and `untraceable`, or null) and `vouched`, true where each file its
+// (its `runner`, `enforced` and `untraceable`, or null) and `vouched`, true where each file its
 // outputs match is one its stamp or git holds. `vouched` is read only for a missing or stale
 // stamp of a task whose "local" is defer, where no runner is named. `ctx.runner` is the runner
 // named in STAMP_RUNNER, or 'local'. Neither function reads a file, the process or the env.
@@ -1974,45 +2179,45 @@ const leftToRunner = (task, st, runner) =>
 
 /**
  * What `run` does with a task: `{ skip: code }`, where code is DEFERRED, fresh or trust, or
- * `{ run: { trace, confirm } }`. `ctx.named` is true where the command named the task, and
- * `ctx.canTrace` where this run traces a task that can be traced. A run that confirms writes
- * no stamp where an output differs from the one the other runner stamped.
+ * `{ run: { enforce, confirm } }`. `ctx.named` is true where the command named the task, and
+ * `ctx.canEnforce` where this run enforces the globs of a task not marked untraceable. A run
+ * that confirms writes no stamp where an output differs from the one the other runner stamped.
  */
-export function plan(task, st, { runner, named, force, canTrace }) {
-  const trace = canTrace && !task.untraceable;
+export function plan(task, st, { runner, named, force, canEnforce }) {
+  const enforce = canEnforce && !task.untraceable;
   const deferred = runner === 'local' && task.local === 'defer' && !named;
   if (deferred && leftToRunner(task, st, runner)) return { skip: 'DEFERRED' };
-  if (st.state !== 'fresh') return { run: { trace, confirm: false } };
+  if (st.state !== 'fresh') return { run: { enforce, confirm: false } };
   // A fresh stamp is rerun where this environment can vouch for more than the one that wrote
-  // it: it can trace and the stamp is untraced, or it is a named runner, another runner wrote
-  // the stamp, and the task's "ci" is not trust.
+  // it: it can enforce and the stamp is unenforced, or it is a named runner, another runner
+  // wrote the stamp, and the task's "ci" is not trust.
   const foreign = runner !== 'local' && st.stamp.runner !== runner;
-  const upgrade = (trace && !st.stamp.traced) || (foreign && task.ci !== 'trust');
-  // With no task named, a deferred task is not rerun for a trace or for --force either: the
-  // named runner reruns an untraced stamp, and this machine may not be able to run it.
+  const upgrade = (enforce && !st.stamp.enforced) || (foreign && task.ci !== 'trust');
+  // With no task named, a deferred task is not rerun for enforcement or for --force either:
+  // the named runner reruns an unenforced stamp, and this machine may not be able to run it.
   if (deferred && (upgrade || force)) return { skip: 'DEFERRED' };
   if (!upgrade && !force) return { skip: foreign ? 'trust' : 'fresh' };
-  return { run: { trace, confirm: foreign && task.ci !== 'rebuild' } };
+  return { run: { enforce, confirm: foreign && task.ci !== 'rebuild' } };
 }
 
 /**
  * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, DEFERRED,
- * UNTRACED, UNTRUSTED, UNREADABLE, ALTERED, MISSING, STALE, or UNVOUCHED for a missing or
+ * UNENFORCED, UNTRUSTED, UNREADABLE, ALTERED, MISSING, STALE, or UNVOUCHED for a missing or
  * stale stamp a deferred task cannot leave, as an output is not one its stamp or git holds.
  * `ctx.requireRunner` is the runner --require-runner wants to have written a fresh stamp, or
  * null. A task whose "ci" is trust is exempt: its author's stamp is meant to stay.
  */
-export function verdict(task, st, { runner, requireTraced, requireRunner }) {
+export function verdict(task, st, { runner, requireEnforced, requireRunner }) {
   const local = runner === 'local' && task.local === 'defer';
   if (st.state === 'fresh') {
-    // A task whose config says it cannot run under a trace passes untraced. The key is in the
-    // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
+    // A task whose config says it cannot be traced runs unenforced and passes. The key is in
+    // the hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
     const untraceable = task.untraceable && st.stamp.untraceable === true;
-    const untraced = requireTraced && !st.stamp.traced && !untraceable;
-    // Where no runner is named, run leaves an untraced deferred stamp to the named runner.
-    if (untraced && !local) return { code: 'UNTRACED', ok: false };
+    const unenforced = requireEnforced && !st.stamp.enforced && !untraceable;
+    // Where no runner is named, run leaves an unenforced deferred stamp to the named runner.
+    if (unenforced && !local) return { code: 'UNENFORCED', ok: false };
     if (requireRunner && task.ci !== 'trust' && st.stamp.runner !== requireRunner) return { code: 'UNTRUSTED', ok: false };
-    return untraced ? { code: 'DEFERRED', ok: true } : { code: 'fresh', ok: true };
+    return unenforced ? { code: 'DEFERRED', ok: true } : { code: 'fresh', ok: true };
   }
   if (st.state === 'unreadable' || st.state === 'altered') return { code: st.state.toUpperCase(), ok: false };
   if (leftToRunner(task, st, runner)) return { code: 'DEFERRED', ok: true };
@@ -2023,85 +2228,159 @@ export function verdict(task, st, { runner, requireTraced, requireRunner }) {
 //
 // After `plan` says to run a task, gatherRun runs it and finds the facts, judgeRun decides the
 // outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
-// runs. After a run, the first of these that applies decides the outcome: UNLISTED, FAILED,
-// UNTRACED, refused (UNFOLLOWED or CHANGED), UNSTABLE, CHANGED (differs), UNCOVERED, DIFFERS
-// (only when confirming), NO OUTPUT, else STAMPED. Neither judgeRun nor render reads a file,
-// the process or the env.
+// runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
+// the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
+// UNSTABLE, CHANGED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED. Neither judgeRun
+// nor render reads a file, the process or the env.
 
-function execute(root, task, { trace }) {
-  const started = Date.now();
-  // The task starts in the repo's real folder, and PWD says so. A shell takes PWD for where
-  // it is, and one that names the repo through a link outside it would lead the task to use
-  // paths the trace cannot place.
-  const env = { ...process.env, PWD: root };
-  if (!trace) {
-    const r = spawnSync(task.run, { cwd: root, env, shell: true, stdio: 'inherit' });
-    return { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000, trace: null };
+/** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
+const ruled = (policy, rights) => new Set(policy.rules
+  .filter((r) => r.rights.some((x) => rights.includes(x)))
+  .map((r) => (!r.path.startsWith('/') ? r.path : r.path.startsWith(`${policy.root}/`) ? r.path.slice(policy.root.length + 1) : null))
+  .filter((p) => p !== null));
+
+/**
+ * What of the refusals the reader found counts, and how each refused write is told. The
+ * reader lists every call that failed with EACCES, EPERM or EXDEV, and some come from the
+ * kernel's ordinary rules: a declared file whose modes deny the read, and a rename across
+ * file systems, which a program then does as a copy. So a refused read of a path the policy
+ * lets the task read is dropped, and so is a refused write strictly under a folder the policy
+ * lets it write in. Gives `{ reads, unplaced, writes, notes }`: `writes` are the ones a
+ * "scratch" glob would allow, and `notes` the lines for the others.
+ */
+export function judgeRefusals(name, task, policy, refusals, exists = (abs) => fs.existsSync(abs)) {
+  const readable = ruled(policy, ['READ_FILE', 'ALL', 'ALL_FILE']);
+  const writable = ruled(policy, ['ALL', 'WRITE_FILE', 'MAKE_REG', 'MAKE_DIR', 'REMOVE_FILE', 'REMOVE_DIR']);
+  const above = (rel, set, self) => {
+    for (let p = self ? rel : path.posix.dirname(rel); p !== '.'; p = path.posix.dirname(p)) if (set.has(p)) return true;
+    return false;
+  };
+  const reads = refusals.reads.filter((f) => !above(f, readable, true));
+  const left = refusals.writes.filter((f) => !above(f, writable, false));
+  const folders = [['scratch', wholeFolders(task.scratch)], ['outputs', wholeFolders(task.outputs)]];
+  const single = (f) => (f === task.result ? '"result"' : [...task.scratch, ...task.outputs].includes(f) ? `"${task.scratch.includes(f) ? 'scratch' : 'outputs'}"` : null);
+  const notes = [];
+  const own = left.filter((f) => ALWAYS_IGNORED(f));
+  if (own.length) {
+    notes.push(`note: ${name}: an enforced task may not write under .git or .stamps, and the kernel refused these writes there.`,
+      ...listLines({ label: 'refused writes', items: own }));
   }
-  // The trace's log goes in a folder of its own, made before the tree is scanned: where the
-  // temp folder is in the repo, the folder is the run's own to write.
+  const writes = [];
+  for (const f of left) {
+    if (ALWAYS_IGNORED(f)) continue;
+    const key = folders.find(([, ps]) => ps.includes(f))?.[0];
+    if (key) {
+      notes.push(`${name}: the task tried to remove or rename the folder ${f}, which its "${key}" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf ${f}" to "find ${f} -mindepth 1 -delete".`);
+    } else if (single(f)) {
+      notes.push(`${name}: the task tried to remove or replace ${f}, which its ${single(f)} names. An enforced task may write or empty such a file in place, and may not remove it or rename another file over it. Put the file in a folder the task owns, as "result": "out/result.json" with "scratch": ["out/**"].`);
+    } else {
+      writes.push(f);
+    }
+  }
+  // A new entry directly in a folder above the repo: the policy leaves only what is beside the
+  // path from / to the repo open.
+  const root = policy.root;
+  for (const out of refusals.outside) {
+    const dir = path.dirname(out);
+    if (out === root || !root.startsWith(dir === '/' ? '/' : `${dir}/`) || exists(out)) continue;
+    if (refusals.outsideFolders.includes(out)) {
+      notes.push(`${name}: the task tried to make the folder ${out}, directly in a folder above the repo, where an enforced task may not make a new entry. Run "mkdir -p ${out}" before "stamp run".`);
+    } else {
+      notes.push(`${name}: the task tried to make ${out}, directly in a folder above the repo, where an enforced task may not make a new entry. Have it write under $TMPDIR, or in a folder made before "stamp run".`);
+    }
+  }
+  return { reads, unplaced: refusals.unplaced, writes, notes };
+}
+
+function execute(root, task, { enforce }) {
+  const started = Date.now();
+  // The task starts in the repo's real folder, and PWD says so. A shell takes PWD for where it
+  // is. git takes no optional lock, so `git status` does not try to write the index.
+  const env = { ...process.env, PWD: root, GIT_OPTIONAL_LOCKS: '0' };
+  if (!enforce) {
+    const prep = prepare(root, task);
+    try {
+      const r = spawnSync(task.run, { cwd: root, env, shell: true, stdio: 'inherit' });
+      return { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000 };
+    } finally {
+      prep.done();
+    }
+  }
+  // The tree as it stands before the run, which is compared with the tree after. That shows
+  // what Landlock does not refuse, such as a new mode or new times on a file the task may read.
+  const unlisted = [];
+  const before = scanTree(root, unlisted);
+  if (unlisted.length) return { unlisted };
+  // The run's own folder, made before the policy is built, so the helper's walk of the folders
+  // above the repo finds it and opens it to the task. The task's temporary files go in it, and
+  // Python's cache, so Python neither reads nor writes __pycache__ in the repo.
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
   try {
-    // The tree as it stands before the run. The trace is read against it, and it is compared
-    // with the tree after, which shows what the trace cannot, such as a write through a mapping.
-    const unlisted = [];
-    const before = scanTree(root, unlisted);
-    if (unlisted.length) return { unlisted };
-    // What the run itself writes: the result file, the log's folder, and a file in the repo
-    // that this command's own output goes to.
-    const own = task.result ? [task.result] : [];
-    if (tmp.startsWith(`${root}/`)) own.push(tmp.slice(root.length + 1));
-    for (const fd of [1, 2]) {
-      try {
-        const st = fs.fstatSync(fd, { bigint: true });
-        if (!st.isFile()) continue;
-        for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev) own.push(rel);
-      } catch {
-        // closed
+    const inRepo = tmp.startsWith(`${root}/`);
+    for (const d of ['tmp', 'pycache']) fs.mkdirSync(path.join(tmp, d));
+    Object.assign(env, { TMPDIR: path.join(tmp, 'tmp'), PYTHONPYCACHEPREFIX: path.join(tmp, 'pycache') });
+    const prep = prepare(root, task);
+    try {
+      const report = path.join(tmp, 'report.json');
+      const policy = buildPolicy(root, task, { report });
+      if (policy.linked.length) return { linked: policy.linked };
+      if (inRepo) policy.rules.push({ path: tmp, rights: ['ALL'] });
+      const policyPath = path.join(tmp, 'policy.json');
+      fs.writeFileSync(policyPath, JSON.stringify(policy));
+      const log = path.join(tmp, 'refused.log');
+      const r = spawnSync('strace', [...REFUSAL_STRACE, '-o', log, ...underLandlock(policyPath, ['sh', '-c', task.run])], { cwd: root, env, stdio: 'inherit' });
+      const done = { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000 };
+      if (fs.existsSync(report)) {
+        let why;
+        try {
+          why = JSON.parse(fs.readFileSync(report, 'utf8')).refused;
+        } catch {
+          why = 'the helper refused to start';
+        }
+        return { ...done, refusedToStart: why };
       }
+      const readable = ruled(policy, ['READ_FILE', 'ALL', 'ALL_FILE']);
+      const canRead = (rel) => {
+        for (let p = rel; p !== '.'; p = path.posix.dirname(p)) if (readable.has(p)) return true;
+        return false;
+      };
+      // The log sits outside the repo, where the task may write. A task that removed it, as one
+      // that clears the temporary folder does, leaves no record of what the kernel refused.
+      if (!fs.existsSync(log)) return { ...done, unread: true };
+      const refusals = readRefusals(linesOf(log), root, canRead);
+      // What the run itself may change: the result file, the run's own folder where the temp
+      // folder is in the repo, and a file in the repo that this command's own output goes to.
+      const own = task.result ? [task.result] : [];
+      if (inRepo) own.push(tmp.slice(root.length + 1));
+      for (const fd of [1, 2]) {
+        try {
+          const st = fs.fstatSync(fd, { bigint: true });
+          if (!st.isFile()) continue;
+          for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev) own.push(rel);
+        } catch {
+          // closed
+        }
+      }
+      // A task may change its outputs as it may change its scratch. A file that only gained or
+      // lost a name was not written: under Landlock the task cannot link a repo file, so
+      // another program did it.
+      const area = scratchOf([...task.scratch, ...task.outputs], before, own);
+      const differs = changedSince(root, before, area.has).filter((d) => d.what !== 'linked');
+      return { ...done, refusals, policy, differs };
+    } finally {
+      prep.done();
     }
-    const log = path.join(tmp, 'trace.log');
-    const r = spawnSync('strace', [...STRACE, '-o', log, 'sh', '-c', task.run], { cwd: root, env, stdio: 'inherit' });
-    const done = { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000 };
-    // A task may change its outputs as it may change its scratch.
-    const area = scratchOf([...task.scratch, ...task.outputs], before, own);
-    const ran = new Map();
-    const runs = (abs) => {
-      if (!ran.has(abs)) ran.set(abs, runsWith(abs));
-      return ran.get(abs);
-    };
-    let parsed;
-    try {
-      parsed = parseTrace(linesOf(log), root, before, { area, look: lookAt, runs });
-    } catch (e) {
-      // The task removed the log, or made it one that cannot be read.
-      if (!e.syscall) throw e;
-      return { ...done, untraced: e.code ?? e.message };
-    }
-    if (parsed.refused) return { ...done, trace: parsed, differs: [], before };
-    // A file from before the run that the run's own input comes from is read. One under
-    // scratch is matched by its inode, so it alone is read, not all its glob held.
-    try {
-      const st = fs.fstatSync(0, { bigint: true });
-      if (st.isFile()) for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev) parsed.reads.add(rel);
-    } catch {
-      // closed
-    }
-    // A file outside the repo that the task read may be a second name for one in it, made
-    // before the run. Where that name still holds it once the run is over, the file is read.
-    for (const rel of sameFiles(root, before, parsed.outside, area.has)) parsed.reads.add(rel);
-    return { ...done, trace: parsed, differs: settleLinked(root, before, changedSince(root, before, area.has), parsed), before };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-// Why the "result" a task names was not read, or null where it was, or it names none.
+// Why the "result" a task names was not read, or null where it was, or it names none. The file
+// is made empty before the run, so one left empty is one the task did not write.
 function resultProblem(root, task) {
   if (!task.result) return null;
   try {
-    fs.readFileSync(path.join(root, task.result));
-    return null;
+    return fs.readFileSync(path.join(root, task.result)).length === 0 ? 'the run did not write it' : null;
   } catch (e) {
     return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'the run did not write it' : `it cannot be read: ${e.message}`;
   }
@@ -2110,6 +2389,7 @@ function readResult(root, task) {
   if (!task.result) return null;
   try {
     const text = fs.readFileSync(path.join(root, task.result), 'utf8');
+    if (text === '') return null;
     try {
       return JSON.parse(text);
     } catch {
@@ -2122,87 +2402,80 @@ function readResult(root, task) {
 
 /**
  * Runs a task and finds the facts judgeRun reads: `unlisted` where the tree could not be read,
- * else `exit` and `seconds`, and then `untraced` or `refused` where the trace says so. A run
- * that exited 0 with a trace that could be read and that broke no rule adds `after`, the
- * task's snapshot, `differs`, `trace`, and the "result" the run wrote as `result` and `lost`.
- * Where its inputs held and nothing from before differs, a traced run adds the files it made
- * as `made` and the outputs it left as they were as `unwritten`. `before` is the snapshot
- * from before the run.
+ * `linked` where an undeclared file has a second name, else `exit` and `seconds`, and then
+ * `refusedToStart` where the helper would not start the task, `unread` where the task removed
+ * the record of what the kernel refused, and `refusals` from an enforced
+ * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
+ * task's snapshot, `differs`, `enforced`, and the "result" the run wrote as `result` and `lost`.
  */
-function gatherRun(tree, task, before, { trace }) {
+function gatherRun(tree, task, name, { enforce }) {
   const { root } = tree;
-  const res = execute(root, task, { trace });
+  const res = execute(root, task, { enforce });
   tree.drop();
   if (res.unlisted) return { unlisted: res.unlisted };
+  if (res.linked) return { linked: res.linked };
   const { exit, seconds } = res;
-  if (exit !== 0 || res.untraced) return { exit, seconds, untraced: res.untraced };
-  if (res.trace?.refused) return { exit, seconds, refused: res.trace.refused };
+  if (res.refusedToStart) return { exit, seconds, refusedToStart: res.refusedToStart };
+  if (res.unread) return { exit, seconds, unread: true };
+  const refusals = res.refusals ? judgeRefusals(name, task, res.policy, res.refusals) : null;
+  if (exit !== 0 || refusals?.reads.length || refusals?.unplaced.length) return { exit, seconds, refusals };
   const after = snapshot(root, task, process.env, tree);
-  const facts = { exit, seconds, after, differs: res.differs ?? [], trace: res.trace, made: [], unwritten: [] };
-  if (after.inputHash === before.inputHash && facts.differs.length === 0 && res.trace) {
-    // The files git sees now that were not there before the run: what the run made.
-    facts.made = tree.files()
-      .filter((f) => !ALWAYS_IGNORED(f.path) && !res.before.has(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
-      .map((f) => f.path);
-    // An output from before the run that is as it was: an earlier build may have left it.
-    const kept = new Map([...res.before].filter(([f]) => Object.hasOwn(after.outputs, f)));
-    const touched = new Set(changedSince(root, kept).map((d) => d.path));
-    facts.unwritten = [...kept.keys()].filter((f) => !touched.has(f));
-  }
-  facts.result = readResult(root, task);
-  facts.lost = resultProblem(root, task);
-  return facts;
+  return {
+    exit,
+    seconds,
+    refusals,
+    after,
+    differs: res.differs ?? [],
+    enforced: enforce,
+    result: readResult(root, task),
+    lost: resultProblem(root, task),
+  };
 }
 
 /**
  * What run makes of a task it ran, from the facts gatherRun found or `{ blocked }`, the inputs
  * of the task that hold outputs of a task that got no stamp in this run, as [task, file] pairs.
- * `ctx` holds the task's `name` and `task`, `strict`, `confirm`, the `runner`, `today` as
- * YYYY-MM-DD, and `before`, the task's state before the run. Returns `{ code, lists, stamp }`
- * and what render needs besides: `lists` print after the outcome's line and `coverage` before
- * it, and `stamp` is the stamp to write, or null where none is written.
+ * `ctx` holds the task's `name` and `task`, `confirm`, the `runner`, `today` as YYYY-MM-DD, and
+ * `before`, the task's state before the run. Returns `{ code, lists, notes, stamp }` and what
+ * render needs besides: `notes` print before the outcome's line and `lists` after it, and
+ * `stamp` is the stamp to write, or null where none is written.
  */
-export function judgeRun(facts, { name, task, strict, confirm, runner, today, before }) {
-  const out = (code, more = {}) => ({ code, name, lists: [], coverage: [], stamp: null, ...more });
+export function judgeRun(facts, { name, task, confirm, runner, today, before }) {
+  const refusals = facts.refusals ?? null;
+  const notes = refusals ? [
+    ...refusals.notes,
+    ...(refusals.writes.length && !refusals.reads.length && !refusals.unplaced.length ? [
+      `note: ${name}: the kernel refused these writes, and the task went on. A "scratch" glob that names them would allow them.`,
+      ...listLines({ label: 'refused writes', items: refusals.writes }),
+    ] : []),
+  ] : [];
+  const out = (code, more = {}) => ({ code, name, lists: [], notes, stamp: null, ...more });
   if (facts.blocked?.length) {
     const from = [...new Set(facts.blocked.map(([other]) => other))];
     return out('BLOCKED', { from, lists: [{ label: 'inputs', items: facts.blocked.map(([, f]) => f) }] });
   }
   if (facts.unlisted) return out('UNLISTED', { lists: [{ label: 'folders', items: facts.unlisted }] });
-  if (facts.exit !== 0) return out('FAILED', { exit: facts.exit });
-  if (facts.untraced) return out('UNTRACED', { why: facts.untraced });
-  // The first call that broke the rule says more than an input that changed, so it comes first.
-  if (facts.refused) {
-    const unfollowed = facts.refused.why === 'remounted' || facts.refused.why === 'unfollowed';
-    return out(unfollowed ? 'UNFOLLOWED' : 'CHANGED', { refused: facts.refused });
-  }
+  if (facts.linked) return out('LINKED', { lists: [{ label: 'files', items: facts.linked }] });
+  if (facts.refusedToStart) return out('REFUSED', { why: facts.refusedToStart });
+  if (facts.unread) return out('REFUSED', { unread: true });
+  const read = refusals && (refusals.reads.length > 0 || refusals.unplaced.length > 0);
+  if (facts.exit !== 0) return out('FAILED', { exit: facts.exit, refusals: read ? refusals : null });
+  if (read) return out('REFUSED', { refusals });
   const { after } = facts;
   if (after.inputHash !== before.snap.inputHash) {
     const drift = describeDrift({ files: shorten(before.snap.files), tools: before.snap.tools }, after, task);
     return out('UNSTABLE', { lists: [{ label: 'drift', items: drift }] });
   }
   if (facts.differs?.length) return out('CHANGED', { lists: [{ label: 'differs', items: facts.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`) }] });
-  let coverage = [];
-  if (facts.trace) {
-    const cov = checkCoverage(task, after.files, facts.trace, { made: facts.made });
-    coverage = [
-      { label: 'READ BUT NOT DECLARED: add to "inputs", or to "covered" if a hashed input pins them', items: cov.undeclared },
-      { label: 'MADE BUT NOT DECLARED: add to "outputs" where the repo commits them, or to "scratch", or have git ignore them', items: cov.unlisted },
-      { label: `${strict ? 'PROBED' : 'probed'} but absent and outside the globs: creating one could change the result unnoticed`, items: cov.probes },
-      { label: 'declared but never read: narrower "inputs" would avoid needless reruns', items: cov.unused, max: 8 },
-      { label: 'matched by "outputs" and not written by this run: delete one an earlier build left behind', items: facts.unwritten, max: 8 },
-    ];
-    if (blocksStamp(cov, { strict })) return out('UNCOVERED', { coverage });
-  }
   if (confirm && after.outputHash !== (before.stamp.outputHash ?? null)) {
-    return out('DIFFERS', { coverage, runner: before.stamp.runner, lists: [{ label: 'outputs', items: fileDrift(before.stamp.outputs, after.outputs) }] });
+    return out('DIFFERS', { runner: before.stamp.runner, lists: [{ label: 'outputs', items: fileDrift(before.stamp.outputs, after.outputs) }] });
   }
-  if (after.outputHash !== null && Object.keys(after.outputs).length === 0) return out('NO OUTPUT', { coverage });
+  if (after.outputHash !== null && Object.keys(after.outputs).length === 0) return out('NO OUTPUT');
   const stamp = {
     task: name,
     format: FORMAT,
     inputHash: after.inputHash,
-    traced: Boolean(facts.trace),
+    enforced: Boolean(facts.enforced),
     ...(task.untraceable && { untraceable: true }),
     runner,
     passedAt: today,
@@ -2214,53 +2487,30 @@ export function judgeRun(facts, { name, task, strict, confirm, runner, today, be
     files: shorten(after.files),
   };
   if (after.outputHash !== null) Object.assign(stamp, { outputHash: after.outputHash, outputs: shorten(after.outputs) });
-  return out('STAMPED', { coverage, stamp, lost: facts.lost, resultPath: task.result });
+  return out('STAMPED', { stamp, lost: facts.lost, resultPath: task.result });
 }
 
-const RULE = [
-  '    A traced task may make new files anywhere. It may not remove, rename, replace, write or hard link what',
-  '    was there before it ran, or change its mode or times. Name what it rewrites under "scratch". A name',
-  '    may leave there only for outside the repo, and may not come back into the repo outside scratch.',
-];
-
-/** The lines `run` prints for what judgeRun made of a run. */
+/** The lines `run` prints for what judgeRun made of a run: its notes, then the outcome. */
 export function render(r) {
   const { code, name } = r;
-  const lines = r.coverage.flatMap(listLines);
+  const lines = [...r.notes];
   const lists = () => r.lists.flatMap(listLines);
+  // A refused read where the task failed prints the reader's lines after FAILED, as they say why.
+  const refused = () => (r.refusals ? printRefusals(name, { reads: r.refusals.reads, writes: r.refusals.writes, unplaced: r.refusals.unplaced }) : []);
   if (code === 'BLOCKED') {
     lines.push(`BLOCKED  ${name}: its inputs hold outputs of ${r.from.join(', ')}, which got no stamp in this run. Not run, and no stamp written.`, ...lists());
   } else if (code === 'UNLISTED') {
     lines.push(`UNLISTED ${name}: a folder could not be listed, so what it holds is not known. The task was not run, and no stamp is written.`, ...lists());
+  } else if (code === 'LINKED') {
+    lines.push(`LINKED   ${name}: these files have a second name, which the task could read unseen. Declare them, or remove the other name. Not run, and no stamp written.`, ...lists());
   } else if (code === 'FAILED') {
-    lines.push(`FAILED   ${name}  (exit ${r.exit}). No stamp written.`);
-  } else if (code === 'UNTRACED') {
-    lines.push(`UNTRACED ${name}: the trace of the run could not be read (${r.why}). No stamp written.`);
-  } else if (r.refused) {
-    const { why, path: at, call } = r.refused;
-    if (why === 'remounted') {
-      lines.push(
-        `UNFOLLOWED ${name}: the task changed what its paths lead to (${call}). No stamp written.`,
-        '    A mount, a change of root and a move to another mount namespace each change which file a path',
-        '    names, and the trace does not show how. A task that needs one has to be marked "untraceable".',
-      );
-    } else if (why === 'unfollowed') {
-      lines.push(
-        `UNFOLLOWED ${name}: the trace does not show where a path the task used leads, at ${at} (${call}). No stamp written.`,
-        '    The call used or changed a name the trace cannot place: one outside the repo, or brought in from',
-        '    there, that the task then removed, renamed or replaced, one in the repo that a program outside the',
-        '    trace made, one under /proc/<pid>/fd or /dev/fd, or one that another call was changing at the same',
-        '    time. What the task read is not known.',
-      );
-    } else {
-      if (why === 'moved out') {
-        lines.push(`CHANGED  ${name}: the task ${call.startsWith('link') ? 'linked' : 'moved'} ${at} out of its scratch (${call}). No stamp written.`);
-      } else {
-        const did = why === 'hard linked' ? 'made a hard link to' : why;
-        lines.push(`CHANGED  ${name}: the task ${did} ${at}, which was there before the run (${call}). No stamp written.`);
-      }
-      lines.push(...RULE);
-    }
+    lines.push(`FAILED   ${name}  (exit ${r.exit}). No stamp written.`, ...refused());
+  } else if (code === 'REFUSED' && r.unread) {
+    lines.push(`REFUSED  ${name}: the record of what the kernel refused is gone, as when the task removes files from the temporary folder it runs in, so what it read is not known. No stamp written.`);
+  } else if (code === 'REFUSED' && r.why) {
+    lines.push(`REFUSED  ${name}: ${r.why}. Not run, and no stamp written.`);
+  } else if (code === 'REFUSED') {
+    lines.push(...refused());
   } else if (code === 'UNSTABLE') {
     lines.push(
       `UNSTABLE ${name}: its inputs changed during the run. No stamp written.`,
@@ -2272,13 +2522,10 @@ export function render(r) {
     lines.push(
       `CHANGED  ${name}: what was there before the run differs after it. No stamp written.`,
       ...lists(),
-      '    The trace shows no call by the task that did this. It may be a write through a mapping, a new mode',
-      '    or new times, another name for the file that the task made and removed, or another program writing',
-      '    in the repo while the task ran.',
-      ...RULE,
+      '    An enforced task may write only under its "scratch" and "outputs" and its "result", but it can still',
+      '    change the mode or times of a file it may read, as chmod and touch do, and another program may write',
+      '    in the repo while the task runs. Leave the inputs as they are, and stop any such program.',
     );
-  } else if (code === 'UNCOVERED') {
-    lines.push(`UNCOVERED ${name}: the task passed, and its globs do not cover what it read and made. No stamp written.`);
   } else if (code === 'DIFFERS') {
     lines.push(
       `DIFFERS  ${name}: the rerun wrote outputs that differ from the ones runner "${r.runner}" stamped. No stamp written.`,
@@ -2291,7 +2538,7 @@ export function render(r) {
     lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
   } else {
     const { stamp } = r;
-    const how = stamp.traced ? 'traced' : stamp.untraceable ? 'untraced, as its config says it cannot be traced' : 'untraced';
+    const how = stamp.enforced ? 'enforced' : stamp.untraceable ? 'unenforced, as its config says it cannot be traced' : 'unenforced';
     const wrote = stamp.outputs === undefined ? '' : `${Object.keys(stamp.outputs).length} outputs, `;
     lines.push(`STAMPED  ${name}  (${Object.keys(stamp.files).length} files, ${wrote}${how}, ${stamp.seconds}s)`);
     if (r.lost) lines.push(`note: ${name} names "${r.resultPath}" as its "result", and ${r.lost}. The stamp holds null.`);
@@ -2399,15 +2646,15 @@ function cli(root, argv, { runner }) {
     for (const [name, task] of tasks) {
       const st = judged(task, stateOf(name, task));
       const { state, snap, stamp, off } = st;
-      const { code, ok } = verdict(task, st, { runner, requireTraced: flags.has('--require-traced'), requireRunner });
+      const { code, ok } = verdict(task, st, { runner, requireEnforced: flags.has('--require-enforced'), requireRunner });
       if (!ok) bad++;
-      if (code === 'UNTRACED') {
-        console.log(`UNTRACED ${name}  (the stamp was written without a file-access trace)`);
+      if (code === 'UNENFORCED') {
+        console.log(`UNENFORCED ${name}  (the stamp was written by a run that did not enforce the task's globs)`);
       } else if (code === 'UNTRUSTED') {
         const by = stamp.runner === undefined ? 'the stamp names no runner' : `runner "${stamp.runner}" wrote the stamp`;
         console.log(`UNTRUSTED ${name}  (${by}, not "${requireRunner}")`);
       } else if (code === 'fresh') {
-        const mark = !stamp.traced && task.untraceable && stamp.untraceable === true ? ', UNTRACEABLE: no trace checked its inputs' : '';
+        const mark = !stamp.enforced && task.untraceable && stamp.untraceable === true ? ', UNTRACEABLE: nothing enforced its globs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
       } else if (code === 'UNREADABLE') {
         // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
@@ -2417,7 +2664,7 @@ function cli(root, argv, { runner }) {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
       } else if (code === 'DEFERRED' && state === 'fresh') {
-        console.log(`DEFERRED ${name}  (fresh and untraced: ${DEFERS})`);
+        console.log(`DEFERRED ${name}  (fresh and unenforced: ${DEFERS})`);
       } else {
         if (code === 'DEFERRED') {
           console.log(`DEFERRED ${name}  (${state}: ${DEFERS})`);
@@ -2437,16 +2684,17 @@ function cli(root, argv, { runner }) {
 
   // A task named on the command line runs whatever its "local" says.
   const run = (tasks, flags, named) => {
-    const strict = flags.has('--strict');
-    if (strict && flags.has('--no-trace')) die('--strict refuses to stamp an untraced run, so it cannot take --no-trace');
-    // A task whose config says it cannot run under a trace runs without one, whatever the
-    // flags, so only the other tasks need strace.
-    const traceable = tasks.filter(([, task]) => !task.untraceable);
-    const canTrace = !flags.has('--no-trace') && traceable.length > 0 && straceAvailable();
-    if (!canTrace && !flags.has('--no-trace') && traceable.length > 0) {
-      const msg = 'strace is unavailable (it needs strace 5.9 or later, on Linux with ptrace allowed)';
-      if (strict) die(`${msg}, and --strict refuses to stamp an untraced run`);
-      console.log(`note: ${msg}. Stamps will be marked untraced.\n`);
+    const requireEnforced = flags.has('--require-enforced');
+    if (requireEnforced && flags.has('--no-enforce')) die('--require-enforced refuses to stamp a run that was not enforced, so it cannot take --no-enforce');
+    // A task whose config says it cannot be traced runs unenforced, whatever the flags, so only
+    // the other tasks need what enforcement needs.
+    const enforceable = tasks.filter(([, task]) => !task.untraceable);
+    const gap = !flags.has('--no-enforce') && enforceable.length > 0 ? enforcementGap() : null;
+    const canEnforce = !flags.has('--no-enforce') && enforceable.length > 0 && gap === null;
+    if (gap) {
+      const msg = `enforcing a task's globs needs ${gap}, and this machine lacks it`;
+      if (requireEnforced) die(`${msg}, and --require-enforced refuses to stamp a run that was not enforced`);
+      console.log(`note: ${msg}. Tasks run unenforced, and their stamps say so.\n`);
     }
     const SKIPPED = 'skipped';
     const STUCK = 'stuck'; // a deferred task that fails the run and blocks no other
@@ -2462,7 +2710,7 @@ function cli(root, argv, { runner }) {
       };
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
       const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before, named);
-      const p = plan(task, st, { runner, named, force, canTrace });
+      const p = plan(task, st, { runner, named, force, canEnforce });
       // No stamp could be written over a stamp that cannot be read at all, so no runner can fix
       // it, and the run fails. A deferred task left its outputs as git holds them, so it blocks
       // no task that reads them.
@@ -2490,7 +2738,7 @@ function cli(root, argv, { runner }) {
       // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
       // stamp where an output the rerun wrote differs from the stamped one, unless the task says
       // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
-      const { trace, confirm } = p.run;
+      const { enforce, confirm } = p.run;
       // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
       // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
       // does not run. A later run runs it once the other task has a stamp.
@@ -2503,15 +2751,15 @@ function cli(root, argv, { runner }) {
         facts = { blocked };
       } else {
         const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
-        console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
+        console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run unenforced, as its config says)' : ''}${why}`);
         executed = true;
-        facts = gatherRun(tree, task, before.snap, { trace });
+        facts = gatherRun(tree, task, name, { enforce });
       }
       const today = new Date().toISOString().slice(0, 10);
-      const result = judgeRun(facts, { name, task, strict, confirm, runner, today, before });
-      // The coverage lists print before the stamp is written, and the outcome's line after it.
+      const result = judgeRun(facts, { name, task, confirm, runner, today, before });
+      // The notes print before the stamp is written, and the outcome's lines after it.
       const lines = render(result);
-      const shown = result.coverage.flatMap(listLines).length;
+      const shown = result.notes.length;
       for (const line of lines.slice(0, shown)) console.log(line);
       if (result.stamp) {
         fs.mkdirSync(stampsDir, { recursive: true });
@@ -2564,7 +2812,7 @@ function cli(root, argv, { runner }) {
         continue;
       }
       console.log(`AUDIT    ${name}: ${task.run}`);
-      const res = execute(root, task, { trace: false });
+      const res = execute(root, task, { enforce: false });
       tree.drop();
       if (res.exit !== 0) {
         console.log(`DISAGREE ${name}: the stamp says pass, and the rerun exited ${res.exit}.`);
@@ -2591,10 +2839,10 @@ function cli(root, argv, { runner }) {
     for (const [name, task] of tasks) {
       const st = judged(task, stateOf(name, task));
       const { snap, stamp } = st;
-      const { code } = verdict(task, st, { runner, requireTraced: false, requireRunner: null });
+      const { code } = verdict(task, st, { runner, requireEnforced: false, requireRunner: null });
       const state = code === 'DEFERRED' ? 'deferred' : st.state;
       const extra = stamp
-        ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}`
+        ? `${stamp.enforced ? 'enforced' : stamp.untraceable ? 'untraceable' : 'unenforced'}, passed ${stamp.passedAt}`
         : st.state === 'unreadable' ? unreadableLine(name, st.why) : 'never stamped';
       console.log(`${state.padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
     }
@@ -2613,25 +2861,71 @@ function cli(root, argv, { runner }) {
     return 0;
   };
 
+  // Runs one task unenforced under a trace, prints which repo files it read that its globs do
+  // not declare and which declared ones it never read, and writes no stamp. It exits with the
+  // task's exit status.
+  const discover = (tasks) => {
+    if (!straceAvailable(DISCOVER_STRACE)) die(`discover needs ${STRACE_NEEDED}, on Linux, and this machine lacks it`);
+    const [[name, task]] = tasks;
+    console.log(`RUN      ${name}: ${task.run}  (discover: unenforced, and no stamp written)`);
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
+    try {
+      // As an enforced run does: temporary files and Python's caches outside the repo.
+      fs.mkdirSync(path.join(tmp, 'tmp'));
+      const env = { ...process.env, PWD: root, GIT_OPTIONAL_LOCKS: '0', TMPDIR: path.join(tmp, 'tmp'), PYTHONPYCACHEPREFIX: path.join(tmp, 'pycache') };
+      const prep = prepare(root, task);
+      let r;
+      try {
+        const log = path.join(tmp, 'discover.log');
+        r = spawnSync('strace', [...DISCOVER_STRACE, '-o', log, 'sh', '-c', task.run], { cwd: root, env, stdio: 'inherit' });
+        tree.drop();
+        const files = readDiscovery(linesOf(log), root).filter((f) => {
+          const st = lstatOf(path.join(root, f));
+          return st && !st.isDirectory();
+        });
+        const snap = snapshot(root, task, process.env, tree);
+        const isDeclared = (f) => task.isInput(f) || task.isCovered(f) || task.isScratch(f) || task.isOutput(f) || f === task.result;
+        for (const line of printDiscovery(name, files, isDeclared, Object.keys(snap.files))) console.log(line);
+      } finally {
+        prep.done();
+      }
+      return r.status ?? 1;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
   // Each command's flags. A flag that takes a value is written --flag=value.
   const FLAGS = {
-    check: { '--require-traced': false, '--require-runner': true },
-    run: { '--force': false, '--no-trace': false, '--strict': false },
+    check: { '--require-enforced': false, '--require-runner': true },
+    run: { '--force': false, '--no-enforce': false, '--require-enforced': false },
     audit: {},
     list: {},
     outputs: { '--nul': false },
+    discover: {},
+  };
+  // Flags a command took once, and the one that replaced each.
+  const RENAMED = {
+    check: {
+      '--require-author': 'use --require-runner=<name>, which reads the runner the stamp names',
+      '--require-traced': 'use --require-enforced, which refuses a stamp from a run that did not enforce the task\'s globs',
+    },
+    run: {
+      '--no-trace': 'use --no-enforce',
+      '--strict': 'use --require-enforced, which refuses to stamp a run that was not enforced',
+    },
   };
   const [cmd, ...rest] = argv;
-  const commands = { check, run, audit, list, outputs };
+  const commands = { check, run, audit, list, outputs, discover };
   if (!Object.hasOwn(commands, cmd)) {
-    console.error('usage: stamp.mjs <check|run|audit|list|outputs> [task...] [--force] [--no-trace] [--strict] [--require-traced] [--require-runner=<name>] [--nul]');
+    console.error('usage: stamp.mjs <check|run|audit|list|outputs|discover> [task...] [--force] [--no-enforce] [--require-enforced] [--require-runner=<name>] [--nul]');
     return 2;
   }
   const flags = new Map();
   for (const a of rest.filter((x) => x.startsWith('--'))) {
     const eq = a.indexOf('=');
     const flag = eq < 0 ? a : a.slice(0, eq);
-    if (cmd === 'check' && flag === '--require-author') die('check no longer takes --require-author: use --require-runner=<name>, which reads the runner the stamp names');
+    if (RENAMED[cmd]?.[flag]) die(`${cmd} no longer takes ${flag}: ${RENAMED[cmd][flag]}`);
     const takesValue = FLAGS[cmd][flag];
     if (takesValue === undefined) die(`${cmd} does not take ${a}`);
     if (takesValue && (eq < 0 || eq === a.length - 1)) die(`${flag} needs a value: ${flag}=<value>`);
@@ -2639,11 +2933,13 @@ function cli(root, argv, { runner }) {
     flags.set(flag, takesValue ? a.slice(eq + 1) : true);
   }
   const names = rest.filter((a) => !a.startsWith('--'));
+  if (cmd === 'discover' && names.length !== 1) die('discover takes exactly one task name, and no flag');
   const all = loadTasks(root);
   for (const n of names) if (!Object.hasOwn(all, n)) die(`unknown task "${n}"`);
   // Named tasks run and are checked in the order the config lists them, each once.
   const selected = Object.entries(all).filter(([n]) => names.length === 0 || names.includes(n));
   if (cmd === 'run' || cmd === 'check') refuseClashes(tree, all, { order: cmd === 'run' });
+  if (cmd === 'run' || cmd === 'audit' || cmd === 'discover') refuseTrackedScratch(root, selected);
   return commands[cmd](selected, flags, names.length > 0);
 }
 

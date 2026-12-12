@@ -112,8 +112,6 @@ def check_descriptors(root, rules):
         if not link.startswith(root + '/'):
             continue
         rel = link[len(root) + 1:]
-        if rel.split('/')[0] in ('.git', '.stamps'):
-            continue
         if fd != 0:
             with open(f'/proc/self/fdinfo/{fd}') as f:
                 flags = next(int(line.split()[1], 8) for line in f if line.startswith('flags:'))

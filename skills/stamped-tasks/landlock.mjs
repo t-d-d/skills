@@ -1,6 +1,6 @@
 // The Landlock runner's two halves: buildPolicy says which repo paths a task may reach and how,
 // and landlock.py, beside this file, applies that as a Landlock ruleset and execs the task.
-// Nothing in stamp.mjs calls them yet.
+// stamp.mjs runs a task with them.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,9 +30,35 @@ const decode = (buf) => {
   try {
     return utf8.decode(buf);
   } catch {
-    return null; // not UTF-8: out of scope here, and left to the caller
+    return null;
   }
 };
+/**
+ * A name's bytes as text, each byte that is not part of valid UTF-8 as U+DC80 to U+DCFF.
+ * Python's surrogateescape reads the policy's JSON back into the same bytes, so the helper
+ * opens the name that is there. A glob still matches such a name, as stamp.mjs hashes it.
+ */
+const escaped = (buf) => {
+  let out = '';
+  for (let i = 0; i < buf.length; ) {
+    const b = buf[i];
+    const n = b < 0x80 ? 1 : b >= 0xc2 && b < 0xe0 ? 2 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xf0 && b < 0xf5 ? 4 : 0;
+    const piece = n && i + n <= buf.length ? decode(buf.subarray(i, i + n)) : null;
+    if (piece === null) {
+      out += String.fromCharCode(0xdc00 + b);
+      i += 1;
+    } else {
+      out += piece;
+      i += n;
+    }
+  }
+  return out;
+};
+/** The bytes `escaped` read, back from its text. */
+const unescaped = (text) => Buffer.concat([...text].map((c) => {
+  const u = c.charCodeAt(0);
+  return c.length === 1 && u >= 0xdc80 && u <= 0xdcff ? Buffer.from([u - 0xdc00]) : Buffer.from(c);
+}));
 const literal = (g) => !/[*?[]/.test(g);
 const under = (f, dirs) => dirs.some((d) => f === d || f.startsWith(`${d}/`));
 
@@ -49,7 +75,11 @@ function wholeFolders(globs) {
     if (!g.endsWith('/**')) continue;
     const p = g.slice(0, -3);
     if (!p || !literal(p)) continue;
-    if (excl.some((e) => e === p || e.startsWith(`${p}/`) || !literal(e))) continue;
+    // An exclusion can name a path under P where its literal start and P's path overlap.
+    if (excl.some((e) => {
+      const start = e.slice(0, e.search(/[*?[]|$/));
+      return start.startsWith(`${p}/`) || `${p}/`.startsWith(start) || start === p;
+    })) continue;
     out.push(p);
   }
   return out;
@@ -79,7 +109,12 @@ export function buildPolicy(root0, task, { report }) {
 
   // A folder rule lands on the folder a path names, so none goes through a link in the repo,
   // where it would grant the link's target.
-  const real = (abs) => fs.realpathSync(abs) === abs;
+  const real = (abs) => {
+    const b = Buffer.isBuffer(abs) ? abs : Buffer.from(abs);
+    return fs.realpathSync(b, { encoding: 'buffer' }).equals(b);
+  };
+  // Where a repo path, as `escaped` gives it, is on disk.
+  const at = (f) => Buffer.concat([Buffer.from(`${root}/`), unescaped(f)]);
   const coveredDirs = wholeFolders(covered).filter((p) => isFolder(path.join(root, p)) && real(path.join(root, p)));
   const writableDirs = [];
   for (const p of wholeFolders(writable)) {
@@ -101,8 +136,9 @@ export function buildPolicy(root0, task, { report }) {
   const rules = [{ path: '/', rights: ['READ_DIR'] }];
   for (const d of coveredDirs) rules.push({ path: d, rights: [...READ, 'READ_DIR'] });
   for (const d of writableDirs) rules.push({ path: d, rights: ['ALL'] });
-  rules.push({ path: '.git', rights: ['ALL'] });
-  if (fs.existsSync(path.join(root, '.stamps'))) rules.push({ path: '.stamps', rights: ['ALL'] });
+  // The task may read git's folder, so git can say what it holds, and may not write it. A
+  // stamp is like any file the globs do not declare, so .stamps gets no rule.
+  rules.push({ path: '.git', rights: [...READ, 'READ_DIR'] });
 
   const skipped = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/')
     || under(f, readDirs) || under(f, writableDirs);
@@ -115,10 +151,13 @@ export function buildPolicy(root0, task, { report }) {
     ruled.add(f);
   };
 
+  // Whether the folder of repo path `f` is one, with no link on the way to it.
   const realFolders = new Map();
-  const realFolder = (abs) => {
-    if (!realFolders.has(abs)) realFolders.set(abs, real(abs));
-    return realFolders.get(abs);
+  const realFolder = (f) => {
+    const dir = path.posix.dirname(f);
+    if (dir === '.') return true;
+    if (!realFolders.has(dir)) realFolders.set(dir, real(at(dir)));
+    return realFolders.get(dir);
   };
 
   // Files git sees.
@@ -127,17 +166,15 @@ export function buildPolicy(root0, task, { report }) {
   let start = 0;
   for (let i = 0; i < listed.length; i++) {
     if (listed[i] !== 0) continue;
-    const f = decode(listed.subarray(start, i));
+    const f = escaped(listed.subarray(start, i));
     start = i + 1;
-    if (f === null) continue;
     visible.add(f);
     if (skipped(f)) continue;
-    const abs = path.join(root, f);
-    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
     // A link gets no rule, so its target has to be declared itself. A folder git lists, such as
     // a nested repo, is walked below like an ignored one. A path whose folder is now a link
     // would land on the link's target.
-    if (!st || st.isSymbolicLink() || st.isDirectory() || !realFolder(path.dirname(abs))) continue;
+    if (!st || st.isSymbolicLink() || st.isDirectory() || !realFolder(f)) continue;
     grant(f, false);
   }
 
@@ -146,13 +183,12 @@ export function buildPolicy(root0, task, { report }) {
   (function walk(rel) {
     let ents;
     try {
-      ents = fs.readdirSync(path.join(root, rel), { withFileTypes: true, encoding: 'buffer' });
+      ents = fs.readdirSync(rel ? at(rel) : root, { withFileTypes: true, encoding: 'buffer' });
     } catch {
       return;
     }
     for (const e of ents) {
-      const name = decode(e.name);
-      if (name === null) continue;
+      const name = escaped(e.name);
       const f = rel ? `${rel}/${name}` : name;
       if (skipped(f)) continue;
       if (e.isDirectory()) {
@@ -162,8 +198,8 @@ export function buildPolicy(root0, task, { report }) {
       if (e.isSymbolicLink()) continue;
       if (!visible.has(f)) grant(f, true);
       if (ruled.has(f)) continue;
-      const st = fs.lstatSync(path.join(root, f), { throwIfNoEntry: false });
-      if (st && st.nlink > 1) linked.push(f);
+      const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
+      if (st && st.nlink > 1) linked.push(unescaped(f).toString('utf8'));
     }
   })('');
 

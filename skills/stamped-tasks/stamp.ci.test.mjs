@@ -11,21 +11,21 @@ import { SCRIPT, lib, tempDir, NO_SIGN, git, write, config, makeRepo, stamp, sta
 describe('stamp.mjs: who wrote the stamp', () => {
   const stamped = () => {
     const repo = makeRepo({ t: PASS });
-    stamp(repo, ['run', '--no-trace']);
+    stamp(repo, ['run', '--no-enforce']);
     return repo;
   };
 
-  test('check --require-traced rejects a stamp written without a trace', () => {
+  test('check --require-enforced rejects a stamp from a run that was not enforced', () => {
     const repo = stamped();
-    assert.equal(stampOf(repo, 't').traced, false);
-    const r = stamp(repo, ['check', '--require-traced']);
+    assert.equal(stampOf(repo, 't').enforced, false);
+    const r = stamp(repo, ['check', '--require-enforced']);
     assert.equal(r.status, 1);
-    assert.match(r.out, /UNTRACED\s+t/);
+    assert.match(r.out, /UNENFORCED\s+t/);
   });
 
   test('check --require-runner accepts a stamp the named runner wrote', () => {
     const repo = makeRepo({ t: PASS });
-    stamp(repo, ['run', '--no-trace'], { STAMP_RUNNER: 'ci' });
+    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
     const r = stamp(repo, ['check', '--require-runner=ci']);
     assert.equal(r.status, 0, r.out);
   });
@@ -50,7 +50,7 @@ describe('stamp.mjs: who wrote the stamp', () => {
 
   test('it passes the stamp of a task whose "ci" is trust, whoever wrote it', () => {
     const repo = makeRepo({ t: { ...PASS, ci: 'trust' } });
-    stamp(repo, ['run', '--no-trace']);
+    stamp(repo, ['run', '--no-enforce']);
     const r = stamp(repo, ['check', '--require-runner=ci']);
     assert.equal(r.status, 0, r.out);
   });
@@ -65,12 +65,12 @@ describe('stamp.mjs: who wrote the stamp', () => {
 
   test('a named runner reruns a fresh stamp another runner wrote, and records its own name', () => {
     const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'] } });
-    stamp(repo, ['run', '--no-trace']);
+    stamp(repo, ['run', '--no-enforce']);
     assert.equal(stampOf(repo, 't').runner, 'local');
-    stamp(repo, ['run', '--no-trace'], { STAMP_RUNNER: 'ci' });
+    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
     assert.equal(stampOf(repo, 't').runner, 'ci');
     assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n');
-    stamp(repo, ['run', '--no-trace'], { STAMP_RUNNER: 'ci' });
+    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
     assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n', 'its own stamp is fresh, so it does not run again');
   });
 });
@@ -78,16 +78,16 @@ describe('stamp.mjs: who wrote the stamp', () => {
 // A named runner that meets a fresh stamp another runner wrote does what the task's "ci" says:
 // skip it, rerun and fail where an output differs, or rerun and keep what the rerun wrote.
 describe('stamp.mjs: what a named runner does with a stamp another runner wrote', async () => {
-  const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
+  const { enforcementGap } = await lib().catch(() => ({ enforcementGap: () => 'the script' }));
   // A build whose output says who ran it, so a runner can be made to write different bytes.
   const WHO = { run: 'mkdir -p out && { tr a-z A-Z < src/a.txt; printf %s "$WHO"; } > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] };
   const withCi = (ci) => (ci === undefined ? { ...WHO } : { ...WHO, ci });
-  const ci = (repo, who = '', args = ['run', '--no-trace']) => stamp(repo, args, { STAMP_RUNNER: 'ci', WHO: who });
+  const ci = (repo, who = '', args = ['run', '--no-enforce']) => stamp(repo, args, { STAMP_RUNNER: 'ci', WHO: who });
   const stampText = (repo) => readFileSync(join(repo, '.stamps', 't.json'), 'utf-8');
   /** A repo with task t, stamped by the local runner. */
   const stampedLocally = (value, files = {}) => {
     const repo = makeRepo({ t: withCi(value) }, files);
-    const r = stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['run', '--no-enforce']);
     assert.equal(r.status, 0, r.out);
     assert.equal(stampOf(repo, 't').runner, 'local');
     return repo;
@@ -95,7 +95,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
 
   test('a trust task is skipped, and its command does not run', () => {
     const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'], ci: 'trust' } });
-    stamp(repo, ['run', '--no-trace']);
+    stamp(repo, ['run', '--no-enforce']);
     const before = stampText(repo);
     const r = ci(repo);
     assert.equal(r.status, 0, r.out);
@@ -164,12 +164,12 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       // A stamp the ci runner wrote is fresh to the local runner, and skipped.
       const repo = makeRepo({ t: withCi(value) });
       ci(repo);
-      const r = stamp(repo, ['run', '--no-trace'], { WHO: 'local' });
+      const r = stamp(repo, ['run', '--no-enforce'], { WHO: 'local' });
       assert.equal(r.status, 0, r.out);
       assert.match(r.out, /fresh\s+t .*skipped/);
       assert.equal(stampOf(repo, 't').runner, 'ci');
       // --force reruns it and keeps what the rerun wrote.
-      const f = stamp(repo, ['run', '--no-trace', '--force'], { WHO: 'local' });
+      const f = stamp(repo, ['run', '--no-enforce', '--force'], { WHO: 'local' });
       assert.equal(f.status, 0, f.out);
       assert.equal(stampOf(repo, 't').runner, 'local');
       assert.equal(stamp(repo, ['check']).status, 0);
@@ -180,7 +180,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
     test(`--force holds a rerun of another runner's stamp to confirm, under ${value ?? 'no key'}`, () => {
       const repo = stampedLocally(value);
       const before = stampText(repo);
-      const r = ci(repo, 'ci', ['run', '--no-trace', '--force']);
+      const r = ci(repo, 'ci', ['run', '--no-enforce', '--force']);
       assert.equal(r.status, 1, r.out);
       assert.match(r.out, /DIFFERS\s+t\b/);
       assert.equal(stampText(repo), before);
@@ -193,7 +193,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
     };
     const repo = makeRepo(tasks);
-    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    assert.equal(stamp(repo, ['run', '--no-enforce']).status, 0);
     const before = readFileSync(join(repo, '.stamps', 'u.json'), 'utf-8');
     const r = ci(repo, 'ci');
     assert.equal(r.status, 1, r.out);
@@ -210,7 +210,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       t: { run: 'mkdir -p out && echo half > out/a.txt && false', inputs: ['src/**'], outputs: ['out/**'] },
       u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
     });
-    const r = stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['run', '--no-enforce']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /FAILED\s+t\b/);
     assert.match(r.out, /BLOCKED\s+u\b/);
@@ -223,7 +223,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
       t: { run: 'mkdir -p out && echo X > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
     }, { 'out/a.txt': 'old\n' });
-    const r = stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['run', '--no-enforce']);
     assert.equal(r.status, 2, r.out);
     assert.match(r.out, /list t before u\b/);
     assert.doesNotMatch(r.out, /BLOCKED/);
@@ -235,9 +235,9 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       t: { run: 'rm -rf out && mkdir out && test -e src/go && echo A > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
       u: { run: 'mkdir -p gen && ls out > gen/list.txt', inputs: ['out/**'], outputs: ['gen/**'] },
     }, { 'src/go': '' });
-    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    assert.equal(stamp(repo, ['run', '--no-enforce']).status, 0);
     rmSync(join(repo, 'src/go'));
-    const r = stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['run', '--no-enforce']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /FAILED\s+t\b/);
     assert.match(r.out, /BLOCKED\s+u\b/);
@@ -256,7 +256,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
   for (const value of ['always', 'Trust', true, 1, null]) {
     test(`a ci value of ${JSON.stringify(value)} exits 2 and names the task and the key`, () => {
       const repo = makeRepo({ t: { ...PASS, ci: value } });
-      for (const args of [['run', '--no-trace'], ['check']]) {
+      for (const args of [['run', '--no-enforce'], ['check']]) {
         const r = stamp(repo, args);
         assert.equal(r.status, 2, r.out);
         assert.match(r.out, /task "t"/);
@@ -265,14 +265,15 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
     });
   }
 
-  describe('under a trace', () => {
-    const skip = existsSync(SCRIPT) && !straceAvailable() ? 'strace is absent or cannot trace here' : false;
+  describe('enforced', () => {
+    const gap = existsSync(SCRIPT) ? enforcementGap() : null;
+    const skip = gap ? `enforcing a task's globs needs ${gap}, which is missing here` : false;
 
-    test('a run that can trace reruns a fresh untraced stamp under trust, and fails it where an output differs', { skip }, () => {
+    test('a run that can enforce reruns a fresh unenforced stamp under trust, and fails it where an output differs', { skip }, () => {
       const same = stampedLocally('trust');
       const r = ci(same, '', ['run']);
       assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(same, 't').traced, true);
+      assert.equal(stampOf(same, 't').enforced, true);
       assert.equal(stampOf(same, 't').runner, 'ci');
 
       const differs = stampedLocally('trust');
@@ -283,11 +284,11 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       assert.equal(stampText(differs), before);
     });
 
-    test('with no runner named, a traced run replaces an untraced stamp under trust, as with no key', { skip }, () => {
+    test('with no runner named, an enforced run replaces an unenforced stamp under trust, as with no key', { skip }, () => {
       const repo = stampedLocally('trust');
       const r = stamp(repo, ['run'], { WHO: 'local' });
       assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(repo, 't').traced, true);
+      assert.equal(stampOf(repo, 't').enforced, true);
       assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\nlocal');
     });
   });
@@ -300,7 +301,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-trace']);
+      stamp(work, ['run', '--no-enforce']);
       git(work, 'add', '-A');
       git(work, '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'local stamp');
       git(work, 'push', '-q', 'origin', 'HEAD:main');
@@ -340,22 +341,23 @@ describe('the example workflow', () => {
     for (const name of ['Run stale tasks', 'Commit stamps', "Report the run's status"]) assert.doesNotMatch(step(name), /\$\{\{/);
   });
 
-  // The step runs `run --strict`, which needs strace. Where strace cannot
-  // trace, it refuses with 2 before any task runs, so only the refusal is
-  // checked there; the stamps are checked only where strace traces.
+  // The step runs `run --require-enforced`, which needs Landlock, python3 and
+  // strace. Where one is missing, it refuses with 2 before any task runs, so
+  // only the refusal is checked there; the stamps are checked only where the
+  // run is enforced.
   test('the run step runs as the ci runner and records the exit status without failing', async () => {
     assert.match(workflowText(), /^env:\n(?:  .*\n)*  STAMP_RUNNER: ci$/m);
-    const { straceAvailable } = await lib();
+    const { enforcementGap } = await lib();
     const repo = makeRepo({ t: PASS, bad: { run: 'false', inputs: ['src/**'] } });
     const out = githubOutput();
     const r = runStep('Run stale tasks', { STAMP: SCRIPT, STAMP_RUNNER: 'ci', GITHUB_OUTPUT: out, HOME: repo }, repo);
     assert.equal(r.status, 0, r.stderr);
-    if (straceAvailable()) {
+    if (enforcementGap() === null) {
       assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
       assert.equal(stampOf(repo, 't').runner, 'ci');
     } else {
       assert.equal(readFileSync(out, 'utf-8'), 'status=2\n');
-      assert.match(r.stderr, /strace is unavailable.*--strict refuses/);
+      assert.match(r.stderr, /enforcing a task's globs needs .*--require-enforced refuses/);
       assert.ok(!hasStamp(repo, 't'));
     }
     assert.ok(!hasStamp(repo, 'bad'));
@@ -367,7 +369,7 @@ describe('the example workflow', () => {
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-trace']);
+      stamp(work, ['run', '--no-enforce']);
       return { origin, work };
     };
     const commit = (work) => runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
@@ -396,7 +398,7 @@ describe('the example workflow', () => {
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-trace']);
+      stamp(work, ['run', '--no-enforce']);
       write(work, 'src/b.txt', 'an unrelated edit\n');
       const r = commit(work);
       assert.equal(r.status, 0, r.stderr);
@@ -446,9 +448,9 @@ describe('the example workflow', () => {
     assert.equal(runStep("Report the run's status", {}).status, 1);
   });
 
-  test('gate checks trace and runner, audit audits, and each runs the script named in STAMP', () => {
-    assert.match(workflowText(), /node "\$STAMP" check --require-traced --require-runner=ci$/m);
-    assert.match(workflowText(), /node "\$STAMP" check --require-traced$/m);
+  test('gate checks enforcement and runner, audit audits, and each runs the script named in STAMP', () => {
+    assert.match(workflowText(), /node "\$STAMP" check --require-enforced --require-runner=ci$/m);
+    assert.match(workflowText(), /node "\$STAMP" check --require-enforced$/m);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);
     assert.doesNotMatch(workflowText(), /fetch-depth/);
     // The gate wants the runner the workflow names in STAMP_RUNNER.
@@ -494,10 +496,10 @@ describe('the example workflow', () => {
 
   // A task's `tools` may run `strace -V`. Where strace is missing that hashes
   // an error, so a job without strace reads the stamp job's stamp as stale.
-  test('every job installs strace as the stamp job does, before it runs the script', () => {
-    /** The "Install strace" step's lines, up to the next step, or null. */
+  test('every job installs strace and python3 as the stamp job does, before it runs the script', () => {
+    /** The "Install strace and python3" step's lines, up to the next step, or null. */
     const install = (lines) => {
-      const at = lines.findIndex((l) => l.trim() === '- name: Install strace');
+      const at = lines.findIndex((l) => l.trim() === '- name: Install strace and python3');
       if (at < 0) return null;
       const indent = lines[at].indexOf('-');
       let end = at + 1;
@@ -506,7 +508,7 @@ describe('the example workflow', () => {
     };
     const all = jobs();
     const want = install(all.stamp);
-    assert.ok(want, 'the stamp job has no "Install strace" step');
+    assert.ok(want, 'the stamp job has no "Install strace and python3" step');
     for (const [name, lines] of Object.entries(all)) {
       const got = install(lines);
       assert.equal(got?.text, want.text, `the ${name} job does not install strace as the stamp job does`);
@@ -520,7 +522,7 @@ describe('the example workflow', () => {
     assert.match(fork, /head\.repo\.full_name != github\.repository/);
     assert.match(jobs().stamp.join('\n'), /head\.repo\.full_name == github\.repository/);
     assert.match(fork, /contents: read/);
-    assert.match(fork, /node "\$STAMP" check --require-traced$/m);
+    assert.match(fork, /node "\$STAMP" check --require-enforced$/m);
     assert.doesNotMatch(fork, /secrets\.|git push/);
   });
 });
