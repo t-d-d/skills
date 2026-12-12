@@ -4,7 +4,10 @@
 //
 //   check  [task...] [--require-traced] [--require-author=<name or email>]
 //                                  Do the committed stamps still match the inputs, and the
-//                                  committed outputs still match the stamps? Cheap.
+//                                  committed outputs still match the stamps? Cheap. Where
+//                                  no runner is named, a missing or stale stamp of a task
+//                                  whose "local" is defer, and whose outputs are the ones
+//                                  its stamp or git holds, prints DEFERRED and does not fail.
 //   run    [task...] [--force] [--no-trace] [--strict]
 //                                  Run stale tasks under a file-access trace, check that the
 //                                  declared globs cover what was read, and write stamps. A
@@ -19,6 +22,10 @@
 //                                  wrote what the task's "ci" says: trust skips it, confirm
 //                                  (the default) reruns it and fails where an output differs,
 //                                  rebuild reruns it and keeps what the rerun wrote.
+//                                  Where no runner is named, a task whose "local" is defer
+//                                  is skipped while its stamp is missing or stale and its
+//                                  outputs are the ones its stamp or git holds, unless the
+//                                  task is named.
 //   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
 //                                  pass and the rerun fails, or the rerun writes an output
 //                                  that differs from the stamped one, or a task's stamp is
@@ -49,6 +56,9 @@ const RUNNER = process.env.STAMP_RUNNER || 'local';
 // What a named runner does with a fresh stamp another runner wrote, by a task's "ci" key:
 // skip it, rerun the task and fail where an output differs, or rerun it and keep its outputs.
 const CI_VALUES = ['trust', 'confirm', 'rebuild'];
+// Whether the check where no runner is named needs a task's stamp, by its "local" key: require
+// it, or leave a missing or stale stamp to a named runner.
+const LOCAL_VALUES = ['require', 'defer'];
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -119,6 +129,7 @@ function loadTasks(root) {
     if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
     if (t.untraceable !== undefined && typeof t.untraceable !== 'boolean') die(`task "${name}": "untraceable" must be true or false`);
     if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
+    if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
   }
   return tasks;
 }
@@ -1716,6 +1727,46 @@ function cli(root, argv) {
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
+  // The files git sees that differ from the last commit, or null where there is none. One scan
+  // serves a command, and `run` forgets it before each task, since a task changes the tree.
+  let changedFiles;
+  const uncommitted = () => {
+    if (changedFiles !== undefined) return changedFiles;
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 }).split('\0').filter(Boolean);
+    try {
+      // With renames shown, a rename out of the globs would list only the new path.
+      changedFiles = [...git('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'), ...git('ls-files', '-o', '--exclude-standard', '-z')];
+    } catch {
+      changedFiles = null;
+    }
+    return changedFiles;
+  };
+
+  // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
+  // for. A stale stamp vouches for a file it holds as it stands, and not for one that differs
+  // from it or is gone. Any other file, and every file where there is no stamp, is vouched for
+  // where git has it committed as it stands, and not where a failed run left it. A path the
+  // task's outputs no longer match is not compared, so narrowing them leaves the task deferred.
+  const unvouched = (task, { state, snap, stamp }) => {
+    if (!task.outputs?.length) return [];
+    const isOutput = matcher(outputGlobs(task));
+    const held = (state === 'stale' && stamp.outputs) || {};
+    const now = shorten(snap.outputs);
+    const changed = uncommitted() ?? Object.keys(snap.outputs); // no commit yet, so nothing is committed
+    const off = [
+      ...Object.keys(held).filter((f) => held[f] !== now[f]),
+      ...changed.filter((f) => !Object.hasOwn(held, f)),
+    ];
+    return [...new Set(off.filter((f) => !ALWAYS_IGNORED(f) && isOutput(f)))].sort();
+  };
+
+  // Where no runner is named, a task whose "local" is defer leaves a missing or stale stamp to
+  // a named runner, while its outputs in the tree are the ones its stamp, or else git, holds.
+  // An altered one is not left: its outputs were edited after the run.
+  const deferred = (task, st) =>
+    RUNNER === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') && unvouched(task, st).length === 0;
+  const DEFERS = 'its "local" is defer, so a named runner such as CI runs it';
+
   const execute = (task, { trace }) => {
     const started = Date.now();
     // The task starts in the repo's real folder, and PWD says so. A shell takes PWD for where
@@ -1836,6 +1887,17 @@ function cli(root, argv) {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
         bad++;
+      } else if (RUNNER === 'local' && task.local === 'defer') {
+        const off = unvouched(task, { state, snap, stamp });
+        if (off.length === 0) {
+          console.log(`DEFERRED ${name}  (${state}: ${DEFERS})`);
+        } else {
+          const kept = stamp ? 'its stamp or git' : 'git';
+          console.log(`${state.toUpperCase().padEnd(8)} ${name}  (its "local" is defer, and an output is not the one ${kept} holds, so it is not left to a named runner)`);
+          bad++;
+        }
+        if (stamp) printList('drift', describeDrift(stamp, snap));
+        if (off.length) printList('outputs', off);
       } else {
         console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         if (stamp) printList('drift', describeDrift(stamp, snap));
@@ -1846,7 +1908,8 @@ function cli(root, argv) {
     return bad ? 1 : 0;
   };
 
-  const run = (tasks, flags) => {
+  // A task named on the command line runs whatever its "local" says.
+  const run = (tasks, flags, named) => {
     const strict = flags.has('--strict');
     if (strict && flags.has('--no-trace')) die('--strict refuses to stamp an untraced run, so it cannot take --no-trace');
     // A task whose config says it cannot run under a trace runs without one, whatever the
@@ -1858,9 +1921,19 @@ function cli(root, argv) {
       if (strict) die(`${msg}, and --strict refuses to stamp an untraced run`);
       console.log(`note: ${msg}. Stamps will be marked untraced.\n`);
     }
-    // Runs one task unless its stamp is fresh. Returns false when it ran and got no stamp.
+    const SKIPPED = 'skipped';
+    // Runs one task unless its stamp is fresh, or it is deferred and not named. Returns false
+    // when it ran and got no stamp, and SKIPPED when it was deferred. A deferred task got no
+    // stamp in this run and left its outputs as its stamp or git holds them, so it blocks no
+    // task that reads them.
     const runOne = (name, task, force) => {
+      changedFiles = undefined;
       const before = stateOf(name, task);
+      const skip = (why) => {
+        console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. Name the task to run it here.)`);
+        return SKIPPED;
+      };
+      if (!named && deferred(task, before)) return skip(before.state);
       const trace = canTrace && !task.untraceable;
       // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
@@ -1873,6 +1946,9 @@ function cli(root, argv) {
       // stamp where an output the rerun wrote differs from the stamped one, unless the task says
       // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
       const confirm = foreign && ci !== 'rebuild';
+      // With no task named, a deferred task is not rerun for a trace or for --force either: the
+      // named runner reruns an untraced stamp, and this machine may not be able to run it.
+      if (fresh && !named && RUNNER === 'local' && task.local === 'defer' && (upgrade || force)) return skip('fresh');
       if (fresh && !upgrade && !force) {
         console.log(`fresh    ${name}  (skipped${foreign ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
         return true;
@@ -2034,8 +2110,12 @@ function cli(root, argv) {
       for (const [name, task] of todo) {
         failed.delete(name);
         blockedBy.delete(name);
-        if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.add(name);
-        ended.set(name, filesHash(task));
+        const ok = runOne(name, task, round === 0 && flags.has('--force'));
+        if (!ok) failed.add(name);
+        // A deferred task that was skipped did not run, so another task that writes its inputs
+        // is no reason to run it again.
+        if (ok === SKIPPED) ended.delete(name);
+        else ended.set(name, filesHash(task));
       }
       // A blocked task runs again once every task it was blocked by has a stamp.
       const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
@@ -2082,7 +2162,9 @@ function cli(root, argv) {
 
   const list = (tasks) => {
     for (const [name, task] of tasks) {
-      const { state, snap, stamp } = stateOf(name, task);
+      const st = stateOf(name, task);
+      const { snap, stamp } = st;
+      const state = deferred(task, st) ? 'deferred' : st.state;
       const extra = stamp ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}` : 'never stamped';
       console.log(`${state.padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
     }
@@ -2127,7 +2209,7 @@ function cli(root, argv) {
   const names = rest.filter((a) => !a.startsWith('--'));
   const all = loadTasks(root);
   const selected = names.length === 0 ? Object.entries(all) : names.map((n) => (Object.hasOwn(all, n) ? [n, all[n]] : die(`unknown task "${n}"`)));
-  return commands[cmd](selected, flags);
+  return commands[cmd](selected, flags, names.length > 0);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

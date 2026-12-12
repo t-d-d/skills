@@ -30,6 +30,7 @@ Good fit when the page is tested in isolation with data stubbed. End-to-end test
 - **Fan-out:** a change to a shared component or token reruns every page that uses it. That is correct.
 - **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`, and write new captures to a folder named in `scratch`, since a second run writes over the first run's captures.
 - **Rendered assets that ship:** where the task writes images the repo commits, list them in `outputs` and give the task `"ci": "rebuild"`, so CI builds the ones that ship.
+- **Who makes them:** where every author can make the screenshots, keep the default `"local": "require"` with `"ci": "rebuild"`, so the author looks at them before pushing. Where some authors cannot, as on a machine without the pinned browser or fonts, give the task `"local": "defer"` with `"ci": "rebuild"`, so CI makes them. See "Leaving a task to CI" in `SKILL.md`.
 - **Twin:** the same pages on the newest browser release.
 
 ## Model checking and proofs

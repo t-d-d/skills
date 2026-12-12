@@ -973,6 +973,248 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
   });
 });
 
+// A task whose "local" is defer is left to a named runner where no runner is named: check does
+// not fail on its missing or stale stamp, and run with no task named skips it.
+describe('stamp.mjs: a task left to a named runner', async () => {
+  const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
+  const DEFER = { run: 'echo ran >> log.txt && mkdir -p out && tr a-z A-Z < src/a.txt > out/a.txt', inputs: ['src/**'], outputs: ['out/**'], local: 'defer' };
+  const named = { STAMP_RUNNER: 'ci' };
+  const ran = (repo) => (existsSync(join(repo, 'log.txt')) ? readFileSync(join(repo, 'log.txt'), 'utf-8') : '');
+  /** A repo with task t, stamped and committed, and then made stale. */
+  const stale = (task = DEFER) => {
+    const repo = makeRepo({ t: task });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    rmSync(join(repo, 'log.txt'));
+    write(repo, 'src/b.txt', 'changed\n');
+    return repo;
+  };
+
+  test('with no runner named, check prints DEFERRED for a missing and a stale stamp, and exits 0', () => {
+    for (const repo of [makeRepo({ t: DEFER }), stale()]) {
+      const r = stamp(repo, ['check']);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /DEFERRED\s+t\b.*named runner/);
+      assert.doesNotMatch(r.out, /need "stamp run"/);
+    }
+  });
+
+  test('with no runner named, check still fails on another task beside a deferred one', () => {
+    const repo = makeRepo({ t: DEFER, u: PASS });
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.match(r.out, /MISSING\s+u\b/);
+  });
+
+  test('with no runner named, check fails on a deferred task that is ALTERED', () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    write(repo, 'out/a.txt', 'by hand\n');
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /ALTERED\s+t\b/);
+  });
+
+  test('with no runner named, run with no task named skips a missing and a stale deferred task, and names it', () => {
+    for (const repo of [makeRepo({ t: DEFER, u: PASS }), stale({ ...DEFER })]) {
+      const r = stamp(repo, ['run', '--no-trace']);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /DEFERRED\s+t\b/);
+      assert.equal(ran(repo), '', 'the task did not run');
+    }
+  });
+
+  test('with no runner named, run with a deferred task named runs it and writes its stamp', () => {
+    const repo = makeRepo({ t: DEFER });
+    const r = stamp(repo, ['run', '--no-trace', 't']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t\b/);
+    assert.equal(ran(repo), 'ran\n');
+    assert.equal(stampOf(repo, 't').runner, 'local');
+    assert.match(stamp(repo, ['check']).out, /fresh\s+t\b/);
+  });
+
+  test('with no runner named, a task that reads the outputs of a deferred task run skipped is not BLOCKED', () => {
+    const u = { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] };
+    const repo = makeRepo({ t: DEFER, u });
+    assert.equal(stamp(repo, ['run', '--no-trace']).status, 1, 'u fails, since t has not written out/a.txt yet');
+    assert.equal(stamp(repo, ['run', '--no-trace', 't', 'u']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamps');
+    rmSync(join(repo, 'log.txt'));
+    rmSync(join(repo, 'gen'), { recursive: true });
+    // t would now write Y, and the committed out/a.txt holds A.
+    write(repo, 'src/a.txt', 'y\n');
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.doesNotMatch(r.out, /BLOCKED/);
+    assert.match(r.out, /STAMPED\s+u\b/);
+    assert.equal(ran(repo), '', 't did not run');
+    assert.equal(readFileSync(join(repo, 'gen/a.txt'), 'utf-8'), 'A\n');
+    // A named runner then rebuilds t's outputs, and u reads stale there and runs again.
+    write(repo, 'src/a.txt', 'z\n');
+    const c = stamp(repo, ['run', '--no-trace'], named);
+    assert.equal(c.status, 0, c.out);
+    assert.equal(readFileSync(join(repo, 'gen/a.txt'), 'utf-8'), 'Z\n');
+  });
+
+  test('with no runner named, a deferred task whose outputs are not the stamped or committed ones is not deferred', () => {
+    // Stale, with an output edited by hand: check fails, and run runs the task.
+    const edited = stale();
+    write(edited, 'out/a.txt', 'by hand\n');
+    const c = stamp(edited, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /STALE\s+t\b/);
+    assert.match(c.out, /out\/a\.txt/);
+    assert.doesNotMatch(c.out, /DEFERRED/);
+    assert.doesNotMatch(stamp(edited, ['list']).out, /deferred/);
+    // Missing, with an output git sees and has not committed, as a failed run leaves one.
+    const half = makeRepo({ t: DEFER });
+    write(half, 'out/a.txt', 'half\n');
+    const h = stamp(half, ['check']);
+    assert.equal(h.status, 1, h.out);
+    assert.match(h.out, /MISSING\s+t\b/);
+    assert.match(h.out, /out\/a\.txt/);
+    // A task that reads them is BLOCKED where the deferred task fails.
+    const failing = makeRepo({
+      t: { ...DEFER, run: 'mkdir -p out && echo half > out/a.txt && false' },
+      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    });
+    assert.equal(stamp(failing, ['run', '--no-trace', 't']).status, 1);
+    const r = stamp(failing, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.ok(!existsSync(join(failing, 'gen')));
+    // A missing stamp whose committed outputs are as committed stays deferred.
+    const committed = makeRepo({ t: DEFER }, { 'out/a.txt': 'old\n' });
+    assert.equal(stamp(committed, ['check']).status, 0);
+  });
+
+  test('with no runner named, a rename of an output out of its globs is not deferred', () => {
+    const repo = makeRepo({ t: DEFER }, { 'out/a.txt': 'old\n' });
+    git(repo, 'mv', 'out/a.txt', 'other.txt');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /MISSING\s+t\b/);
+    assert.match(c.out, /out\/a\.txt/);
+  });
+
+  test("with no runner named, narrowing a deferred task's outputs leaves it deferred", () => {
+    const repo = makeRepo({ t: { ...DEFER, run: `${DEFER.run} && mkdir -p out/tmp && echo x > out/tmp/x.txt` } });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamp');
+    config(repo, { t: { ...DEFER, outputs: ['out/**', '!out/tmp/**'] } });
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 0, c.out);
+    assert.match(c.out, /DEFERRED\s+t\b/);
+  });
+
+  test('a deferred task that was fresh and goes stale in the run is deferred, not UNSTABLE', () => {
+    const tasks = { t: { ...DEFER, inputs: ['mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } };
+    const repo = makeRepo(tasks);
+    assert.equal(stamp(repo, ['run', '--no-trace', 'w', 't']).status, 0);
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamps');
+    write(repo, 'src/b.txt', 'changed\n');
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.doesNotMatch(r.out, /UNSTABLE/);
+  });
+
+  test('with no runner named, run with no task named does not rerun a fresh deferred task for --force', () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    rmSync(join(repo, 'log.txt'));
+    const r = stamp(repo, ['run', '--no-trace', '--force']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.equal(ran(repo), '');
+    assert.equal(stamp(repo, ['run', '--no-trace', '--force', 't']).status, 0);
+    assert.equal(ran(repo), 'ran\n');
+  });
+
+  test('with no runner named, a run that can trace does not rerun a fresh untraced deferred task with no task named', { skip: !straceAvailable() && 'strace is absent or cannot trace here' }, () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    rmSync(join(repo, 'log.txt'));
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.equal(ran(repo), '');
+    assert.equal(stampOf(repo, 't').traced, false);
+  });
+
+  test('a deferred task run skipped is not run again when a later task writes its inputs', () => {
+    const repo = makeRepo({ t: { ...DEFER, inputs: ['src/**', 'mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.out.match(/DEFERRED\s+t\b/g).length, 1, r.out);
+    assert.doesNotMatch(r.out, /ran before a task/);
+  });
+
+  test('with a runner named, check fails on a missing and a stale deferred task, and run runs it', () => {
+    for (const repo of [makeRepo({ t: DEFER }), stale()]) {
+      const c = stamp(repo, ['check'], named);
+      assert.equal(c.status, 1, c.out);
+      assert.match(c.out, /(MISSING|STALE)\s+t\b/);
+      assert.doesNotMatch(c.out, /DEFERRED/);
+      const r = stamp(repo, ['run', '--no-trace'], named);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(ran(repo), 'ran\n');
+      assert.equal(stampOf(repo, 't').runner, 'ci');
+    }
+  });
+
+  test('list prints deferred for a missing and a stale deferred task where no runner is named', () => {
+    for (const repo of [makeRepo({ t: DEFER }), stale()]) {
+      assert.match(stamp(repo, ['list']).out, /^deferred\s+t\b/m);
+      assert.doesNotMatch(stamp(repo, ['list'], named).out, /deferred/);
+    }
+  });
+
+  for (const value of ['require', undefined]) {
+    test(`a task ${value ? 'whose "local" is require' : 'with no "local" key'} fails check and runs, with no runner named`, () => {
+      const task = value ? { ...DEFER, local: value } : (({ local, ...rest }) => rest)(DEFER);
+      const repo = makeRepo({ t: task });
+      const c = stamp(repo, ['check']);
+      assert.equal(c.status, 1, c.out);
+      assert.match(c.out, /MISSING\s+t\b/);
+      assert.match(stamp(repo, ['list']).out, /^missing\s+t\b/m);
+      const r = stamp(repo, ['run', '--no-trace']);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(ran(repo), 'ran\n');
+    });
+  }
+
+  test("changing a task's local value leaves its stamp fresh", () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    for (const value of ['require', undefined, 'defer']) {
+      config(repo, { t: { ...DEFER, local: value } });
+      const r = stamp(repo, ['check']);
+      assert.equal(r.status, 0, `${value}: ${r.out}`);
+      assert.match(r.out, /fresh\s+t\b/);
+    }
+  });
+
+  for (const value of ['skip', 'Defer', true, 1, null]) {
+    test(`a local value of ${JSON.stringify(value)} exits 2 and names the task and the key`, () => {
+      const repo = makeRepo({ t: { ...PASS, local: value } });
+      for (const args of [['run', '--no-trace'], ['check'], ['list']]) {
+        const r = stamp(repo, args);
+        assert.equal(r.status, 2, r.out);
+        assert.match(r.out, /task "t"/);
+        assert.match(r.out, /"local"/);
+      }
+    });
+  }
+});
+
 // A task that runs strace or a debugger itself cannot run under the trace `run` puts on it,
 // since Linux gives a process one tracer. Its config says so with "untraceable": true.
 describe('stamp.mjs: a task its config says cannot run under a trace', () => {
