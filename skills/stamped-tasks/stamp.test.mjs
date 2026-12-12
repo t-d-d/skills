@@ -975,7 +975,8 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
 
 // A task whose "local" is defer is left to a named runner where no runner is named: check does
 // not fail on its missing or stale stamp, and run with no task named skips it.
-describe('stamp.mjs: a task left to a named runner', () => {
+describe('stamp.mjs: a task left to a named runner', async () => {
+  const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
   const DEFER = { run: 'echo ran >> log.txt && mkdir -p out && tr a-z A-Z < src/a.txt > out/a.txt', inputs: ['src/**'], outputs: ['out/**'], local: 'defer' };
   const named = { STAMP_RUNNER: 'ci' };
   const ran = (repo) => (existsSync(join(repo, 'log.txt')) ? readFileSync(join(repo, 'log.txt'), 'utf-8') : '');
@@ -1123,6 +1124,29 @@ describe('stamp.mjs: a task left to a named runner', () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /DEFERRED\s+t\b/);
     assert.doesNotMatch(r.out, /UNSTABLE/);
+  });
+
+  test('with no runner named, run with no task named does not rerun a fresh deferred task for --force', () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    rmSync(join(repo, 'log.txt'));
+    const r = stamp(repo, ['run', '--no-trace', '--force']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.equal(ran(repo), '');
+    assert.equal(stamp(repo, ['run', '--no-trace', '--force', 't']).status, 0);
+    assert.equal(ran(repo), 'ran\n');
+  });
+
+  test('with no runner named, a run that can trace does not rerun a fresh untraced deferred task with no task named', { skip: !straceAvailable() && 'strace is absent or cannot trace here' }, () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    rmSync(join(repo, 'log.txt'));
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+    assert.equal(ran(repo), '');
+    assert.equal(stampOf(repo, 't').traced, false);
   });
 
   test('a deferred task run skipped is not run again when a later task writes its inputs', () => {
