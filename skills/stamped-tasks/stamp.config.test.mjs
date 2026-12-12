@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { lib, git, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, BUILD } from './stamp.helpers.mjs';
+import { lib, git, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, BUILD, undeclared, traceNeeds } from './stamp.helpers.mjs';
 
 // stamp.mjs: audit, the flags and config it takes or refuses, a task left to a named runner,
 // and a task it cannot run under a trace.
@@ -483,9 +483,9 @@ describe('stamp.mjs: a task its config says cannot run under a trace', () => {
   });
 
   test('"untraceable": false leaves the hash as it is without the key', async () => {
-    const { snapshot } = await lib();
+    const { snapshot, buildTask } = await lib();
     const repo = makeRepo({ t: PASS });
-    assert.equal(snapshot(repo, { ...PASS, untraceable: false }, {}).inputHash, snapshot(repo, PASS, {}).inputHash);
+    assert.equal(snapshot(repo, buildTask('t', { ...PASS, untraceable: false }), {}).inputHash, snapshot(repo, buildTask('t', PASS), {}).inputHash);
   });
 
   test('a named runner reruns its stamp, still with no trace', { skip: noProc }, () => {
@@ -496,5 +496,129 @@ describe('stamp.mjs: a task its config says cannot run under a trace', () => {
     assert.match(r.out, /RUN\s+t/);
     assert.equal(stampOf(repo, 't').runner, 'ci');
     assert.equal(stampOf(repo, 't').traced, false);
+  });
+});
+
+// loadTasks builds each task once. A glob that starts ./ matches what it names, a key the
+// script does not know is refused, and the hash of a task as it was written stays the same.
+describe('stamp.mjs: each task built once from its config', async () => {
+  const { skip: noTrace } = await traceNeeds();
+
+  // Every key set, and the plainest task. The values are what the script at 571dc08 wrote, so
+  // a change to how a task is built that moves the hash fails here.
+  const FULL = {
+    run: 'mkdir -p out && cat src/a.txt > out/a.txt',
+    inputs: ['src/**', '!src/b.txt'],
+    covered: ['README.md'],
+    scratch: ['tmp/**'],
+    outputs: ['out/**'],
+    env: ['MODEL'],
+    tools: ['echo v1'],
+    result: 'reports/r.json',
+    untraceable: true,
+    ci: 'trust',
+    local: 'require',
+  };
+  test('the input hash of a fixed task on a fixed tree is the one it was', async () => {
+    const repo = makeRepo({ full: FULL, pass: PASS });
+    const r = stamp(repo, ['run', '--no-trace'], { MODEL: 'a' });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(stampOf(repo, 'full').inputHash, '04e6d034ea5273a01e0259142e734f5a4aa67a445c61bf5e83ceb6e248cf47c7');
+    assert.equal(stampOf(repo, 'pass').inputHash, '9571662bdaf8c9647dc4150e0e1cdf069b557679c27d4e0eb76803cfd4f81c7a');
+    assert.equal((await lib()).FORMAT, 10);
+  });
+
+  test('an "inputs" glob that starts ./ stamps the files it names, and check reads stale after an edit', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['./src/**'] } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').files), ['src/a.txt', 'src/b.txt']);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamp');
+    write(repo, 'src/a.txt', 'changed\n');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /STALE\s+t/);
+  });
+
+  test('an "inputs" glob that starts !./ leaves out what it names', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**', '!./src/b.txt'] } });
+    stamp(repo, ['run', '--no-trace']);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').files), ['src/a.txt']);
+  });
+
+  test('an "inputs" glob that starts ./ covers a traced read', { skip: noTrace }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['./src/**'] } });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(undeclared(r.out), []);
+    assert.match(r.out, /STAMPED\s+t/);
+  });
+
+  test('a "covered" glob that starts ./ covers a traced read', { skip: noTrace }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt c.txt', inputs: ['src/**'], covered: ['./c.txt'] } }, { 'c.txt': 'c\n' });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(undeclared(r.out), []);
+    assert.match(r.out, /STAMPED\s+t/);
+  });
+
+  test('an "outputs" glob that starts ./ hashes the output, so an edit to it is ALTERED', () => {
+    const repo = makeRepo({ t: { run: 'mkdir -p out && cat src/a.txt > out/a.txt', inputs: ['src/**'], outputs: ['./out/**'] } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').outputs), ['out/a.txt']);
+    write(repo, 'out/a.txt', 'edited\n');
+    assert.match(stamp(repo, ['check']).out, /ALTERED\s+t/);
+  });
+
+  for (const [key, value] of [['output', ['out/**']], ['envs', ['MODEL']], ['tool', ['echo v1']], ['input', ['src/**']]]) {
+    test(`a task key "${key}" the script does not know exits 2 and names the task and the key`, () => {
+      const repo = makeRepo({ t: { ...PASS, [key]: value } });
+      for (const cmd of ['check', 'run']) {
+        const r = stamp(repo, [cmd, '--no-trace'].slice(0, cmd === 'run' ? 2 : 1));
+        assert.equal(r.status, 2, r.out);
+        assert.match(r.out, new RegExp(`task "t".*"${key}"`));
+        assert.doesNotMatch(r.out, /\n\s+at /);
+      }
+      assert.ok(!hasStamp(repo, 't'));
+    });
+  }
+
+  for (const result of ['/tmp/r.json', '../r.json', 'out/../../r.json', '.', 'out/..', '.stamps/t.json', '.git/r.json', './.stamps']) {
+    test(`a "result" of ${JSON.stringify(result)}, which is not a file in the repo, exits 2 and names the task`, () => {
+      const r = stamp(makeRepo({ t: { ...PASS, result } }), ['check']);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /task "t".*"result"/);
+    });
+  }
+
+  test('a "result" that starts ./ is read from where it names', () => {
+    const repo = makeRepo({ t: { run: 'mkdir -p reports && echo \'{"ok":1}\' > reports/r.json', inputs: ['src/**'], result: './reports/r.json' } });
+    write(repo, '.gitignore', 'reports/\n');
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(stampOf(repo, 't').result, { ok: 1 });
+  });
+
+  test('a "result" that ends in a slash names the file without it', async () => {
+    const { buildTask } = await lib();
+    assert.equal(buildTask('t', { ...PASS, result: 'reports/r.json/' }).result, 'reports/r.json');
+  });
+
+  test('buildTask fills the defaults and takes ./ off every glob', async () => {
+    const { buildTask } = await lib();
+    const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['!./out/x', './out/**'], result: './r/./x.json' });
+    assert.deepEqual(
+      { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, env: t.env, tools: t.tools, result: t.result, untraceable: t.untraceable, ci: t.ci, local: t.local },
+      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['!out/x', 'out/**'], env: [], tools: [], result: 'r/x.json', untraceable: false, ci: 'confirm', local: 'require' },
+    );
+    assert.equal(t.isInput('src/a.txt'), true);
+    assert.equal(t.isInput('src/b.txt'), false);
+    assert.equal(t.isCovered('c'), true);
+    assert.equal(t.isScratch('tmp/x'), true);
+    assert.equal(t.isOutput('out/a'), true);
+    assert.equal(t.isOutput('out/x'), false);
+    assert.deepEqual(t.definition.inputs, ['./src/**', '!./src/b.txt'], 'the hash reads the globs as the config writes them');
   });
 });
