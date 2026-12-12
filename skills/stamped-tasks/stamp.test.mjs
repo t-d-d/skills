@@ -817,6 +817,48 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
     });
   }
 
+  for (const value of ['trust', 'confirm', undefined]) {
+    test(`--force holds a rerun of another runner's stamp to confirm, under ${value ?? 'no key'}`, () => {
+      const repo = stampedLocally(value);
+      const before = stampText(repo);
+      const r = ci(repo, 'ci', ['run', '--no-trace', '--force']);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /DIFFERS\s+t\b/);
+      assert.equal(stampText(repo), before);
+    });
+  }
+
+  test('a task that reads the outputs of a task that failed its confirm is not run, and gets no stamp', () => {
+    const tasks = {
+      t: WHO,
+      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    };
+    const repo = makeRepo(tasks);
+    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    const before = readFileSync(join(repo, '.stamps', 'u.json'), 'utf-8');
+    const r = ci(repo, 'ci');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /DIFFERS\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b.*\bt\b/);
+    assert.match(r.out, /out\/a\.txt/);
+    assert.equal(readFileSync(join(repo, 'gen/a.txt'), 'utf-8'), 'A\n', 'u did not run');
+    assert.equal(readFileSync(join(repo, '.stamps', 'u.json'), 'utf-8'), before);
+    assert.equal(stamp(repo, ['outputs']).out, '');
+  });
+
+  test('a task that reads the outputs of a task that failed is not run', () => {
+    const repo = makeRepo({
+      t: { run: 'mkdir -p out && echo half > out/a.txt && false', inputs: ['src/**'], outputs: ['out/**'] },
+      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.ok(!hasStamp(repo, 'u'));
+    assert.ok(!existsSync(join(repo, 'gen')));
+  });
+
   test("changing a task's ci value leaves its stamp fresh", () => {
     const repo = stampedLocally('confirm');
     for (const value of ['trust', 'rebuild', undefined]) {
@@ -875,7 +917,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       git(origin, 'checkout', '-q', '--detach');
       stamp(work, ['run', '--no-trace']);
       git(work, 'add', '-A');
-      git(work, 'commit', '-q', '-m', 'local stamp');
+      git(work, '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'local stamp');
       git(work, 'push', '-q', 'origin', 'HEAD:main');
       return { origin, work };
     };

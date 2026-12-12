@@ -1806,12 +1806,25 @@ function cli(root, argv) {
       const ci = task.ci ?? 'confirm';
       const foreign = fresh && RUNNER !== 'local' && before.stamp.runner !== RUNNER;
       const upgrade = fresh && ((trace && !before.stamp.traced) || (foreign && ci !== 'trust'));
-      // A named runner that reruns another runner's stamp keeps the stamped outputs, and fails
-      // where the rerun's differ, unless the task says rebuild.
-      const confirm = upgrade && foreign && ci !== 'rebuild';
+      // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
+      // stamp where an output the rerun wrote differs from the stamped one, unless the task says
+      // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
+      const confirm = foreign && ci !== 'rebuild';
       if (fresh && !upgrade && !force) {
         console.log(`fresh    ${name}  (skipped${foreign ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
         return true;
+      }
+      // A task that got no stamp in this run may have left outputs no stamp vouches for. A task
+      // whose inputs hold one would build on them, so it does not run.
+      const left = [...failed].flatMap((other) => {
+        const isOutput = matcher(outputGlobs(byName.get(other)));
+        return Object.keys(before.snap.files).filter(isOutput).map((f) => [other, f]);
+      });
+      if (left.length) {
+        const from = [...new Set(left.map(([other]) => other))].join(', ');
+        console.log(`BLOCKED  ${name}: its inputs hold outputs of ${from}, which got no stamp in this run. Not run, and no stamp written.`);
+        printList('inputs', left.map(([, f]) => f));
+        return false;
       }
       const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
       console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
@@ -1933,6 +1946,7 @@ function cli(root, argv) {
     // least one task where the tasks form no loop, so more rounds than tasks means two keep
     // changing each other's inputs. Only the files count: a tool whose output differs on each
     // call ends its task UNSTABLE in its own run, and is no reason to run it again.
+    const byName = new Map(tasks);
     const failed = new Set();
     const ended = new Map(); // a task that ran -> a hash of its input files when it ended
     const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));

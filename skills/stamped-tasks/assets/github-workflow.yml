@@ -124,7 +124,10 @@ jobs:
     # stale stamp fails here and not on main. Its author makes the stamps on
     # Linux, where the run is traced. Where the gate keeps --require-author, a
     # fork's new stamp still fails on main: a maintainer pushes its commits to
-    # a branch here, and the stamp job restamps them as stamp-bot.
+    # a branch here, and the stamp job restamps them as stamp-bot. It does
+    # that for a task whose "ci" is rebuild, and for one whose "ci" is confirm
+    # where the outputs come out the same. A trust task's stamp keeps its
+    # author, and a gate that takes trust tasks has no --require-author.
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest

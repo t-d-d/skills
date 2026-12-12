@@ -54,6 +54,7 @@ A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp 
 
 - CI no longer replaces a build's outputs unless the task says `"ci": "rebuild"`. With no key a task is held to `confirm`: CI runs it again, and where an output differs from the stamped one, `run` prints `DIFFERS`, writes no stamp and exits 1. Give a task whose outputs differ between machines, such as screenshots and rendered assets, `"ci": "rebuild"`.
 - A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author committed it. Drop `--require-author` from the workflow's gate job where a task says `trust`.
+- `run` no longer runs a task whose inputs hold outputs of a task that got no stamp in the same run, such as one that failed. It prints `BLOCKED` and exits 1. Before, the later task built on outputs no stamp vouched for and was stamped.
 - No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
 
 ## Updating a copy made before the `scratch` key
