@@ -29,8 +29,8 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## Fitting it to a repo
 
-- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs`, `landlock.mjs`, `landlock.py` and `trace.property.test.mjs`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp*.test.mjs` alone. The tests are split over seven files so that none takes long alone, and `node --test` runs the files side by side.
+- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs`, `refusals.mjs`, `landlock.mjs`, `landlock.py` and `trace.property.test.mjs`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
+- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp*.test.mjs` alone. The tests are split over eight files so that none takes long alone, and `node --test` runs the files side by side.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -58,6 +58,17 @@ A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the scrip
 - Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
 - Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
 - Two tests of how long a trace takes to read now count steps in place of timing them, so they no longer fail by chance on a busy machine: "the steps to read a trace keep step with its length where many processes rename", and the property test's case of 8,000 renames. Each passes where four times the trace takes under 4.4 times the steps. The first used to pass where twice the trace took under three times as long.
+
+## Updating a copy made before format 11
+
+A copy whose `stamp.mjs` says `FORMAT = 10` or lower hashes less than this one. After updating such a copy:
+
+- Every stamp reads stale once, since the format version rose. Run every task once, under a trace, and commit the stamps, as the `stamp` job does on a pull request.
+- A file's executable bit is now hashed, in `inputs` and in `outputs`, so a `chmod` makes a stamp stale or an output altered.
+- A tool's stderr and its exit status are now hashed. A task whose tool exits non-zero, or is not found, now gets no stamp and `run` prints `TOOL`. Before, the stamp held the tool's error text. Fix the tool, or take it out of `tools`.
+- A file whose name holds a newline, or is not UTF-8, is now hashed, so a task whose globs match one hashes one more file. `stamp.mjs` exits 2 in a repo whose own path is not UTF-8.
+- A submodule that `inputs` names is now hashed by its commit and its changes. A task that reads a submodule names its folder in `inputs` and its files in `covered`, as `"inputs": ["lib"], "covered": ["lib/**"]`.
+- Nothing changes in the workflow file or the commands.
 
 ## Updating a copy made before the `local` key
 

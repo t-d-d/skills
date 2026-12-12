@@ -39,7 +39,7 @@
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed.
 // Needs Node 18 or later and git. Tracing needs strace, so Linux.
 
-import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +50,7 @@ import { fileURLToPath } from 'node:url';
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what the trace accepts. A release that changes none
 // of those leaves it alone, and existing stamps stay fresh.
-export const FORMAT = 10;
+export const FORMAT = 11;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
 // What a named runner does with a fresh stamp another runner wrote, by a task's "ci" key:
@@ -85,7 +85,8 @@ export function globToRe(glob) {
     } else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  // With the s flag, ** takes a name that holds a newline, as * and ? already do.
+  return new RegExp(`^${re}$`, 's');
 }
 
 /** A predicate over repo-relative posix paths. A pattern starting with "!" excludes. */
@@ -180,11 +181,101 @@ function loadTasks(root) {
   return Object.fromEntries(Object.entries(tasks).map(([name, t]) => [name, buildTask(name, t)]));
 }
 
-// Tracked files plus untracked ones git does not ignore. An ignored file cannot be an input.
-const repoFiles = (root) =>
-  execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 })
-    .split('\0')
-    .filter(Boolean);
+/** The NUL-separated records of a git command's output, each as bytes. */
+function gitRecords(root, args) {
+  const out = execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 });
+  const records = [];
+  for (let at = 0; at < out.length; ) {
+    const end = out.indexOf(0, at);
+    const stop = end < 0 ? out.length : end;
+    if (stop > at) records.push(out.subarray(at, stop));
+    at = stop + 1;
+  }
+  return records;
+}
+
+/**
+ * Tracked files plus untracked ones git does not ignore, each as { path, raw, abs }. An ignored
+ * file cannot be an input. `raw` is the name's bytes as git gives them and `abs` the bytes of
+ * where it is, so a name that is not UTF-8 is read where it is. `path` is the text the bytes
+ * decode to, as scanTree keys the same name, so a traced read of it matches.
+ */
+const repoFiles = (root) => {
+  // git lists a path in conflict once for each stage of it.
+  const seen = new Set();
+  return gitRecords(root, ['ls-files', '-co', '--exclude-standard', '-z'])
+    .filter((raw) => !seen.has(raw.toString('latin1')) && seen.add(raw.toString('latin1')))
+    .map((raw) => ({ path: raw.toString('utf8'), raw, abs: Buffer.concat([Buffer.from(`${root}/`), raw]) }));
+};
+
+const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+/** What git's index records for each path, as a Map from the path to { mode, object }. */
+function indexEntries(root) {
+  const out = new Map();
+  for (const rec of gitRecords(root, ['ls-files', '-s', '-z'])) {
+    const tab = rec.indexOf(9);
+    const [mode, object] = rec.subarray(0, tab).toString('utf8').split(' ');
+    out.set(rec.subarray(tab + 1).toString('utf8'), { mode, object });
+  }
+  return out;
+}
+
+/** Whether git reads a file's executable bit from the disk, as it does unless core.fileMode is false. */
+const fileModeOn = (root) => spawnSync('git', ['config', '--bool', 'core.fileMode'], { cwd: root, encoding: 'utf8' }).stdout.trim() !== 'false';
+
+// A file is hashed by its bytes and by whether its owner may run it. A file that cannot be run
+// keeps the hash of its bytes alone.
+function hashFile(abs, executable) {
+  const h = createHash('sha256');
+  if (executable) h.update('executable\0');
+  return h.update(fs.readFileSync(abs)).digest('hex');
+}
+
+/**
+ * A submodule, by the commit its checkout is at and by what `git status` shows changed in it,
+ * with the bytes of each file it lists, so a second edit to a changed file shows too. One that
+ * is not checked out is hashed by the commit git records for it.
+ */
+function hashSubmodule(root, rel, abs, recorded) {
+  if (!abs.equals(Buffer.from(path.join(root, rel)))) die(`the submodule at ${rel} has a path that is not UTF-8, so git cannot be run in it`);
+  const dir = path.join(root, rel);
+  // A checkout at the recorded commit with nothing changed hashes as one not checked out does.
+  const h = createHash('sha256').update('submodule\0');
+  if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
+  h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
+  const listed = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  for (let i = 0; i < listed.length; i++) {
+    const rec = listed[i];
+    h.update(rec).update('\0');
+    // A rename or a copy is followed by the name it came from.
+    if (/[RC]/.test(rec.subarray(0, 2).toString('latin1'))) h.update(listed[++i] ?? '').update('\0');
+    const at = Buffer.concat([Buffer.from(`${dir}/`), rec.subarray(3)]);
+    const st = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
+    else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
+/**
+ * What a tool says, as { value, failed }. Its stdout and its stderr are both in the value. A
+ * tool that exits non-zero, or cannot start, has `failed` set to why, and that is its value.
+ */
+function runTool(cmd, root) {
+  const r = spawnSync(cmd, { cwd: root, shell: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+  if (r.error) return { value: `failed: ${r.error.message}`, failed: `failed: ${r.error.message}` };
+  const out = r.stdout.trim();
+  const err = r.stderr.trim();
+  if (r.status !== 0) {
+    const first = (err || out).split('\n').find((l) => l.trim());
+    const why = `failed (${r.status === null ? `signal ${r.signal}` : `exit ${r.status}`})${first ? `: ${first.trim()}` : ''}`;
+    return { value: why, failed: why };
+  }
+  return { value: err ? `${out}\nstderr: ${err}` : out, failed: null };
+}
 
 // A symlink is hashed by where it points, whatever it points at, so repointing it is drift.
 // When it reaches a regular file, that file's bytes are in the hash too, as they were before
@@ -208,33 +299,41 @@ function hashLink(abs) {
 export function snapshot(root, task, env = process.env) {
   const files = {};
   const outputs = {};
-  for (const f of repoFiles(root).sort()) {
+  let index;
+  const recorded = (f) => (index ??= indexEntries(root)).get(f);
+  let modeOn;
+  for (const { path: f, abs } of repoFiles(root).sort(byPath)) {
     if (ALWAYS_IGNORED(f)) continue;
     const into = task.isOutput(f) ? outputs : task.isInput(f) ? files : null;
     if (!into) continue;
-    const abs = path.join(root, f);
-    let st;
-    try {
-      st = fs.lstatSync(abs);
-    } catch {
-      continue; // tracked, and deleted in the working tree
+    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    let hash = null;
+    if (st?.isFile()) {
+      // Where git does not read the bit from the disk, it is the one git records.
+      modeOn ??= fileModeOn(root);
+      hash = hashFile(abs, modeOn ? st.mode & 0o100 : recorded(f)?.mode === '100755');
+    } else if (st?.isSymbolicLink()) hash = hashLink(abs);
+    else if (into === files && recorded(f)?.mode === '160000') {
+      // A submodule is listed as its folder. One that is not checked out may have none.
+      hash = hashSubmodule(root, f, abs, recorded(f).object);
     }
-    if (st.isFile()) into[f] = sha(fs.readFileSync(abs));
-    else if (st.isSymbolicLink()) into[f] = hashLink(abs);
+    // Otherwise tracked, and deleted in the working tree.
+    if (hash === null) continue;
+    // Two names that are not UTF-8 can read as the same text. Each is in the hash, in git's order.
+    into[f] = Object.hasOwn(into, f) ? sha(`${into[f]}\0${hash}`) : hash;
   }
   const envHashes = {};
   for (const name of task.env) envHashes[name] = env[name] === undefined ? null : sha(env[name]);
   const tools = {};
+  const toolsFailed = [];
   for (const cmd of task.tools) {
-    try {
-      tools[cmd] = execSync(cmd, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    } catch (e) {
-      tools[cmd] = `ERROR: ${String(e.message).split('\n')[0]}`;
-    }
+    const { value, failed } = runTool(cmd, root);
+    tools[cmd] = value;
+    if (failed) toolsFailed.push([cmd, failed]);
   }
   const inputHash = sha(JSON.stringify({ format: FORMAT, definition: task.definition, files, env: envHashes, tools }));
   const outputHash = task.outputs.length ? sha(JSON.stringify(outputs)) : null;
-  return { inputHash, files, tools, outputs, outputHash };
+  return { inputHash, files, tools, toolsFailed, outputs, outputHash };
 }
 
 const shorten = (files) => Object.fromEntries(Object.entries(files).map(([f, h]) => [f, h.slice(0, 12)]));
@@ -1977,6 +2076,11 @@ function cli(root, argv) {
         return SKIPPED;
       };
       if (!named && deferred(task, before)) return skip(before.state);
+      // A tool that fails says nothing a stamp could hold, so the task is not run.
+      if (before.snap.toolsFailed.length) {
+        for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
+        return false;
+      }
       const trace = canTrace && !task.untraceable;
       // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
@@ -2074,7 +2178,9 @@ function cli(root, argv) {
       }
       if (res.trace) {
         // The files git sees now that were not there before the run: what the run made.
-        const made = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f) && !res.before.has(f) && fs.lstatSync(path.join(root, f), { throwIfNoEntry: false }));
+        const made = repoFiles(root)
+          .filter((f) => !ALWAYS_IGNORED(f.path) && !res.before.has(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
+          .map((f) => f.path);
         const cov = checkCoverage(task, after.files, res.trace, { made });
         // An output from before the run that is as it was: an earlier build may have left it.
         const kept = new Map([...res.before].filter(([f]) => Object.hasOwn(after.outputs, f)));
@@ -2218,9 +2324,10 @@ function cli(root, argv) {
   // whose stamp is not fresh prints none: no stamp vouches for what a failed build left.
   const outputs = (tasks, flags) => {
     const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => task.isOutput);
-    const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f) && isOutput.some((m) => m(f)));
-    const end = flags.has('--nul') ? '\0' : '\n';
-    process.stdout.write([...new Set(paths)].sort().map((f) => `${f}${end}`).join(''));
+    // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
+    const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
+    const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
+    process.stdout.write(Buffer.concat(paths.sort(byPath).flatMap((f) => [f.raw, end])));
     return 0;
   };
 
@@ -2255,7 +2362,11 @@ function cli(root, argv) {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel']);
   if (top.status !== 0) die('this folder is in no git repo');
-  process.exit(cli(fs.realpathSync(top.stdout.trim()), process.argv.slice(2)));
+  const raw = top.stdout.subarray(0, top.stdout.at(-1) === 10 ? -1 : undefined);
+  const text = raw.toString('utf8');
+  // Every path here is text, so a repo path that is not UTF-8 names a folder that is not there.
+  if (!Buffer.from(text).equals(raw)) die(`the repo's path ${JSON.stringify(text)} is not UTF-8, and stamp.mjs works only in a repo whose path is`);
+  process.exit(cli(fs.realpathSync(text), process.argv.slice(2)));
 }

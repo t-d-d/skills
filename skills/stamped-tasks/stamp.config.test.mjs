@@ -504,8 +504,9 @@ describe('stamp.mjs: a task its config says cannot run under a trace', () => {
 describe('stamp.mjs: each task built once from its config', async () => {
   const { skip: noTrace } = await traceNeeds();
 
-  // Every key set, and the plainest task. The values are what the script at 571dc08 wrote, so
-  // a change to how a task is built that moves the hash fails here.
+  // Every key set, and the plainest task. The values are what the script wrote once FORMAT
+  // rose to 11, so a change to how a task is built that moves the hash fails here. A change
+  // that raises FORMAT on purpose sets them anew.
   const FULL = {
     run: 'mkdir -p out && cat src/a.txt > out/a.txt',
     inputs: ['src/**', '!src/b.txt'],
@@ -523,9 +524,9 @@ describe('stamp.mjs: each task built once from its config', async () => {
     const repo = makeRepo({ full: FULL, pass: PASS });
     const r = stamp(repo, ['run', '--no-trace'], { MODEL: 'a' });
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 'full').inputHash, '04e6d034ea5273a01e0259142e734f5a4aa67a445c61bf5e83ceb6e248cf47c7');
-    assert.equal(stampOf(repo, 'pass').inputHash, '9571662bdaf8c9647dc4150e0e1cdf069b557679c27d4e0eb76803cfd4f81c7a');
-    assert.equal((await lib()).FORMAT, 10);
+    assert.equal(stampOf(repo, 'full').inputHash, '7a5840a153cb8d12aaba0f67d7b2c9837299525eb8f12a01f59d5133eeb0c0a7');
+    assert.equal(stampOf(repo, 'pass').inputHash, '7f39f6f40668024c1d08c709c3d0740b2235065f77153c4462e37c469b3f8268');
+    assert.equal((await lib()).FORMAT, 11);
   });
 
   test('an "inputs" glob that starts ./ stamps the files it names, and check reads stale after an edit', () => {
