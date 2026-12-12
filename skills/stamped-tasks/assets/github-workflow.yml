@@ -19,7 +19,7 @@
 # step. Change the setup in one job and change it in all four.
 #
 # Each job runs the repo's own copy of stamp.mjs, the one a session runs.
-# stamp.test.mjs runs the named steps below, from the skill's copy of this
+# stamp.ci.test.mjs runs the named steps below, from the skill's copy of this
 # file (assets/github-workflow.yml). Change a step in both files.
 #
 # A manual run, from a laptop that cannot trace (macOS):

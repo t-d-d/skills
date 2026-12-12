@@ -1,5 +1,5 @@
 // A property test for how stamp.mjs reads a trace. It sits beside the script and goes wherever
-// it is copied, as stamp.test.mjs does.
+// it is copied, as the stamp*.test.mjs files do.
 //
 // From a seed it makes a short script of file steps over a small scratch repo, runs the script
 // as a task under `stamp.mjs run` with real strace, and compares what the script reports with
@@ -79,6 +79,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { countSteps } from './count-steps.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const HERE = path.dirname(SELF);
@@ -804,7 +805,7 @@ function copyRepo(base, tasks) {
   const repo = path.join(base, 'repo');
   const skill = path.join(repo, '.claude/skills/stamped-tasks');
   fs.mkdirSync(path.join(skill, 'assets'), { recursive: true });
-  for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'SKILL.md', 'assets/github-workflow.yml']) {
+  for (const f of [...fs.readdirSync(HERE).filter((f) => f.endsWith('.mjs')), 'SKILL.md', 'assets/github-workflow.yml']) {
     fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
   }
   fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
@@ -1413,10 +1414,11 @@ async function cases() {
         });
       }
 
-      // Reading a trace takes time in step with its length. A trace of 8,000 renames, from a real
-      // run, takes about twice as long to read as its first half, and four times where the time
-      // grows with the square. Under three times passes.
-      test('reading a trace of 8,000 renames takes under three times as long as one of 4,000', { skip: tracer ? 'traced' : skip }, async () => {
+      // Reading a trace takes steps in step with its length. A trace of 8,000 renames, from a real
+      // run, takes about four times the steps to read as its first 2,000: 4.02 times here, and
+      // 4.86 times where each rename looks at every rename before it. Under 4.4 times passes.
+      // The count is of steps, not of time, so a busy machine does not fail it.
+      test('reading a trace of 8,000 renames takes under 4.4 times the steps of one of 2,000', { skip: tracer ? 'traced' : skip }, async () => {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
           const scriptFile = path.join(base, 'script.json');
@@ -1431,23 +1433,20 @@ async function cases() {
           const lines = fs.readFileSync(log, 'utf8').split('\n');
           const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
           assert.ok(renames.length >= 8000, `the trace holds ${renames.length} renames`);
-          const half = lines.slice(0, renames[3999] + 1).join('\n');
-          // The best of a few runs of each. A reading that ended early would be quick, so each
-          // must reach its last line with nothing refused.
-          const time = (text) => {
-            let best = Infinity;
-            for (let i = 0; i < 5; i++) {
-              const t = process.hrtime.bigint();
-              const parsed = lib.parseTrace(text, repo, before);
-              best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
-              assert.equal(parsed.refused, null);
-            }
-            return best;
+          const quarter = lines.slice(0, renames[1999] + 1).join('\n');
+          const whole = lines.slice(0, renames[7999] + 1).join('\n');
+          // A reading that ended early would take few steps, so each must reach its last line
+          // with nothing refused.
+          const steps = (text) => {
+            const { value, steps } = countSteps(() => lib.parseTrace(text, repo, before));
+            assert.equal(value.refused, null);
+            return steps;
           };
-          const small = time(half);
-          const whole = time(lines.join('\n'));
-          // Below a few milliseconds the clock's own noise is as large as the time.
-          assert.ok(whole < 3 * Math.max(small, 10), `8,000 renames took ${whole.toFixed(0)} ms to read, and 4,000 took ${small.toFixed(0)} ms`);
+          // The lines before the first rename, where the shell and its libraries load, are in
+          // both, so their steps are taken off each.
+          const start = steps(lines.slice(0, renames[0]).join('\n'));
+          const ratio = (steps(whole) - start) / (steps(quarter) - start);
+          assert.ok(ratio < 4.4, `8,000 renames took ${ratio.toFixed(2)} times the steps to read of 2,000`);
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }

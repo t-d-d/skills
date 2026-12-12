@@ -22,16 +22,16 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 - Node 18 or later and git, for the script. It has no other dependency.
 - `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run in CI runs the task again. Where the task's outputs come out different there, it fails unless the task says `"ci": "rebuild"`.
-- bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
+- bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo.
 - `strace`, python3 with `ctypes` on a libc with `renameat2`, and a `true` at `/bin` or `/usr/bin` that runs under another name, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
 
-- Keep `stamp.mjs`, `stamp.test.mjs` and `trace.property.test.mjs` as they are. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run `stamp.test.mjs`. `node --test` with the file's path is enough, and a repo whose test glob does not reach the skill's folder adds the path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp.test.mjs` alone.
-- Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because the test runs the steps from there.
-- Rewrite the skill's last section, "Running it here": where the script is, the command that runs its test, and the workflow file.
+- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs` and `trace.property.test.mjs`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
+- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp*.test.mjs` alone. The tests are split over six files so that none takes long alone, and `node --test` runs the files side by side.
+- Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
+- Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
 
   ```
@@ -48,6 +48,15 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Names each file a task makes that git sees. A traced run now ends `UNCOVERED` and lists it as made but not declared. List it in `outputs` where the repo commits it, in `scratch` where it does not, or have git ignore it. The `result` file needs no entry.
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` reruns one listed first, and says so.
+
+## Updating a copy made before the tests were split
+
+A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the script's tests were split over six files. After updating such a copy:
+
+- Delete `stamp.test.mjs`. Its cases are now in the `stamp*.test.mjs` files, and no file of that name is left, so a command that still names it fails rather than run part of the tests.
+- Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
+- Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
+- Two tests of how long a trace takes to read now count steps in place of timing them, so they no longer fail by chance on a busy machine: "the steps to read a trace keep step with its length where many processes rename", and the property test's case of 8,000 renames. Each passes where four times the trace takes under 4.4 times the steps. The first used to pass where twice the trace took under three times as long.
 
 ## Updating a copy made before the `local` key
 
@@ -106,7 +115,7 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
 - No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. A step that runs a program copies `true` from `/bin` or `/usr/bin` and runs the copy under another name, and a case with one skips where that fails, as it does with busybox. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
+- Without strace the file skips its cases, as the `stamp.traced*.test.mjs` files skip theirs. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. A step that runs a program copies `true` from `/bin` or `/usr/bin` and runs the copy under another name, and a case with one skips where that fails, as it does with busybox. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
 - `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see
