@@ -436,6 +436,21 @@ describe('the example workflow', () => {
       const repo = makeRepo({ t: PASS });
       assert.equal(commit(repo).status, 0);
     });
+
+    // The workflow cancels a branch's older run when a newer one starts.
+    // always() would still run this step in the cancelled job, and push
+    // stamps from a run stopped partway.
+    test('runs after a failed step, and not in a cancelled job', () => {
+      const lines = jobs().stamp;
+      const at = lines.findIndex((l) => l.trim() === '- name: Commit stamps');
+      assert.ok(at >= 0, 'the stamp job has no "Commit stamps" step');
+      const indent = lines[at].indexOf('-');
+      let end = at + 1;
+      while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+      const ifs = lines.slice(at + 1, end).filter((l) => /^\s+if:/.test(l)).map((l) => l.trim());
+      assert.deepEqual(ifs, ['if: ${{ !cancelled() }}']);
+    });
+
   });
 
   test("the status step exits with the run's status, and fails when there is none", () => {
@@ -473,6 +488,19 @@ describe('the example workflow', () => {
     assert.match(want, /setup-node/);
     for (const [name, lines] of Object.entries(all)) assert.equal(setup(lines), want, `the ${name} job's setup differs from the stamp job's`);
     for (const [name, lines] of Object.entries(all)) assert.doesNotMatch(lines.join('\n'), /^ {4}env:/m, `the ${name} job has an env the other jobs do not see`);
+  });
+
+  // A manual run and a pull-request run on one branch fall in different
+  // workflow-level groups, so the stamp job needs a group of its own, or both
+  // push to the branch at once. It queues rather than cancels, so a push to
+  // the pull request does not stop a manual run before it commits.
+  test("the stamp job's concurrency group is keyed by the branch alone, and queues", () => {
+    const text = jobs().stamp.join('\n');
+    const m = text.match(/^ {4}concurrency:\n {6}group: (.*)\n {6}cancel-in-progress: (.*)$/m);
+    assert.ok(m, 'the stamp job has no concurrency group of its own');
+    assert.match(m[1], /github\.head_ref \|\| github\.ref_name/);
+    assert.doesNotMatch(m[1], /event_name/);
+    assert.equal(m[2], 'false');
   });
 
   // A task's `tools` may run `strace -V`. Where strace is missing that hashes

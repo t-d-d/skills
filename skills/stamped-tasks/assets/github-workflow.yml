@@ -35,6 +35,9 @@ on:
   schedule:
     - cron: "17 3 * * *"
 
+# A newer run on a branch cancels the older one. The event name keeps the
+# gate's push and the nightly audit on main from cancelling each other. The
+# stamp job, which pushes, has a group of its own below.
 concurrency:
   group: stamp-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -61,6 +64,15 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest   # ADJUST: a self-hosted runner must allow ptrace, for strace
+    # Keyed by the branch alone. A manual run and a pull-request run on one
+    # branch fall in different groups above, and without this both would push
+    # stamps to the branch at once. The second job waits, and checks out the
+    # branch after the first has pushed. GitHub keeps one waiting job per
+    # group, so a third run's job replaces the waiting one, which ends
+    # cancelled. Run the replaced one again if its check is required.
+    concurrency:
+      group: stamp-job-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -94,8 +106,12 @@ jobs:
           status=0
           node "$STAMP" run --strict || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
+      # Runs after a failed step, so the tasks that passed keep their stamps,
+      # and not in a cancelled job, which would push stamps from a run
+      # stopped partway. A job that times out is cancelled too, and keeps no
+      # stamps: give it a timeout-minutes long enough for its stale tasks.
       - name: Commit stamps
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           [ -d .stamps ] || exit 0
           # The stamps, and the outputs of each fresh task, which its stamp holds the hashes of.
