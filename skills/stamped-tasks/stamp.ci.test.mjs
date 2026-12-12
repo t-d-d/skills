@@ -3,206 +3,213 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SCRIPT, lib, tempDir, NO_SIGN, git, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
+import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
 
-// stamp.mjs in CI: who wrote a stamp, what a named runner does with one, and
-// the example workflow's steps, run as a GitHub runner runs them. stamp.helpers.mjs holds what the files share.
+// stamp.mjs: where a stamp is written and read, and the example workflow's steps, run as a
+// GitHub runner runs them. stamp.helpers.mjs holds what the files share.
 
-describe('stamp.mjs: who wrote the stamp', () => {
-  const stamped = () => {
-    const repo = makeRepo({ t: PASS });
-    stamp(repo, ['run', '--no-enforce']);
-    return repo;
+// A plain run remembers a pass on this machine, in the repo's git folder, and leaves .stamps as
+// it is. run --write writes .stamps, and only from an enforced run.
+describe('stamp.mjs: where stamps live', async () => {
+  const { skip } = await enforceNeeds();
+  const clean = (repo) => git(repo, 'status', '--porcelain', '--untracked-files=all');
+  // A task that leaves a line in log.txt each time it runs, which an unenforced run allows.
+  const COUNT = { run: 'echo ran >> log.txt', inputs: ['src/**'] };
+  const runs = (repo) => (existsSync(join(repo, 'log.txt')) ? readFileSync(join(repo, 'log.txt'), 'utf-8').split('\n').filter(Boolean).length : 0);
+  const cloneOf = (origin) => {
+    const work = join(tempDir('stamped-clone-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    return work;
   };
 
-  test('check --require-enforced rejects a stamp from a run that was not enforced', () => {
-    const repo = stamped();
+  test('a plain run of a passing task leaves git status empty and writes the stamp in the git folder', () => {
+    const repo = makeRepo({ t: PASS });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(clean(repo), '');
+    assert.ok(existsSync(join(repo, '.git', 'stamps', 't.json')));
+    assert.ok(!existsSync(join(repo, '.stamps')));
+    assert.match(r.out, /^Remembered on this machine\. stamp run --write writes the stamps the repo commits\.$/m);
+  });
+
+  test('a second plain run does not run the task, and says nothing of remembering', () => {
+    const repo = makeRepo({ t: COUNT });
+    assert.equal(runUnenforced(repo).status, 0);
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(runs(repo), 1);
+    assert.match(r.out, /^fresh\s+t\b/m);
+    assert.doesNotMatch(r.out, /Remembered/);
+  });
+
+  test('check after a plain run prints fresh (here) and passes, and fails in a clone of the same commit', () => {
+    const repo = makeRepo({ t: PASS });
+    runUnenforced(repo);
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /^fresh \(here\) t\s+\(passed on this machine, not yet in \.stamps\)$/m);
+    const other = stamp(cloneOf(repo), ['check']);
+    assert.equal(other.status, 1, other.out);
+    assert.match(other.out, /^(?:STALE|MISSING)\s+t\b/m);
+  });
+
+  test('run --write after a plain run copies the stamp to .stamps without running the task, and runs it in a clone with none', { skip }, () => {
+    const repo = makeRepo({ t: PASS });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    const local = stampOf(repo, 't');
+    assert.equal(local.enforced, true);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /^RUN\b/m);
+    assert.match(r.out, /^COPIED\s+t\b/m);
+    assert.deepEqual(committedOf(repo, 't'), local);
+    assert.match(stamp(repo, ['check']).out, /^fresh\s+t\s+\(/m);
+
+    const other = cloneOf(makeRepo({ t: PASS }));
+    const o = stamp(other, ['run', '--write']);
+    assert.equal(o.status, 0, o.out);
+    assert.match(o.out, /^RUN\s+t\b/m);
+    assert.equal(committedOf(other, 't').enforced, true);
+    assert.doesNotMatch(o.out, /Remembered/);
+  });
+
+  test('run --write does not copy a local stamp that was not enforced: it runs the task', { skip }, () => {
+    const repo = makeRepo({ t: PASS });
+    runUnenforced(repo);
     assert.equal(stampOf(repo, 't').enforced, false);
-    const r = stamp(repo, ['check', '--require-enforced']);
-    assert.equal(r.status, 1);
-    assert.match(r.out, /UNENFORCED\s+t/);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /^RUN\s+t\b/m);
+    assert.equal(committedOf(repo, 't').enforced, true);
   });
 
-  test('check --require-runner accepts a stamp the named runner wrote', () => {
+  test('run --write reads freshness from .stamps alone, and runs a task with a fresh unenforced stamp there', { skip }, () => {
     const repo = makeRepo({ t: PASS });
-    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
-    const r = stamp(repo, ['check', '--require-runner=ci']);
+    runUnenforced(repo);
+    commitStamp(repo, 't', { enforced: false });
+    const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /^RUN\s+t\b/m);
+    assert.equal(committedOf(repo, 't').enforced, true);
   });
 
-  test('it rejects a stamp another runner wrote as UNTRUSTED, naming both runners', () => {
-    const r = stamp(stamped(), ['check', '--require-runner=ci']);
+  test('with the ABI forced below 2, run --write exits 1 before any task runs and names what is missing, and a plain run remembers an unenforced pass', () => {
+    const repo = makeRepo({ t: COUNT });
+    const r = stamp(repo, ['run', '--write'], { STAMP_LANDLOCK_MAX_ABI: '1' });
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNTRUSTED\s+t/);
-    assert.match(r.out, /"local"/);
-    assert.match(r.out, /"ci"/);
+    assert.match(r.out, /needs (?:Landlock ABI 2 or later|a kernel with Landlock|python3|Linux)/);
+    assert.match(r.out, /--write writes only enforced stamps/);
+    assert.equal(runs(repo), 0);
+    assert.ok(!hasCommitted(repo, 't'));
+    assert.ok(!hasStamp(repo, 't'));
+    const p = runUnenforced(repo);
+    assert.equal(p.status, 0, p.out);
+    assert.equal(stampOf(repo, 't').enforced, false);
+    assert.ok(!hasCommitted(repo, 't'));
   });
 
-  test('it rejects a stamp that names no runner, and says so', () => {
-    const repo = stamped();
-    const file = join(repo, '.stamps', 't.json');
-    const { runner, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
-    write(repo, '.stamps/t.json', `${JSON.stringify(rest, null, 2)}\n`);
-    const r = stamp(repo, ['check', '--require-runner=ci']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNTRUSTED\s+t\s+\(the stamp names no runner, not "ci"\)/);
-  });
-
-  test('it passes the stamp of a task whose "ci" is trust, whoever wrote it', () => {
-    const repo = makeRepo({ t: { ...PASS, ci: 'trust' } });
-    stamp(repo, ['run', '--no-enforce']);
-    const r = stamp(repo, ['check', '--require-runner=ci']);
-    assert.equal(r.status, 0, r.out);
-  });
-
-  test('check --require-author exits 2 and points to --require-runner', () => {
-    for (const arg of ['--require-author=stamp-bot', '--require-author']) {
-      const r = stamp(stamped(), ['check', arg]);
-      assert.equal(r.status, 2, r.out);
-      assert.match(r.out, /--require-runner/);
-    }
-  });
-
-  test('a named runner reruns a fresh stamp another runner wrote, and records its own name', () => {
-    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'] } });
-    stamp(repo, ['run', '--no-enforce']);
-    assert.equal(stampOf(repo, 't').runner, 'local');
-    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
-    assert.equal(stampOf(repo, 't').runner, 'ci');
-    assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n');
-    stamp(repo, ['run', '--no-enforce'], { STAMP_RUNNER: 'ci' });
-    assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\nran\n', 'its own stamp is fresh, so it does not run again');
-  });
-});
-
-// A named runner that meets a fresh stamp another runner wrote does what the task's "ci" says:
-// skip it, rerun and fail where an output differs, or rerun and keep what the rerun wrote.
-describe('stamp.mjs: what a named runner does with a stamp another runner wrote', async () => {
-  const { enforcementGap } = await lib().catch(() => ({ enforcementGap: () => 'the script' }));
-  // A build whose output says who ran it, so a runner can be made to write different bytes.
-  const WHO = { run: 'mkdir -p out && { tr a-z A-Z < src/a.txt; printf %s "$WHO"; } > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] };
-  const withCi = (ci) => (ci === undefined ? { ...WHO } : { ...WHO, ci });
-  const ci = (repo, who = '', args = ['run', '--no-enforce']) => stamp(repo, args, { STAMP_RUNNER: 'ci', WHO: who });
-  const stampText = (repo) => readFileSync(join(repo, '.stamps', 't.json'), 'utf-8');
-  /** A repo with task t, stamped by the local runner. */
-  const stampedLocally = (value, files = {}) => {
-    const repo = makeRepo({ t: withCi(value) }, files);
-    const r = stamp(repo, ['run', '--no-enforce']);
-    assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 't').runner, 'local');
-    return repo;
-  };
-
-  test('a trust task is skipped, and its command does not run', () => {
-    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'], ci: 'trust' } });
-    stamp(repo, ['run', '--no-enforce']);
-    const before = stampText(repo);
-    const r = ci(repo);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /fresh\s+t .*skipped/);
-    assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\n');
-    assert.equal(stampText(repo), before);
-  });
-
-  for (const value of ['confirm', undefined]) {
-    const what = value ? 'a confirm task' : 'a task with no "ci" key';
-
-    test(`${what} whose rerun writes the same outputs gets a stamp that names the runner`, () => {
-      const repo = stampedLocally(value);
-      const r = ci(repo);
-      assert.equal(r.status, 0, r.out);
-      assert.match(r.out, /RUN\s+t/);
-      assert.equal(stampOf(repo, 't').runner, 'ci');
-      assert.equal(stamp(repo, ['check']).status, 0);
-    });
-
-    test(`${what} whose rerun writes a different output gets no stamp, and run names the task and the file`, () => {
-      const repo = stampedLocally(value);
-      const before = stampText(repo);
-      const r = ci(repo, 'ci');
-      assert.equal(r.status, 1, r.out);
-      assert.match(r.out, /DIFFERS\s+t\b/);
-      assert.match(r.out, /changed\s+out\/a\.txt/);
-      assert.equal(stampText(repo), before, 'the stamp file is byte for byte what it was');
-      assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\nci', "the rerun's output stays in the working tree");
-      assert.match(stamp(repo, ['check']).out, /ALTERED\s+t/);
-      assert.equal(stamp(repo, ['outputs']).out, '');
-    });
-  }
-
-  test('a rebuild task whose rerun writes a different output gets a stamp with the new hashes', () => {
-    const repo = stampedLocally('rebuild');
-    const was = stampOf(repo, 't').outputs['out/a.txt'];
-    const r = ci(repo, 'ci');
-    assert.equal(r.status, 0, r.out);
-    const s = stampOf(repo, 't');
-    assert.equal(s.runner, 'ci');
-    assert.notEqual(s.outputs['out/a.txt'], was);
+  test('check prints UNENFORCED and fails for an unenforced stamp in .stamps, and passes on an unenforced local one', () => {
+    const repo = makeRepo({ t: PASS });
+    runUnenforced(repo);
     assert.equal(stamp(repo, ['check']).status, 0);
-    assert.equal(stamp(repo, ['outputs']).out, 'out/a.txt\n');
+    commitStamp(repo, 't', { enforced: false });
+    rmSync(join(localStore(repo), 't.json'));
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^UNENFORCED t\b/m);
   });
 
-  for (const value of ['trust', 'confirm', 'rebuild', undefined]) {
-    test(`a missing or a stale stamp is run and stamped, with no comparison, under ${value ?? 'no key'}`, () => {
-      const missing = makeRepo({ t: withCi(value) });
-      const r = ci(missing, 'ci');
-      assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(missing, 't').runner, 'ci');
+  test('a stamp in .stamps that says enforced is fresh to check, and a plain run does not run its task', () => {
+    const repo = makeRepo({ t: COUNT });
+    runUnenforced(repo);
+    commitStamp(repo, 't');
+    rmSync(join(localStore(repo), 't.json'));
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 0, c.out);
+    assert.match(c.out, /^fresh\s+t\s+\(/m);
+    assert.equal(runUnenforced(repo).status, 0);
+    assert.equal(runs(repo), 1);
+    assert.ok(!hasStamp(repo, 't'));
+  });
 
-      const stale = stampedLocally(value);
-      write(stale, 'src/b.txt', 'changed\n');
-      const s = ci(stale, 'ci');
-      assert.equal(s.status, 0, s.out);
-      assert.equal(stampOf(stale, 't').runner, 'ci');
-      assert.equal(readFileSync(join(stale, 'out/a.txt'), 'utf-8'), 'A\nci');
-      assert.equal(stamp(stale, ['check']).status, 0);
-    });
-  }
+  test('in a linked worktree, the local stamp is written under that worktree\'s own git folder', () => {
+    const repo = makeRepo({ t: PASS });
+    const wt = join(tempDir('stamped-wt-'), 'wt');
+    git(repo, 'worktree', 'add', '-q', '--detach', wt);
+    const r = runUnenforced(wt);
+    assert.equal(r.status, 0, r.out);
+    const own = git(wt, 'rev-parse', '--absolute-git-dir');
+    assert.notEqual(own, join(repo, '.git'));
+    assert.ok(existsSync(join(own, 'stamps', 't.json')));
+    assert.ok(!existsSync(join(repo, '.git', 'stamps')));
+    assert.equal(clean(wt), '');
+    assert.equal(stamp(repo, ['check']).status, 1, 'the main worktree has no stamp of its own');
+  });
 
-  for (const value of ['trust', 'confirm', 'rebuild']) {
-    test(`with no runner named, a ${value} task runs as it does with no key`, () => {
-      // A stamp the ci runner wrote is fresh to the local runner, and skipped.
-      const repo = makeRepo({ t: withCi(value) });
-      ci(repo);
-      const r = stamp(repo, ['run', '--no-enforce'], { WHO: 'local' });
-      assert.equal(r.status, 0, r.out);
-      assert.match(r.out, /fresh\s+t .*skipped/);
-      assert.equal(stampOf(repo, 't').runner, 'ci');
-      // --force reruns it and keeps what the rerun wrote.
-      const f = stamp(repo, ['run', '--no-enforce', '--force'], { WHO: 'local' });
-      assert.equal(f.status, 0, f.out);
-      assert.equal(stampOf(repo, 't').runner, 'local');
-      assert.equal(stamp(repo, ['check']).status, 0);
-    });
-  }
-
-  for (const value of ['trust', 'confirm', undefined]) {
-    test(`--force holds a rerun of another runner's stamp to confirm, under ${value ?? 'no key'}`, () => {
-      const repo = stampedLocally(value);
-      const before = stampText(repo);
-      const r = ci(repo, 'ci', ['run', '--no-enforce', '--force']);
-      assert.equal(r.status, 1, r.out);
-      assert.match(r.out, /DIFFERS\s+t\b/);
-      assert.equal(stampText(repo), before);
-    });
-  }
-
-  test('a task that reads the outputs of a task that failed its confirm is not run, and gets no stamp', () => {
-    const tasks = {
-      t: WHO,
-      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
-    };
-    const repo = makeRepo(tasks);
-    assert.equal(stamp(repo, ['run', '--no-enforce']).status, 0);
-    const before = readFileSync(join(repo, '.stamps', 'u.json'), 'utf-8');
-    const r = ci(repo, 'ci');
+  // run --write stamps a task with outputs only where each is the file the last commit holds.
+  const LINE = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
+  test('run --write prints DIFFERS and writes no stamp where a committed output differs from what the task writes, and stamps it once that is committed', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /DIFFERS\s+t\b/);
-    assert.match(r.out, /BLOCKED\s+u\b.*\bt\b/);
-    assert.match(r.out, /out\/a\.txt/);
-    assert.equal(readFileSync(join(repo, 'gen/a.txt'), 'utf-8'), 'A\n', 'u did not run');
-    assert.equal(readFileSync(join(repo, '.stamps', 'u.json'), 'utf-8'), before);
-    assert.equal(stamp(repo, ['outputs']).out, '');
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.ok(r.out.includes(LINE), r.out);
+    assert.match(r.out, /^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+    assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\n', 'the new bytes stay in the working tree');
+    git(repo, 'commit', '-q', '-am', 'build');
+    const again = stamp(repo, ['run', '--write']);
+    assert.equal(again.status, 0, again.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write prints DIFFERS where the task writes an output the commit lacks, and where the commit holds one it no longer writes', { skip }, () => {
+    const added = makeRepo({ t: BUILD });
+    const a = stamp(added, ['run', '--write']);
+    assert.equal(a.status, 1, a.out);
+    assert.match(a.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(added, 't'));
+
+    const removed = makeRepo({ t: { ...BUILD, run: `rm -f out/old.txt && ${BUILD.run}` } }, { 'out/a.txt': 'A\n', 'out/old.txt': 'left over\n' });
+    const r = stamp(removed, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^\s+out\/old\.txt$/m);
+    assert.doesNotMatch(r.out, /^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(removed, 't'));
+  });
+
+  test('a plain run stamps whatever the commit holds, and run --write then copies nothing and prints DIFFERS', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    const p = stamp(repo, ['run']);
+    assert.equal(p.status, 0, p.out);
+    assert.equal(stampOf(repo, 't').enforced, true);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.doesNotMatch(r.out, /^RUN\b/m);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('a task that reads the outputs of a task that ended DIFFERS is BLOCKED', { skip }, () => {
+    const repo = makeRepo({ t: BUILD, u: { run: 'cat out/a.txt', inputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.match(r.out, /^BLOCKED  u\b/m);
+    assert.ok(!hasCommitted(repo, 'u'));
+  });
+
+  test('run --write does not copy the local stamp of a task that reads the outputs of a task that ended DIFFERS: it is BLOCKED', { skip }, () => {
+    const repo = makeRepo({ t: BUILD, u: { run: 'cat out/a.txt', inputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
+    const p = stamp(repo, ['run']);
+    assert.equal(p.status, 0, p.out);
+    assert.equal(stampOf(repo, 'u').enforced, true);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.match(r.out, /^BLOCKED  u\b/m);
+    assert.doesNotMatch(r.out, /^COPIED   u\b/m);
+    assert.ok(!hasCommitted(repo, 'u'));
   });
 
   test('a task that reads the outputs of a task that failed is not run', () => {
@@ -210,7 +217,7 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
       t: { run: 'mkdir -p out && echo half > out/a.txt && false', inputs: ['src/**'], outputs: ['out/**'] },
       u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
     });
-    const r = stamp(repo, ['run', '--no-enforce']);
+    const r = runUnenforced(repo);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /FAILED\s+t\b/);
     assert.match(r.out, /BLOCKED\s+u\b/);
@@ -218,115 +225,55 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
     assert.ok(!existsSync(join(repo, 'gen')));
   });
 
-  test('a task listed before the task whose outputs it reads is refused before any task runs, not blocked', () => {
-    const repo = makeRepo({
-      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
-      t: { run: 'mkdir -p out && echo X > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
-    }, { 'out/a.txt': 'old\n' });
-    const r = stamp(repo, ['run', '--no-enforce']);
-    assert.equal(r.status, 2, r.out);
-    assert.match(r.out, /list t before u\b/);
-    assert.doesNotMatch(r.out, /BLOCKED/);
-    assert.ok(!existsSync(join(repo, 'gen')), 'u did not run');
-  });
-
   test('a task whose stamp names outputs that a failed task removed is not run', () => {
     const repo = makeRepo({
       t: { run: 'rm -rf out && mkdir out && test -e src/go && echo A > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
       u: { run: 'mkdir -p gen && ls out > gen/list.txt', inputs: ['out/**'], outputs: ['gen/**'] },
     }, { 'src/go': '' });
-    assert.equal(stamp(repo, ['run', '--no-enforce']).status, 0);
+    assert.equal(runUnenforced(repo).status, 0);
     rmSync(join(repo, 'src/go'));
-    const r = stamp(repo, ['run', '--no-enforce']);
+    const r = runUnenforced(repo);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /FAILED\s+t\b/);
     assert.match(r.out, /BLOCKED\s+u\b/);
     assert.equal(readFileSync(join(repo, 'gen/list.txt'), 'utf-8'), 'a.txt\n', 'u did not run');
   });
 
-  test("changing a task's ci value leaves its stamp fresh", () => {
-    const repo = stampedLocally('confirm');
-    for (const value of ['trust', 'rebuild', undefined]) {
-      config(repo, { t: withCi(value) });
-      const r = stamp(repo, ['check']);
-      assert.equal(r.status, 0, `${value}: ${r.out}`);
-    }
+  test('in a repo with no commit yet, run --write does not compare outputs with a commit', { skip }, () => {
+    const repo = tempDir('stamped-');
+    initRepo(repo);
+    write(repo, 'src/a.txt', 'a\n');
+    write(repo, 'stamp.config.json', JSON.stringify({ tasks: { t: BUILD } }));
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
   });
 
-  for (const value of ['always', 'Trust', true, 1, null]) {
-    test(`a ci value of ${JSON.stringify(value)} exits 2 and names the task and the key`, () => {
-      const repo = makeRepo({ t: { ...PASS, ci: value } });
-      for (const args of [['run', '--no-enforce'], ['check']]) {
-        const r = stamp(repo, args);
-        assert.equal(r.status, 2, r.out);
-        assert.match(r.out, /task "t"/);
-        assert.match(r.out, /"ci"/);
-      }
-    });
-  }
-
-  describe('enforced', () => {
-    const gap = existsSync(SCRIPT) ? enforcementGap() : null;
-    const skip = gap ? `enforcing a task's globs needs ${gap}, which is missing here` : false;
-
-    test('a run that can enforce reruns a fresh unenforced stamp under trust, and fails it where an output differs', { skip }, () => {
-      const same = stampedLocally('trust');
-      const r = ci(same, '', ['run']);
-      assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(same, 't').enforced, true);
-      assert.equal(stampOf(same, 't').runner, 'ci');
-
-      const differs = stampedLocally('trust');
-      const before = stampText(differs);
-      const d = ci(differs, 'ci', ['run']);
-      assert.equal(d.status, 1, d.out);
-      assert.match(d.out, /DIFFERS\s+t\b/);
-      assert.equal(stampText(differs), before);
-    });
-
-    test('with no runner named, an enforced run replaces an unenforced stamp under trust, as with no key', { skip }, () => {
-      const repo = stampedLocally('trust');
-      const r = stamp(repo, ['run'], { WHO: 'local' });
-      assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(repo, 't').enforced, true);
-      assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\nlocal');
-    });
+  test('audit and outputs ignore a local stamp', () => {
+    const repo = makeRepo({ t: BUILD });
+    runUnenforced(repo);
+    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.equal(stamp(repo, ['outputs']).out, '');
+    const a = stamp(repo, ['audit']);
+    assert.equal(a.status, 1, a.out);
+    assert.match(a.out, /^MISSING\s+t\b.*not audited/m);
   });
 
-  describe('and the commit step', () => {
-    const commit = (work) => runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
-    /** An origin, and a clone of it whose local stamp and output are pushed. */
-    const pushedLocally = (value) => {
-      const origin = makeRepo({ t: withCi(value) });
-      const work = join(tempDir('stamped-work-'), 'clone');
-      git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
-      git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-enforce']);
-      git(work, 'add', '-A');
-      git(work, '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'local stamp');
-      git(work, 'push', '-q', 'origin', 'HEAD:main');
-      return { origin, work };
-    };
+  test('STAMP_RUNNER is ignored, and no stamp gets a runner field', () => {
+    const repo = makeRepo({ t: PASS });
+    const r = runUnenforced(repo, [], { STAMP_RUNNER: 'ci' });
+    assert.equal(r.status, 0, r.out);
+    assert.ok(!Object.hasOwn(stampOf(repo, 't'), 'runner'));
+  });
 
-    for (const value of ['confirm', undefined]) {
-      test(`commits nothing after a failed confirm, under ${value ?? 'no key'}`, () => {
-        const { origin, work } = pushedLocally(value);
-        const head = git(origin, 'rev-parse', 'main');
-        assert.equal(ci(work, 'ci').status, 1);
-        const r = commit(work);
-        assert.equal(r.status, 0, r.stderr);
-        assert.equal(git(origin, 'rev-parse', 'main'), head);
-      });
-    }
-
-    test('commits the stamp with the outputs after a rebuild', () => {
-      const { origin, work } = pushedLocally('rebuild');
-      assert.equal(ci(work, 'ci').status, 0);
-      const r = commit(work);
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json\nout/a.txt');
-      assert.equal(git(origin, 'show', 'main:out/a.txt'), 'A\nci');
-    });
+  test('a stamp with a runner field reads as it would without one', () => {
+    const repo = makeRepo({ t: PASS });
+    runUnenforced(repo);
+    commitStamp(repo, 't', { enforced: true, runner: 'ci' });
+    rmSync(join(localStore(repo), 't.json'));
+    const r = stamp(repo, ['check'], { STAMP_RUNNER: 'local' });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /^fresh\s+t\s+\(/m);
   });
 });
 
@@ -341,26 +288,25 @@ describe('the example workflow', () => {
     for (const name of ['Run stale tasks', 'Commit stamps', "Report the run's status"]) assert.doesNotMatch(step(name), /\$\{\{/);
   });
 
-  // The step runs `run --require-enforced`, which needs Landlock, python3 and
-  // strace. Where one is missing, it refuses with 2 before any task runs, so
-  // only the refusal is checked there; the stamps are checked only where the
-  // run is enforced.
-  test('the run step runs as the ci runner and records the exit status without failing', async () => {
-    assert.match(workflowText(), /^env:\n(?:  .*\n)*  STAMP_RUNNER: ci$/m);
+  // The step runs `run --write`, which needs Landlock, python3 and strace.
+  // Where one is missing, it exits 1 before any task runs, so only that is
+  // checked there; the stamps are checked only where the run is enforced.
+  test('the run step writes .stamps and records the exit status without failing', async () => {
+    assert.doesNotMatch(workflowText(), /STAMP_RUNNER|--require-|--no-enforce/);
     const { enforcementGap } = await lib();
     const repo = makeRepo({ t: PASS, bad: { run: 'false', inputs: ['src/**'] } });
     const out = githubOutput();
-    const r = runStep('Run stale tasks', { STAMP: SCRIPT, STAMP_RUNNER: 'ci', GITHUB_OUTPUT: out, HOME: repo }, repo);
+    const r = runStep('Run stale tasks', { STAMP: SCRIPT, GITHUB_OUTPUT: out, HOME: repo }, repo);
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
     if (enforcementGap() === null) {
-      assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
-      assert.equal(stampOf(repo, 't').runner, 'ci');
+      assert.equal(committedOf(repo, 't').enforced, true);
     } else {
-      assert.equal(readFileSync(out, 'utf-8'), 'status=2\n');
-      assert.match(r.stderr, /enforcing a task's globs needs .*--require-enforced refuses/);
-      assert.ok(!hasStamp(repo, 't'));
+      assert.match(`${r.stdout}${r.stderr}`, /--write writes only enforced stamps/);
+      assert.ok(!hasCommitted(repo, 't'));
     }
-    assert.ok(!hasStamp(repo, 'bad'));
+    assert.ok(!hasCommitted(repo, 'bad'));
+    assert.ok(!hasStamp(repo, 't'), 'run --write remembers nothing on the machine');
   });
 
   describe('the commit step', () => {
@@ -369,7 +315,8 @@ describe('the example workflow', () => {
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-enforce']);
+      runUnenforced(work);
+      commitStamp(work, 't');
       return { origin, work };
     };
     const commit = (work) => runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
@@ -392,17 +339,16 @@ describe('the example workflow', () => {
       assert.equal(git(origin, 'rev-parse', 'main'), head);
     });
 
-    test('commits an output the run wrote or removed with its stamp, and not the outputs of a task that failed', () => {
-      const failing = { run: 'echo half > half.txt; false', inputs: ['src/b.txt'], outputs: ['half.txt'] };
-      const origin = makeRepo({ t: { ...BUILD, run: `rm -f out/old.txt && ${BUILD.run}`, inputs: ['src/a.txt'] }, failing }, { 'out/old.txt': 'left over\n' });
+    test('commits .stamps alone, and no output beside it', () => {
+      const origin = makeRepo({ t: BUILD });
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
-      stamp(work, ['run', '--no-enforce']);
-      write(work, 'src/b.txt', 'an unrelated edit\n');
+      runUnenforced(work);
+      commitStamp(work, 't');
       const r = commit(work);
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json\nout/a.txt\nout/old.txt');
+      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
       assert.equal(git(origin, 'log', '-1', '--format=%an', 'main'), 'stamp-bot');
     });
 
@@ -448,13 +394,12 @@ describe('the example workflow', () => {
     assert.equal(runStep("Report the run's status", {}).status, 1);
   });
 
-  test('gate checks enforcement and runner, audit audits, and each runs the script named in STAMP', () => {
-    assert.match(workflowText(), /node "\$STAMP" check --require-enforced --require-runner=ci$/m);
-    assert.match(workflowText(), /node "\$STAMP" check --require-enforced$/m);
+  test('the stamp job runs run --write, gate and fork run a plain check, audit audits, and each runs the script named in STAMP', () => {
+    assert.match(step('Run stale tasks'), /node "\$STAMP" run --write \|\|/);
+    assert.match(step('Check the stamps on main'), /^node "\$STAMP" check$/);
+    assert.match(step('Check every stamp'), /^node "\$STAMP" check$/);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);
     assert.doesNotMatch(workflowText(), /fetch-depth/);
-    // The gate wants the runner the workflow names in STAMP_RUNNER.
-    assert.match(workflowText(), /^  STAMP_RUNNER: ci$/m);
   });
 
   /** Each job under `jobs:`, by name, as its lines, read without a YAML parser. */
@@ -522,7 +467,7 @@ describe('the example workflow', () => {
     assert.match(fork, /head\.repo\.full_name != github\.repository/);
     assert.match(jobs().stamp.join('\n'), /head\.repo\.full_name == github\.repository/);
     assert.match(fork, /contents: read/);
-    assert.match(fork, /node "\$STAMP" check --require-enforced$/m);
+    assert.match(fork, /node "\$STAMP" check$/m);
     assert.doesNotMatch(fork, /secrets\.|git push/);
   });
 });

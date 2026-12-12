@@ -2,14 +2,14 @@
 #
 # Four jobs:
 #   stamp  pull requests and manual runs: run stale tasks with the kernel
-#          enforcing their globs, and commit the stamps to the same branch,
-#          with the outputs of each task that got one.
+#          enforcing their globs, and commit the stamps to the same branch.
+#          A task whose outputs differ from the commit ends DIFFERS and gets
+#          no stamp: its author commits what the task writes.
 #   fork   pull requests from a fork: check every stamp, read-only.
-#   gate   pushes to main: every stamp must be fresh, enforced and written by
-#          the ci runner, unless its task says trust.
-#   audit  nightly: rerun every task, and fail if a stamp no longer
-#          reproduces, an output comes out different, or a stamp reads stale
-#          or missing here.
+#   gate   pushes to main: every stamp must be fresh and enforced.
+#   audit  nightly: rerun every task fresh in .stamps, and fail if a stamp no
+#          longer reproduces, an output comes out different, or a stamp reads
+#          anything but fresh and enforced here.
 #
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
@@ -21,6 +21,12 @@
 # Each job runs the repo's own copy of stamp.mjs, the one a session runs.
 # stamp.ci.test.mjs runs the named steps below, from the skill's copy of this
 # file (assets/github-workflow.yml). Change a step in both files.
+#
+# By default a development machine pushes no stamps: its plain `stamp run`
+# leaves .stamps alone, and this workflow writes them. A repo that trusts its
+# development machines may have them run `stamp run --write` and commit
+# .stamps. Who may change .stamps is for a
+# GitHub rule, such as a ruleset that lets only this workflow's token push it.
 #
 # A manual run, from a laptop that cannot enforce (macOS):
 #   gh workflow run stamp.yml --ref my-branch
@@ -44,14 +50,6 @@ concurrency:
 
 env:
   STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
-  # STAMP_RUNNER tells the script that it runs in CI, and each stamp records
-  # it. The gate job's --require-runner names the same value. A fresh stamp
-  # another runner wrote, such as one from a laptop, it handles as the task's
-  # "ci" key says: trust skips the task, confirm (the default) runs it again
-  # and fails where an output differs from the stamped one, and rebuild runs
-  # it again and commits the outputs the rerun wrote. A missing or stale stamp
-  # is run and committed whatever the key says.
-  STAMP_RUNNER: ci
   # ADJUST: each variable a task names in `env`, set here so every job hashes
   # the same value. Keep secrets out of a task's `env`: a fork's job gets none.
   # EVAL_MODEL: ${{ vars.EVAL_MODEL }}
@@ -105,7 +103,7 @@ jobs:
         #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           status=0
-          node "$STAMP" run --require-enforced || status=$?
+          node "$STAMP" run --write || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
       # and not in a cancelled job, which would push stamps from a run
@@ -113,19 +111,17 @@ jobs:
       # stamps: give it a timeout-minutes long enough for its stale tasks.
       - name: Commit stamps
         if: ${{ !cancelled() }}
+        # The stamps alone: run --write stamps a task only where its outputs
+        # are the files the last commit holds.
         run: |
           [ -d .stamps ] || exit 0
-          # The stamps, and the outputs of each fresh task, which its stamp holds the hashes of.
-          paths=$(mktemp)
-          printf '.stamps\0' > "$paths"
-          node "$STAMP" outputs --nul >> "$paths"
-          git --literal-pathspecs add -A --pathspec-from-file="$paths" --pathspec-file-nul
-          if xargs -0 git --literal-pathspecs diff --cached --quiet -- < "$paths"; then
+          git add -A -- .stamps
+          if git diff --cached --quiet -- .stamps; then
             echo "No stamp changed."
             exit 0
           fi
-          git --literal-pathspecs -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
-            commit -q -m "stamp: update stamps" --pathspec-from-file="$paths" --pathspec-file-nul
+          git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
+            commit -q -m "stamp: update stamps" -- .stamps
           git push -q
       - name: Report the run's status
         env:
@@ -133,19 +129,15 @@ jobs:
         run: |
           exit "${STATUS:-1}"
       - name: Verify
-        run: node "$STAMP" check --require-enforced
+        run: node "$STAMP" check
 
   fork:
     # The stamp job skips a fork's pull request, and GitHub shows a skipped job
     # as passed. This job checks the fork's stamps without writing any, so a
-    # stale stamp fails here and not on main. Its author makes the stamps on
-    # Linux, where the run is enforced. A fork's new stamp, written with no runner
-    # named, still fails the gate on main, which wants the ci runner. A
-    # reviewer reads the runner in each stamp the fork changes. A maintainer pushes its commits to a
-    # branch here, and the stamp job restamps them as runner ci. It does that
-    # for a task whose "ci" is rebuild, and for one whose "ci" is confirm where
-    # the outputs come out the same. A trust task's stamp keeps its author's
-    # runner, and the gate passes it.
+    # stale stamp fails here and not on main. Its author makes the stamps with
+    # `stamp run --write` on Linux, where the run is enforced. A maintainer who
+    # does not trust them pushes the fork's commits to a branch here without
+    # its .stamps changes, and the stamp job writes them.
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -162,7 +154,7 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Check every stamp
-        run: node "$STAMP" check --require-enforced
+        run: node "$STAMP" check
 
   gate:
     if: github.event_name == 'push'
@@ -180,7 +172,7 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Check the stamps on main
-        run: node "$STAMP" check --require-enforced --require-runner=ci
+        run: node "$STAMP" check
 
   audit:
     if: github.event_name == 'schedule'
@@ -198,6 +190,9 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Audit
+        # ADJUST: the same secrets as the stamp job's "Run stale tasks" step.
+        # env:
+        #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)
       # go here as further steps. They report, and write no stamp.

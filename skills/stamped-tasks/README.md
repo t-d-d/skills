@@ -1,19 +1,18 @@
 # Stamped tasks
 
-A skill, a script and the script's tests, for commands too slow to run on every commit. A task is a check (LLM evals, large property-based tests, page-level browser tests, model checking) or a build whose outputs the repo commits (generated code, bundles, rendered assets).
+A slow task runs only when a file it depends on changes. Otherwise it is skipped: in every developer's and agent's own loop, and in CI on every other branch. When its files do change, it runs like any test: before the push, and in CI, which is the run that is trusted.
 
 ## What it does
 
-A stamped task's passing result is committed to git as a stamp, and the task reruns only when its input files change.
+A skill, a script and the script's tests. A task is a slow check (LLM evals, large property-based tests, page-level browser tests, model checking) or a build whose outputs the repo commits (generated code, bundles, rendered assets). CI commits its passing result to git as a stamp.
 
-- The stamp is a file in the repo, so it is valid on a laptop, on a pull request and on main. There is no cache server.
+- The stamp is a file in the repo, so it holds on every branch that has the same inputs. There is no cache server.
+- A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
-- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand or committed without its stamp.
+- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so outputs that differ by machine cannot be stamped.
 - An enforced task may write only what it names as scratch, as an output or as its result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
-- A task says what CI does with a stamp its author wrote: trust it, confirm that a rerun writes the same outputs, or rebuild the outputs and commit CI's.
-- A task can be left to CI, so a machine that cannot run it still passes the local check.
 
 ## When a session runs it
 
@@ -22,7 +21,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## What it needs
 
 - Node 18 or later and git, for the script. It has no other dependency.
-- Linux with Landlock ABI 2 or later (kernel 5.19), python3 with `ctypes`, and `strace` 5.15 or later, to enforce a run. ABI 3 (kernel 6.2) is advised. On macOS, and where one of these is missing or ptrace is not allowed, a run writes a stamp marked unenforced, and an enforced run in CI runs the task again. Where the task's outputs come out different there, it fails unless the task says `"ci": "rebuild"`.
+- Linux with Landlock ABI 2 or later (kernel 5.19), python3 with `ctypes`, and `strace` 5.15 or later, to enforce a run. ABI 3 (kernel 6.2) is advised. On macOS, and where one of these is missing or ptrace is not allowed, a plain run remembers an unenforced pass, and `run --write` exits 1. A repo whose CI cannot enforce cannot have committed stamps.
 - bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo. The enforced cases skip where enforcement is not possible.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
@@ -43,12 +42,37 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 - **What enforcement does not see.** The skill's "What enforcement does not see" lists it: folder listings, content read through git, a daemon started before the run, a second mount of the repo, among others.
 - **Inputs that are not files.** A model behind an alias, a remote API, the clock. Pin them through `env` or `tools`.
 - **Flaky tasks.** One pass is recorded as a pass, and a build that does not give the same bytes twice is recorded as built. Only `audit` finds this, so schedule it.
-- **Forgery.** The runner check stops a stamp written outside CI by accident. Anyone can set `STAMP_RUNNER=ci`.
+- **Forgery.** Anyone who can push to `.stamps` can write a stamp, `"enforced": true` included. A GitHub rule on who may change `.stamps` is the defence.
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
 
 ## Changes
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
+
+### 2026-12-12: who wrote a stamp is gone, and a plain run remembers a pass locally
+
+**What changed.** A plain `stamp run` writes each stamp to `<git-dir>/stamps/<task>.json`, which git never sees, and never changes `.stamps`. `stamp run --write` writes `.stamps`, only from an enforced run: it exits 1 where the machine cannot enforce, and copies a fresh enforced local stamp without running the task. `check` passes on either, and prints `fresh (here)` for a task fresh only on this machine. A stamp in `.stamps` that is not enforced is never fresh, and `check` prints `UNENFORCED` where this machine has no fresh stamp of its own. `DIFFERS` is now one rule with no key: `run --write` stamps a task with `outputs` only where each is the file the last commit holds, and the workflow commits `.stamps` alone. The layer that said who wrote a stamp is gone, and so are the enforcement flags. Each flag and key below exits 2 and says it is gone. `STAMP_RUNNER` and a stamp's `runner` field are ignored, and the printed words are no longer printed.
+
+| Old | New |
+|---|---|
+| `STAMP_RUNNER`, the stamp's `runner` field | nothing |
+| `check --require-runner`, `--require-author` | a GitHub rule on who may change `.stamps` |
+| the task keys `ci` and `local` | nothing: CI reruns a task whose inputs changed |
+| `check --require-enforced`, `--require-traced` | `check` |
+| `run --require-enforced`, `--strict` | `run --write` |
+| `run --no-enforce`, `--no-trace` | nothing: a plain `run` enforces where it can |
+| `DEFERRED`, `UNTRUSTED`, `deferred` | nothing |
+| `"ci": "rebuild"` | nothing: outputs that differ by machine cannot be stamped |
+
+**What a copy does.**
+
+1. Take the jobs from `assets/github-workflow.yml`, or change the copy's workflow: the `stamp` job runs `stamp run --write`, its "Commit stamps" step commits `.stamps` alone, the `gate` and `fork` jobs and the Verify step run a plain `stamp check`, and `STAMP_RUNNER` and its comment go.
+2. Remove the `ci` and `local` keys from each task in `stamp.config.json`.
+3. Remove `--require-runner`, `--require-enforced`, `--no-enforce` and `STAMP_RUNNER` from any hook, script or doc of the repo's own.
+4. Move a task whose outputs differ by machine, one that had `"ci": "rebuild"`, out of `stamp.config.json` to an ordinary CI step, and delete its stamp.
+5. Where development machines committed stamps, have them run `stamp run --write`, or leave the stamps to CI. Where only CI may change `.stamps`, add a GitHub rule that says so.
+
+**What to expect.** A plain `run` leaves `.stamps` untouched, so `git status` stays clean after it. No stamp goes stale: the format version did not rise. A stamp in `.stamps` with `"enforced": false` fails `check` until CI runs its task. A task whose committed outputs are not what it writes ends `DIFFERS` in CI until its author commits them. The entries below name the keys and flags this entry removes: where they differ from this entry, this entry holds.
 
 ### 2026-12-12: scratch and outputs name a folder or a file
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,7 +70,7 @@ export function makeRepo(tasks, files = {}) {
   return repo;
 }
 
-/** Runs the script in `repo` with a bare environment, so no STAMP_RUNNER leaks in. */
+/** Runs the script in `repo` with a bare environment, so nothing from this process's leaks in. */
 export function stamp(repo, args, env = {}, script = SCRIPT) {
   const r = spawnSync(process.execPath, [script, ...args], {
     cwd: repo,
@@ -80,8 +80,41 @@ export function stamp(repo, args, env = {}, script = SCRIPT) {
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-export const stampOf = (repo, task) => JSON.parse(readFileSync(join(repo, '.stamps', `${task}.json`), 'utf-8'));
-export const hasStamp = (repo, task) => existsSync(join(repo, '.stamps', `${task}.json`));
+/** The folder of stamps a plain run remembers on this machine: `stamps` in the repo's git folder. */
+export const localStore = (repo) => join(git(repo, 'rev-parse', '--absolute-git-dir'), 'stamps');
+
+// The stamp a plain run wrote, in the local store, and whether there is one.
+export const stampOf = (repo, task) => JSON.parse(readFileSync(join(localStore(repo), `${task}.json`), 'utf-8'));
+export const hasStamp = (repo, task) => existsSync(join(localStore(repo), `${task}.json`));
+
+// The stamp in .stamps, which only run --write writes, and whether there is one.
+export const committedOf = (repo, task) => JSON.parse(readFileSync(join(repo, '.stamps', `${task}.json`), 'utf-8'));
+export const hasCommitted = (repo, task) => existsSync(join(repo, '.stamps', `${task}.json`));
+
+/**
+ * Puts a stamp in .stamps as run --write would leave it, from the one a plain run wrote, with
+ * `over` written over its keys. A run --write needs a machine that can enforce, and this does not.
+ */
+export const commitStamp = (repo, task, over = { enforced: true }) =>
+  write(repo, `.stamps/${task}.json`, `${JSON.stringify({ ...stampOf(repo, task), ...over }, null, 2)}\n`);
+
+/** A plain run that does not enforce, as on a machine that cannot: it is quicker, and runs anywhere. */
+export const runUnenforced = (repo, args = [], env = {}) => stamp(repo, ['run', ...args], { STAMP_LANDLOCK_MAX_ABI: '1', ...env });
+
+/**
+ * Leaves .stamps as run --write would, on any machine: a plain run that does not enforce, then
+ * each stamp it remembered moved to .stamps and marked enforced, as the field can be by hand.
+ */
+export const runToStamps = (repo, args = [], env = {}) => {
+  const r = runUnenforced(repo, args, env);
+  const dir = localStore(repo);
+  for (const file of existsSync(dir) ? readdirSync(dir) : []) {
+    const task = file.replace(/\.json$/, '');
+    commitStamp(repo, task);
+    rmSync(join(dir, file));
+  }
+  return r;
+};
 
 export const PASS = { run: 'cat src/a.txt', inputs: ['src/**'] };
 
