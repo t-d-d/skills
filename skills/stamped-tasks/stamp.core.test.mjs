@@ -65,7 +65,6 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     covered: { covered: ['vendor/**'] },
     env: { env: ['SOME_NAME'] },
     tools: { tools: ['echo v2'] },
-    untraceable: { untraceable: true },
     scratch: { scratch: ['tmp/**'] },
     outputs: { outputs: ['out/**'] },
   };
