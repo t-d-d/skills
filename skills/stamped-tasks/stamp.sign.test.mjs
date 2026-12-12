@@ -81,18 +81,21 @@ describe('stamp.mjs: signed stamps', async () => {
     assert.match(r.out, /^RUN\s+t:/m);
   });
 
-  test("an unsigned stamp that would be fresh is UNSIGNED with a key though this machine's own stamp is fresh, and a plain run runs the task", () => {
+  test('with a key, an unsigned stamp that would be fresh and a fresh local stamp: check prints fresh (here), a plain run does not run the task, and run --write runs it and signs', { skip }, () => {
     const repo = makeRepo({ t: PASS });
     runToStamps(repo);
     assert.equal(runUnenforced(repo, ['--force']).status, 0);
     assert.ok(hasStamp(repo, 't'));
     const c = stamp(repo, ['check'], withKey);
-    assert.equal(c.status, 1, c.out);
-    assert.match(c.out, /^UNSIGNED t\b/m);
-    assert.match(stamp(repo, ['check']).out, /^fresh\s+t\b/m, 'with no key it reads fresh');
+    assert.equal(c.status, 0, c.out);
+    assert.match(c.out, /^fresh \(here\) t\b/m);
     const r = runUnenforced(repo, [], withKey);
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /^RUN\s+t:/m);
+    assert.doesNotMatch(r.out, /^RUN/m);
+    const w = stamp(repo, ['run', '--write'], withKey);
+    assert.equal(w.status, 0, w.out);
+    assert.match(w.out, /^RUN\s+t:/m);
+    assert.match(committedOf(repo, 't').signature, /^[0-9a-f]{64}$/);
   });
 
   test('a stamp signed with another key is UNSIGNED', async () => {

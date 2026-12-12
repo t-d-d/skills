@@ -25,7 +25,8 @@
 //                                  remembers without running the task. With STAMP_KEY set,
 //                                  --write signs each stamp it writes, and a stamp in .stamps
 //                                  that is unsigned or does not verify is never fresh: check
-//                                  prints UNSIGNED for it, and run runs its task.
+//                                  prints UNSIGNED for it, unless this machine's own stamp is
+//                                  fresh, and run --write runs its task.
 //   discover <task>                Run one task unenforced under strace, list the files it
 //                                  read that its globs do not declare and the declared ones
 //                                  it never read, and write no stamp. Exits with the task's
@@ -872,11 +873,11 @@ const freshHere = (st) => st.local?.state === 'fresh';
  * What `run` does with a task: `{ skip: 'fresh' }`, `{ copy: true }`, which writes the local
  * stamp to .stamps without a run, or `{ run: { enforce } }`. `ctx.write` is true for run
  * --write, which reads freshness from .stamps alone and copies only an enforced local stamp.
- * `ctx.canEnforce` is true where this run enforces the globs. A task whose stamp in .stamps is
- * unsigned always runs.
+ * `ctx.canEnforce` is true where this run enforces the globs. run --write runs a task whose
+ * stamp in .stamps is unsigned, and copies no local stamp over it.
  */
 export function plan(st, { write, force, canEnforce }) {
-  if (st.state === 'unsigned') return { run: { enforce: canEnforce } };
+  if (write && st.state === 'unsigned') return { run: { enforce: canEnforce } };
   if (!force && freshInRepo(st)) return { skip: 'fresh' };
   if (!force && write && freshHere(st) && st.local.stamp?.enforced === true) return { copy: true };
   if (!force && !write && freshHere(st)) return { skip: 'fresh' };
@@ -895,10 +896,9 @@ export function plan(st, { write, force, canEnforce }) {
 export function verdict(st) {
   if (st.state === 'unreadable') return { code: 'UNREADABLE', ok: false, shown: st };
   if (freshInRepo(st)) return { code: 'fresh', ok: true, shown: st };
-  // A key says CI did not write this stamp, and no stamp this machine remembers outweighs that.
-  if (st.state === 'unsigned') return { code: 'UNSIGNED', ok: false, shown: st };
   if (freshHere(st)) return { code: 'fresh (here)', ok: true, shown: st.local };
   if (st.state === 'fresh') return { code: 'UNENFORCED', ok: false, shown: st };
+  if (st.state === 'unsigned') return { code: 'UNSIGNED', ok: false, shown: st };
   const shown = (st.state === 'missing' && st.local?.stamp) || st.local?.state === 'altered' ? st.local : st;
   return { code: shown.state.toUpperCase(), ok: false, shown };
 }

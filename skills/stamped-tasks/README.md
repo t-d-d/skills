@@ -51,7 +51,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-12: stamps can be signed
 
-**What changed.** With the secret `STAMP_KEY` set, `stamp run --write` signs each stamp it writes to `.stamps`, and a stamp there that is unsigned or does not verify is never fresh: `check` prints `UNSIGNED` and fails, and `run` reruns the task. A stamp a plain run remembers is never signed. The key is taken out of the environment a task, a `tools` command or a `discover` run starts with. `check --require-runner` now says who may write `.stamps` is for `STAMP_KEY`.
+**What changed.** With the secret `STAMP_KEY` set, `stamp run --write` signs each stamp it writes to `.stamps`, and a stamp there that is unsigned or does not verify is never fresh: `check` prints `UNSIGNED` and fails, and `run` reruns the task. As with `UNENFORCED`, `check` and a plain `run` still take a fresh stamp this machine remembers. A stamp a plain run remembers is never signed. The key is taken out of the environment a task, a `tools` command or a `discover` run starts with. `check --require-runner` now says who may write `.stamps` is for `STAMP_KEY`.
 
 **What a copy does.**
 
