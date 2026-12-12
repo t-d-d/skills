@@ -29,7 +29,7 @@ Good fit when the page is tested in isolation with data stubbed. End-to-end test
 - **Pin:** browser version and fonts, by running in a fixed container image and listing the browser version command in `tools`. Rendering differences between machines otherwise look like regressions.
 - **Fan-out:** a change to a shared component or token reruns every page that uses it. That is correct.
 - **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`, and write new captures to a folder named in `scratch`, since a second run writes over the first run's captures.
-- **Rendered assets that ship:** where the task writes images the repo commits, list them in `outputs`. CI reruns the task when its inputs change, and commits the images it built with the stamp.
+- **Rendered assets that ship:** images that differ between machines by fonts and rendering cannot be stamped as `outputs` for now: CI's rebuild of them ends `DIFFERS`. Build them in an ordinary CI step.
 - **Twin:** the same pages on the newest browser release.
 
 ## Model checking and proofs
@@ -49,7 +49,7 @@ Generated code, a compiled bundle the repo ships from git, rendered images, a lo
 - **Outputs:** list every committed file the build writes in `outputs`. `check` then fails on an output edited by hand, and on one committed without its stamp. Keep them out of `.gitignore`: an ignored file cannot be an output. The kernel refuses an enforced task's write to any other file in the repo.
 - **Pin:** the compiler or generator version in `tools`.
 - **Same bytes:** take the time, the host name, absolute paths and unordered listings out of the output. Sort what the build walks, and set `SOURCE_DATE_EPOCH` in the task's `run` where the tool reads it. `audit` fails on a rerun whose bytes differ, and a build that cannot give the same bytes twice does not belong.
-- **In CI:** CI reruns a build whose inputs changed, and commits the outputs it built with the stamp. See "Where stamps live" in `SKILL.md`.
+- **In CI:** `run --write` builds again, and stamps the task only where its outputs are the files the commit holds. Otherwise it ends `DIFFERS`. See "Outputs" in `SKILL.md`.
 - **Old outputs:** have the build clear its output folder first, where it writes whole folders. A file an earlier build left there stays in the stamp, and `run` prints it as matched and not written.
 - **Its own last output:** a build that reads what it wrote last time has an input no hash pins, and enforcement does not refuse the read, since a task may read its outputs. Build from the sources alone. A build that reads back what it writes can build in a folder git ignores, named in `scratch` as `build/**`, which `run` empties first, and copy the files into place. To clear an output folder, use `find dist -mindepth 1 -delete`: an enforced task may not remove the folder itself.
 - **Used by another task:** a task that reads the outputs lists them in its `inputs`, and sits after the build in the config. Where the output is not committed, have each task that needs it build it as part of its own `run`, or that task depends on a git-ignored file the hash cannot see.

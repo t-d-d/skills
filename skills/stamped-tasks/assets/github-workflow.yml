@@ -2,8 +2,9 @@
 #
 # Four jobs:
 #   stamp  pull requests and manual runs: run stale tasks with the kernel
-#          enforcing their globs, and commit the stamps to the same branch,
-#          with the outputs of each task that got one.
+#          enforcing their globs, and commit the stamps to the same branch.
+#          A task whose outputs differ from the commit ends DIFFERS and gets
+#          no stamp: its author commits what the task writes.
 #   fork   pull requests from a fork: check every stamp, read-only.
 #   gate   pushes to main: every stamp must be fresh and enforced.
 #   audit  nightly: rerun every task, and fail if a stamp no longer
@@ -108,19 +109,17 @@ jobs:
       # stamps: give it a timeout-minutes long enough for its stale tasks.
       - name: Commit stamps
         if: ${{ !cancelled() }}
+        # The stamps alone: run --write stamps a task only where its outputs
+        # are the files the last commit holds.
         run: |
           [ -d .stamps ] || exit 0
-          # The stamps, and the outputs of each fresh task, which its stamp holds the hashes of.
-          paths=$(mktemp)
-          printf '.stamps\0' > "$paths"
-          node "$STAMP" outputs --nul >> "$paths"
-          git --literal-pathspecs add -A --pathspec-from-file="$paths" --pathspec-file-nul
-          if xargs -0 git --literal-pathspecs diff --cached --quiet -- < "$paths"; then
+          git add -A -- .stamps
+          if git diff --cached --quiet -- .stamps; then
             echo "No stamp changed."
             exit 0
           fi
-          git --literal-pathspecs -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
-            commit -q -m "stamp: update stamps" --pathspec-from-file="$paths" --pathspec-file-nul
+          git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
+            commit -q -m "stamp: update stamps" -- .stamps
           git push -q
       - name: Report the run's status
         env:

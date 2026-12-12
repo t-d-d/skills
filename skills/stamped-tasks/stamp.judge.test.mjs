@@ -6,7 +6,8 @@ import { lib } from './stamp.helpers.mjs';
 // builds the facts of a run by hand: what gathering the run found. BLOCKED stops the task
 // before it runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED).
 // After a run, the first of these that applies decides the outcome: FAILED, REFUSED (a
-// refused read), UNSTABLE, CHANGED, NO OUTPUT, else STAMPED.
+// refused read), UNSTABLE, CHANGED, DIFFERS (an output differs from the last commit, for run
+// --write), NO OUTPUT, else STAMPED.
 // judgeRefusals: which of the refusals the reader found count, and how each is told.
 
 const { judgeRun, render, buildTask, judgeRefusals, FORMAT } = await lib();
@@ -78,6 +79,14 @@ describe('judgeRun: one case per outcome, in order', () => {
 
   test('CHANGED: what was there before differs after', () => {
     assert.equal(code(facts({ differs: [{ what: 'changed', path: 'src/a.txt' }] })), 'CHANGED');
+  });
+
+  test('DIFFERS: an output differs from the last commit', () => {
+    const r = judgeRun(facts({ offCommit: ['out/a.txt'] }), ctx());
+    assert.equal(r.code, 'DIFFERS');
+    assert.equal(r.stamp, null);
+    assert.equal(code(facts({ offCommit: [] })), 'STAMPED');
+    assert.equal(code(facts({ offCommit: null })), 'STAMPED', 'a plain run, or no commit yet, compares nothing');
   });
 
   test('NO OUTPUT: it declares outputs and git sees none', () => {
@@ -153,8 +162,12 @@ describe('judgeRun: where two outcomes apply, the earlier one wins', () => {
     assert.equal(r.code, 'UNSTABLE');
   });
 
-  test('CHANGED over NO OUTPUT', () => {
-    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }], after: snap({ outputs: {}, outputHash: H('e') }) })), 'CHANGED');
+  test('CHANGED over DIFFERS', () => {
+    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }], offCommit: ['out/a.txt'] })), 'CHANGED');
+  });
+
+  test('DIFFERS over NO OUTPUT', () => {
+    assert.equal(code(facts({ offCommit: ['out/a.txt'], after: snap({ outputs: {}, outputHash: H('e') }) })), 'DIFFERS');
   });
 });
 
@@ -194,6 +207,15 @@ describe('render: the lines run prints', () => {
   test('REFUSED for a helper that refused to start names the reason', () => {
     assert.deepEqual(render(judgeRun({ exit: 125, seconds: 0, refusedToStart: 'descriptor 0 reads the undeclared repo file s.txt; run the task with it elsewhere' }, ctx())), [
       'REFUSED  t: descriptor 0 reads the undeclared repo file s.txt; run the task with it elsewhere. Not run, and no stamp written.',
+    ]);
+  });
+
+  test('DIFFERS names the task, says what to do, and lists the paths', () => {
+    assert.deepEqual(render(judgeRun(facts({ offCommit: ['out/a.txt'] }), ctx())), [
+      'DIFFERS  t  (no stamp written)',
+      '    the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.',
+      '    outputs (1):',
+      '      out/a.txt',
     ]);
   });
 

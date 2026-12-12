@@ -9,7 +9,7 @@ A skill, a script and the script's tests. A task is a slow check (LLM evals, lar
 - The stamp is a file in the repo, so it holds on every branch that has the same inputs. There is no cache server.
 - A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
-- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand or committed without its stamp.
+- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so outputs that differ by machine cannot be stamped.
 - An enforced task may write only what it names as scratch, as an output or as its result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
@@ -137,7 +137,7 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 
 ### 2026-12-12: who wrote a stamp is gone, and a plain run remembers a pass locally
 
-**What changed.** A plain `stamp run` writes each stamp to `<git-dir>/stamps/<task>.json`, which git never sees, and never changes `.stamps`. `stamp run --write` writes `.stamps`, only from an enforced run: it exits 1 where the machine cannot enforce, and copies a fresh enforced local stamp without running the task. `check` passes on either, and prints `fresh (here)` for a task fresh only on this machine. A stamp in `.stamps` that is not enforced is never fresh, and `check` prints `UNENFORCED`. The layer that said who wrote a stamp is gone, and so are the enforcement flags. Each old name below exits 2 and says it is gone, but `STAMP_RUNNER` and a stamp's `runner` field, which are ignored.
+**What changed.** A plain `stamp run` writes each stamp to `<git-dir>/stamps/<task>.json`, which git never sees, and never changes `.stamps`. `stamp run --write` writes `.stamps`, only from an enforced run: it exits 1 where the machine cannot enforce, and copies a fresh enforced local stamp without running the task. `check` passes on either, and prints `fresh (here)` for a task fresh only on this machine. A stamp in `.stamps` that is not enforced is never fresh, and `check` prints `UNENFORCED` where this machine has no fresh stamp of its own. `DIFFERS` is now one rule with no key: `run --write` stamps a task with `outputs` only where each is the file the last commit holds, and the workflow commits `.stamps` alone. The layer that said who wrote a stamp is gone, and so are the enforcement flags. Each flag and key below exits 2 and says it is gone. `STAMP_RUNNER` and a stamp's `runner` field are ignored, and the printed words are no longer printed.
 
 | Old | New |
 |---|---|
@@ -147,16 +147,18 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 | `check --require-enforced`, `--require-traced` | `check` |
 | `run --require-enforced`, `--strict` | `run --write` |
 | `run --no-enforce`, `--no-trace` | nothing: a plain `run` enforces where it can |
-| `DEFERRED`, `DIFFERS`, `UNTRUSTED`, `deferred` | nothing |
+| `DEFERRED`, `UNTRUSTED`, `deferred` | nothing |
+| `"ci": "rebuild"` | nothing: outputs that differ by machine cannot be stamped |
 
 **What a copy does.**
 
-1. Take the jobs from `assets/github-workflow.yml`, or change the copy's workflow: the `stamp` job runs `stamp run --write`, the `gate` and `fork` jobs and the Verify step run a plain `stamp check`, and `STAMP_RUNNER` and its comment go.
+1. Take the jobs from `assets/github-workflow.yml`, or change the copy's workflow: the `stamp` job runs `stamp run --write`, its "Commit stamps" step commits `.stamps` alone, the `gate` and `fork` jobs and the Verify step run a plain `stamp check`, and `STAMP_RUNNER` and its comment go.
 2. Remove the `ci` and `local` keys from each task in `stamp.config.json`.
 3. Remove `--require-runner`, `--require-enforced`, `--no-enforce` and `STAMP_RUNNER` from any hook, script or doc of the repo's own.
-4. Where development machines committed stamps, have them run `stamp run --write`, or leave the stamps to CI. Where only CI may change `.stamps`, add a GitHub rule that says so.
+4. Move a task whose outputs differ by machine, one that had `"ci": "rebuild"`, out of `stamp.config.json` to an ordinary CI step, and delete its stamp.
+5. Where development machines committed stamps, have them run `stamp run --write`, or leave the stamps to CI. Where only CI may change `.stamps`, add a GitHub rule that says so.
 
-**What to expect.** A plain `run` leaves `.stamps` untouched, so `git status` stays clean after it. No stamp goes stale: the format version did not rise. A stamp in `.stamps` with `"enforced": false` fails `check` until CI runs its task. The sections above on earlier versions name the keys and flags this entry removes: where they differ from this entry, this entry holds.
+**What to expect.** A plain `run` leaves `.stamps` untouched, so `git status` stays clean after it. No stamp goes stale: the format version did not rise. A stamp in `.stamps` with `"enforced": false` fails `check` until CI runs its task. A task whose committed outputs are not what it writes ends `DIFFERS` in CI until its author commits them. The sections above on earlier versions name the keys and flags this entry removes: where they differ from this entry, this entry holds.
 
 ### 2026-12-12: the trace reader and the `untraceable` key are gone
 

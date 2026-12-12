@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SCRIPT, lib, tempDir, NO_SIGN, git, write, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
+import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
 
 // stamp.mjs: where a stamp is written and read, and the example workflow's steps, run as a
 // GitHub runner runs them. stamp.helpers.mjs holds what the files share.
@@ -146,6 +146,69 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.equal(stamp(repo, ['check']).status, 1, 'the main worktree has no stamp of its own');
   });
 
+  // run --write stamps a task with outputs only where each is the file the last commit holds.
+  const LINE = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
+  test('run --write prints DIFFERS and writes no stamp where a committed output differs from what the task writes, and stamps it once that is committed', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.ok(r.out.includes(LINE), r.out);
+    assert.match(r.out, /^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+    assert.equal(readFileSync(join(repo, 'out/a.txt'), 'utf-8'), 'A\n', 'the new bytes stay in the working tree');
+    git(repo, 'commit', '-q', '-am', 'build');
+    const again = stamp(repo, ['run', '--write']);
+    assert.equal(again.status, 0, again.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write prints DIFFERS where the task writes an output the commit lacks, and where the commit holds one it no longer writes', { skip }, () => {
+    const added = makeRepo({ t: BUILD });
+    const a = stamp(added, ['run', '--write']);
+    assert.equal(a.status, 1, a.out);
+    assert.match(a.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(added, 't'));
+
+    const removed = makeRepo({ t: { ...BUILD, run: `rm -f out/old.txt && ${BUILD.run}` } }, { 'out/a.txt': 'A\n', 'out/old.txt': 'left over\n' });
+    const r = stamp(removed, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^\s+out\/old\.txt$/m);
+    assert.doesNotMatch(r.out, /^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(removed, 't'));
+  });
+
+  test('a plain run stamps whatever the commit holds, and run --write then copies nothing and prints DIFFERS', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    const p = stamp(repo, ['run']);
+    assert.equal(p.status, 0, p.out);
+    assert.equal(stampOf(repo, 't').enforced, true);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.doesNotMatch(r.out, /^RUN\b/m);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('a task that reads the outputs of a task that ended DIFFERS is BLOCKED', { skip }, () => {
+    const repo = makeRepo({ t: BUILD, u: { run: 'cat out/a.txt', inputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.match(r.out, /^BLOCKED  u\b/m);
+    assert.ok(!hasCommitted(repo, 'u'));
+  });
+
+  test('in a repo with no commit yet, run --write does not compare outputs with a commit', { skip }, () => {
+    const repo = tempDir('stamped-');
+    initRepo(repo);
+    write(repo, 'src/a.txt', 'a\n');
+    write(repo, 'stamp.config.json', JSON.stringify({ tasks: { t: BUILD } }));
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
   test('audit and outputs ignore a local stamp', () => {
     const repo = makeRepo({ t: BUILD });
     runUnenforced(repo);
@@ -236,18 +299,16 @@ describe('the example workflow', () => {
       assert.equal(git(origin, 'rev-parse', 'main'), head);
     });
 
-    test('commits an output the run wrote or removed with its stamp, and not the outputs of a task that failed', () => {
-      const failing = { run: 'echo half > half.txt; false', inputs: ['src/b.txt'], outputs: ['half.txt'] };
-      const origin = makeRepo({ t: { ...BUILD, run: `rm -f out/old.txt && ${BUILD.run}`, inputs: ['src/a.txt'] }, failing }, { 'out/old.txt': 'left over\n' });
+    test('commits .stamps alone, and no output beside it', () => {
+      const origin = makeRepo({ t: BUILD });
       const work = join(tempDir('stamped-work-'), 'clone');
       git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
       git(origin, 'checkout', '-q', '--detach');
       runUnenforced(work);
       commitStamp(work, 't');
-      write(work, 'src/b.txt', 'an unrelated edit\n');
       const r = commit(work);
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json\nout/a.txt\nout/old.txt');
+      assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
       assert.equal(git(origin, 'log', '-1', '--format=%an', 'main'), 'stamp-bot');
     });
 

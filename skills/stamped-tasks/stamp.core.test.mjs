@@ -684,7 +684,7 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
 
 describe('stamp.mjs: a failure that is reported, not hidden', async () => {
   const { skip } = await enforceNeeds();
-  test('a stamp that is not a JSON object is UNREADABLE: check, list and audit say so, and run writes a new one', () => {
+  test('a stamp that is not a JSON object is UNREADABLE: check, list and audit say so, and a plain run leaves it as it is', () => {
     const repo = makeRepo({ t: PASS });
     write(repo, '.stamps/t.json', '[]\n');
     const c = stamp(repo, ['check']);
@@ -698,7 +698,8 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /STAMPED\s+t\b/);
     assert.equal(stampOf(repo, 't').task, 't');
-    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.equal(readFileSync(join(repo, '.stamps/t.json'), 'utf-8'), '[]\n');
+    assert.equal(stamp(repo, ['check']).status, 1);
   });
 
   test('in a repo with no commit yet, a plain run remembers a pass and check passes on it', () => {
@@ -717,20 +718,32 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     write(repo, '.stamps/t.json', '<<<<<<< HEAD\n{}\n');
     const r = stamp(repo, ['check']);
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it, or run "stamp run --write t"/);
+    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it, and CI writes a new one\)/);
   });
 
-  test('a stamp that is a folder gets only "fix or delete it", and a plain run remembers a pass beside it', () => {
+  test('a stamp that is a folder gets only "fix or delete it", and check fails on it after a plain run remembers a pass', () => {
     const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'] } });
     write(repo, '.stamps/t.json/x', 'x\n');
     const c = stamp(repo, ['check']);
     assert.equal(c.status, 1, c.out);
     assert.match(c.out, /UNREADABLE\s+t\b.*fix or delete it\)/);
-    assert.doesNotMatch(c.out, /stamp run --write t/);
+    assert.doesNotMatch(c.out, /CI writes/);
     const r = runUnenforced(repo);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /STAMPED\s+t\b/);
-    assert.equal(stamp(repo, ['check']).status, 0);
+    const again = stamp(repo, ['check']);
+    assert.equal(again.status, 1, again.out);
+    assert.match(again.out, /UNREADABLE\s+t\b/);
+  });
+
+  test('a plain run whose local stamp cannot be written fails that task, with no stack trace, and runs the next', () => {
+    const repo = makeRepo({ t: PASS, u: { run: 'cat src/b.txt', inputs: ['src/b.txt'] } });
+    mkdirSync(join(repo, '.git', 'stamps', 't.json'), { recursive: true });
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^UNWRITABLE t: the task passed, and its stamp could not be written: /m);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+    assert.match(r.out, /STAMPED\s+u\b/);
   });
 
   test("an UNREADABLE line keeps the stamp's path as the error gives it", () => {

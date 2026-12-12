@@ -242,10 +242,10 @@ describe('stamp.mjs: an enforced run, end to end', () => {
   ]) {
     test(`a build that ${what} an output from before the run gets a stamp, with its outputs`, { skip }, () => {
       const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], outputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
-      const r = stamp(repo, ['run', '--write']);
+      const r = stamp(repo, ['run']);
       assert.equal(r.status, 0, r.out);
-      assert.equal(committedOf(repo, 't').enforced, true);
-      assert.ok(Object.keys(committedOf(repo, 't').outputs).length > 0);
+      assert.equal(stampOf(repo, 't').enforced, true);
+      assert.ok(Object.keys(stampOf(repo, 't').outputs).length > 0);
     });
   }
 

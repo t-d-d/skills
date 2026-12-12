@@ -56,6 +56,8 @@ describe('verdict: what check and list say about a task', async () => {
     ['missing in .stamps, fresh and unenforced here: fresh (here)', st(['missing'], ['fresh', false]), { code: 'fresh (here)', ok: true }],
     ['stale in .stamps, fresh here: fresh (here)', st(['stale'], ['fresh']), { code: 'fresh (here)', ok: true }],
     ['unreadable in .stamps, none here: UNREADABLE', st(['unreadable']), { code: 'UNREADABLE', ok: false }],
+    ['unreadable in .stamps, fresh here: UNREADABLE', st(['unreadable'], ['fresh']), { code: 'UNREADABLE', ok: false }],
+    ['stale in .stamps, altered here: ALTERED', st(['stale'], ['altered']), { code: 'ALTERED', ok: false }],
     ['altered in .stamps, stale here: ALTERED', st(['altered'], ['stale']), { code: 'ALTERED', ok: false }],
     ['stale in both: STALE', st(['stale'], ['stale']), { code: 'STALE', ok: false }],
     ['missing in both: MISSING', st(['missing']), { code: 'MISSING', ok: false }],
@@ -72,8 +74,10 @@ describe('verdict: what check and list say about a task', async () => {
     const missing = st(['missing'], ['stale']);
     assert.equal(verdict(missing).shown, missing.local);
     assert.equal(verdict(missing).code, 'STALE');
-    const stale = st(['stale'], ['altered']);
+    const stale = st(['stale'], ['stale']);
     assert.equal(verdict(stale).shown, stale);
+    const altered = st(['stale'], ['altered']);
+    assert.equal(verdict(altered).shown, altered.local);
     const here = st(['stale'], ['fresh']);
     assert.equal(verdict(here).shown, here.local);
   });

@@ -61,13 +61,15 @@ A stamp holds the input hash, whether the run was enforced (`enforced`), the dat
 
 ## Outputs
 
-`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. A task that reads another task's outputs lists them as inputs and comes after it in the config.
+`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So outputs that differ by machine, such as screenshots, cannot be stamped. A task that reads another task's outputs lists them as inputs and comes after it in the config.
+
+- `run --write` stamps a task with `outputs` only where each file they match is the one the last commit holds: none changed, none added, none missing. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
 
 - A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale. `!` excludes.
 - Keep them out of `.gitignore`. A task whose `outputs` match no file git sees gets no stamp.
 - Two tasks' `outputs` may not match one file: `run` and `check` exit 2 and name both tasks and the file.
 - The task may write them as it may its `scratch`, and `run` never removes or moves one.
-- `stamp outputs` prints the paths the `outputs` of each task fresh in `.stamps` match, one a line, or ending in a NUL with `--nul`, for CI's commit step. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task not fresh there prints nothing, so a failed build's files are not committed.
+- `stamp outputs` prints the paths the `outputs` of each task fresh in `.stamps` match, one a line, or ending in a NUL with `--nul`. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task not fresh there prints nothing, so a failed build's files are not committed.
 
 ## Commands
 
@@ -83,7 +85,7 @@ stamp run --write                        # CI: run stale tasks enforced, and wri
 stamp discover eval-summaries            # run one task unenforced, list what it read, write no stamp
 stamp audit                              # rerun the tasks fresh in .stamps, fail if a stamp disagrees
 stamp list
-stamp outputs --nul                      # the paths the fresh tasks' outputs match, for a commit step
+stamp outputs --nul                      # the paths the outputs of the tasks fresh in .stamps match
 ```
 
 `check` prints each task as `fresh`, `fresh (here)` (fresh only by the stamp this machine remembers), `UNENFORCED` (the stamp in `.stamps` is from a run that did not enforce), `STALE` (the inputs changed), `MISSING` (no stamp), `UNREADABLE` (the stamp in `.stamps` is not a JSON object, as one left with merge conflict markers), or `ALTERED` (the inputs match the stamp and an output does not). It lists the files under each, and the stamp's path and fault for `UNREADABLE`. `run` runs a task that is not fresh. `run --write` writes over an unreadable stamp, except where nothing can be written at its path, as with a folder there: then it names the file and says to fix or delete it. A task that passes without writing the `result` it names, or leaves one that cannot be read, gets its stamp, with a note that names the path.
@@ -113,7 +115,7 @@ The script carries a format version that is part of every input hash. It rises o
    Tasks run in the order `stamp.config.json` lists them, and tasks named on the command line run in that order too, each once. A task that reads what another writes lists those files in its `inputs` and must sit after it. Where a file in the tree that one task's `outputs` match is matched by the `inputs` of a task listed before it, `run` exits 2 before any task runs, with `list <writer> before <reader>` and the file. After each task runs, it holds the files the task made to the same rule, and stops the same way. The rule holds for the whole config, whichever tasks are named. Two tasks that read each other's outputs cannot be listed in order, so `run` refuses them. A later task that changes an earlier one's inputs through files its `outputs` do not match, such as its `scratch`, leaves that task `STALE`, and `run` exits 1. A task that got no stamp in the run may have left outputs that no stamp vouches for, so `run` does not run a task whose inputs hold one. It prints `BLOCKED` with the files, and exits 1.
 
 4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.ci.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
-   - `stamp` on PRs and manual dispatch: `run --write`, then commits the stamps onto the same branch with the outputs `stamp outputs` lists, then verifies with `check`. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets an enforced run.
+   - `stamp` on PRs and manual dispatch: `run --write`, then commits `.stamps` onto the same branch, then verifies with `check`. A task whose outputs differ from the branch's commit ends `DIFFERS` and fails the job: its author commits what it writes. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets an enforced run.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check`.
    - `audit` nightly: reruns every task whose stamp in `.stamps` is fresh, and fails if a rerun fails or writes an output whose bytes differ from the stamped one. The rerun's outputs stay in the working tree, so `git diff` shows how. Where a task names a `result` file, it prints a result that differs from the stamped one, and that alone does not fail the audit. It runs the tasks unenforced. This is what catches nondeterminism and anything enforcement does not see, and it is where exploratory twins run. A task whose stamp reads stale or missing there fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
@@ -159,7 +161,7 @@ An unenforced run is held to none of this but the emptying of scratch, since not
 
 Stamps live in two places:
 
-- **`.stamps/<task>.json`**, committed. Only `stamp run --write` writes it, and only from an enforced run. A stamp there whose `enforced` is not true is never fresh: `check` prints `UNENFORCED` and fails, and `run --write` runs the task.
+- **`.stamps/<task>.json`**, committed. Only `stamp run --write` writes it, and only from an enforced run. A stamp there whose `enforced` is not true is never fresh: `run --write` runs the task, and `check` prints `UNENFORCED` and fails, unless this machine's own stamp is fresh. One that cannot be read fails `check` whatever the local stamp says.
 - **`<git-dir>/stamps/<task>.json`**, where `<git-dir>` is what `git rev-parse --absolute-git-dir` prints. A plain `stamp run` writes here, never changes `.stamps`, and prints `Remembered on this machine.` Each clone and each linked worktree has its own, and git never lists, commits or pushes it. The stamp says whether the run was enforced.
 
 | Command | Reads |

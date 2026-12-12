@@ -5,8 +5,9 @@
 //   check  [task...]               Does a stamp still match the inputs, and the outputs still
 //                                  match the stamp? Cheap. A task is fresh where its stamp in
 //                                  .stamps is fresh and enforced, or the one this machine
-//                                  remembers is fresh, which prints "fresh (here)". A stamp in
-//                                  .stamps that is not enforced prints UNENFORCED and fails.
+//                                  remembers is fresh, which prints "fresh (here)". Otherwise
+//                                  a stamp in .stamps that is not enforced prints UNENFORCED
+//                                  and fails. One that cannot be read always fails.
 //   run    [task...] [--force] [--write]
 //                                  Run stale tasks with the kernel enforcing their globs
 //                                  (Landlock, with strace to read what it refused), and
@@ -850,13 +851,15 @@ export function plan(st, { write, force, canEnforce }) {
  * for a task fresh only by the stamp this machine remembers, UNENFORCED for a fresh stamp in
  * .stamps that is not enforced, or the state of `shown`, the stamp that says why: UNREADABLE,
  * ALTERED, MISSING or STALE. That is the stamp in .stamps, or the local one where .stamps has
- * none, so the drift is from the last pass on this machine.
+ * none or the local one is altered, so the drift is from the last pass on this machine. A stamp
+ * in .stamps that cannot be read fails whatever the local one says: the file is broken.
  */
 export function verdict(st) {
+  if (st.state === 'unreadable') return { code: 'UNREADABLE', ok: false, shown: st };
   if (freshInRepo(st)) return { code: 'fresh', ok: true, shown: st };
   if (freshHere(st)) return { code: 'fresh (here)', ok: true, shown: st.local };
   if (st.state === 'fresh') return { code: 'UNENFORCED', ok: false, shown: st };
-  const shown = st.state === 'missing' && st.local?.stamp ? st.local : st;
+  const shown = (st.state === 'missing' && st.local?.stamp) || st.local?.state === 'altered' ? st.local : st;
   return { code: shown.state.toUpperCase(), ok: false, shown };
 }
 
@@ -866,7 +869,8 @@ export function verdict(st) {
 // outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
 // runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
 // the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
-// UNSTABLE, CHANGED, NO OUTPUT, else STAMPED. Neither judgeRun
+// UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from the last commit),
+// NO OUTPUT, else STAMPED. Neither judgeRun
 // nor render reads a file, the process or the env.
 
 /** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
@@ -1043,6 +1047,7 @@ function readResult(root, task) {
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
  * task's snapshot, `differs`, `enforced`, and the "result" the run wrote as `result` and `lost`.
+ * `run --write` adds `offCommit`, the outputs that differ from the last commit.
  */
 function gatherRun(tree, task, name, { enforce }) {
   const { root } = tree;
@@ -1103,6 +1108,7 @@ export function judgeRun(facts, { name, task, today, before }) {
     return out('UNSTABLE', { lists: [{ label: 'drift', items: drift }] });
   }
   if (facts.differs?.length) return out('CHANGED', { lists: [{ label: 'differs', items: facts.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`) }] });
+  if (facts.offCommit?.length) return out('DIFFERS', { lists: [{ label: 'outputs', items: facts.offCommit }] });
   if (after.outputHash !== null && Object.keys(after.outputs).length === 0) return out('NO OUTPUT');
   const stamp = {
     task: name,
@@ -1120,6 +1126,8 @@ export function judgeRun(facts, { name, task, today, before }) {
   if (after.outputHash !== null) Object.assign(stamp, { outputHash: after.outputHash, outputs: shorten(after.outputs) });
   return out('STAMPED', { stamp, lost: facts.lost, resultPath: task.result });
 }
+
+const OFF_COMMIT = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
 
 /** The lines `run` prints for what judgeRun made of a run: its notes, then the outcome. */
 export function render(r) {
@@ -1157,6 +1165,8 @@ export function render(r) {
       '    change the mode or times of a file it may read, as chmod and touch do, and another program may write',
       '    in the repo while the task runs. Leave the inputs as they are, and stop any such program.',
     );
+  } else if (code === 'DIFFERS') {
+    lines.push(`DIFFERS  ${name}  (no stamp written)`, `    ${OFF_COMMIT}`, ...lists());
   } else if (code === 'NO OUTPUT') {
     lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
   } else {
@@ -1242,6 +1252,35 @@ function cli(root, argv) {
     return { ...st, local: local.state === 'unreadable' ? { state: 'missing', stamp: null } : local };
   };
 
+  // The files git sees that differ from the last commit, changed, added or removed, or null in a
+  // repo with no commit yet. Found once until a task runs. Any other git failure ends the command.
+  let changed;
+  const uncommitted = () => {
+    if (changed !== undefined) return changed;
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
+      return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
+    };
+    // With renames shown, a rename out of the globs would list only the new path.
+    const found = [];
+    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']]) {
+      const r = git(...args);
+      if (!r.ok) {
+        const head = git('rev-parse', '--verify', '-q', 'HEAD');
+        if (head.status === 1 && !head.out) return (changed = null);
+        die(`git ${args.join(' ')} failed: ${r.why}`);
+      }
+      found.push(...r.out.split('\0').filter(Boolean));
+    }
+    return (changed = found);
+  };
+  // The outputs of a task that differ from the last commit, sorted, or null where there is none.
+  const offCommit = (task) => {
+    if (!task.outputs.length) return [];
+    const files = uncommitted();
+    return files && [...new Set(files.filter((f) => !ALWAYS_IGNORED(f) && task.isOutput(f)))].sort();
+  };
+
   const check = (tasks) => {
     let bad = 0;
     for (const [name, task] of tasks) {
@@ -1258,7 +1297,7 @@ function cli(root, argv) {
         console.log(`UNENFORCED ${name}  (the stamp in .stamps was written by a run that did not enforce the task's globs)`);
       } else if (code === 'UNREADABLE') {
         // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
-        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run --write ${name}"`;
+        const fix = st.stuck ? 'fix or delete it' : 'fix or delete it, and CI writes a new one';
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
       } else if (code === 'ALTERED') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
@@ -1300,6 +1339,11 @@ function cli(root, argv) {
         return true;
       }
       if (p.copy) {
+        const off = offCommit(task);
+        if (off?.length) {
+          for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
+          return false;
+        }
         writeStamp(name, before.local.stamp, false);
         console.log(`COPIED   ${name}  (the stamp this machine remembers is fresh and enforced, so it is written to .stamps without a run)`);
         return true;
@@ -1327,6 +1371,9 @@ function cli(root, argv) {
         console.log(`RUN      ${name}: ${task.run}`);
         executed = true;
         facts = gatherRun(tree, task, name, { enforce });
+        changed = undefined;
+        // run --write stamps outputs only where they are the files the last commit holds.
+        if (write && facts.after) facts.offCommit = offCommit(task);
       }
       const today = new Date().toISOString().slice(0, 10);
       const result = judgeRun(facts, { name, task, today, before });
@@ -1335,7 +1382,12 @@ function cli(root, argv) {
       const shown = result.notes.length;
       for (const line of lines.slice(0, shown)) console.log(line);
       if (result.stamp) {
-        writeStamp(name, result.stamp, !write);
+        try {
+          writeStamp(name, result.stamp, !write);
+        } catch (e) {
+          console.log(`UNWRITABLE ${name}: the task passed, and its stamp could not be written: ${e.message}`);
+          return false;
+        }
         if (!write) remembered = true;
       }
       for (const line of lines.slice(shown)) console.log(line);
