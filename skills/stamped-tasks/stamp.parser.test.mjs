@@ -1179,9 +1179,10 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
     assert.deepEqual([...linesOf(join(dir, 'open.log'))], ['no newline at the end']);
   });
 
-  // Four times the trace takes four times the steps to read where the time keeps step with
-  // its length, and more than ten times where each rename looks at every process there is.
-  // The count is of steps, not of time, so a busy machine does not fail it.
+  // Four times the trace takes about four times the steps to read where the time keeps step
+  // with its length: 4.08 times here. Where each rename looks at every process there is, it
+  // takes 5.2 times. The count is of steps, not of time, so a busy machine does not fail it,
+  // and the same trace gives the same count each time.
   const fourTimes = (read) => countSteps(() => read(4000)).steps / countSteps(() => read(1000)).steps;
 
   test('the steps to read a trace keep step with its length where many processes rename', async () => {
@@ -1201,17 +1202,34 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
   });
 
   test('the count of steps finds a reading whose time grows with the square of its length', () => {
-    const square = (n) => {
-      const seen = [];
-      for (let i = 0; i < n; i++) if (!seen.includes(i)) seen.push(i);
+    const squares = {
+      'a lookup in an array': (n) => {
+        const seen = [];
+        for (let i = 0; i < n; i++) if (!seen.includes(i)) seen.push(i);
+      },
+      'a queue drained from its front': (n) => {
+        const queue = Array.from({ length: n }, (_, i) => i);
+        while (queue.length) queue.shift();
+      },
+      'a search of a string that grows': (n) => {
+        let text = '';
+        for (let i = 0; i < n; i++) if (!text.includes(`<${i}>`)) text += `<${i}>`;
+      },
+      'a regular expression over a string that grows': (n) => {
+        let text = '';
+        for (let i = 0; i < n; i++) if (!/z/.test((text += 'x'))) text += 'y';
+      },
     };
+    for (const [name, square] of Object.entries(squares)) {
+      assert.ok(fourTimes(square) > 10, `${name} took ${fourTimes(square).toFixed(2)} times the steps`);
+    }
     const line = (n) => {
       const seen = new Set();
       for (let i = 0; i < n; i++) if (!seen.has(i)) seen.add(i);
     };
-    assert.ok(fourTimes(square) > 10, `the square took ${fourTimes(square).toFixed(2)} times the steps`);
     assert.ok(fourTimes(line) < 4.4, `the line took ${fourTimes(line).toFixed(2)} times the steps`);
   });
+
 
   test('the program a file is run with is its "#!" program, or the loader it asks for', async () => {
     const { runsWith } = await lib();

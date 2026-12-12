@@ -1269,9 +1269,9 @@ async function cases() {
       }
 
       // Reading a trace takes steps in step with its length. A trace of 8,000 renames, from a real
-      // run, takes at most four times the steps to read as its first quarter, and more than ten
-      // times where the time grows with the square. Under 4.4 times passes. The count is of
-      // steps, not of time, so a busy machine does not fail it.
+      // run, takes about four times the steps to read as its first 2,000: 3.95 times here, and
+      // 4.8 times where each rename looks at every rename before it. Under 4.4 times passes.
+      // The count is of steps, not of time, so a busy machine does not fail it.
       test('reading a trace of 8,000 renames takes under 4.4 times the steps of one of 2,000', { skip: tracer ? 'traced' : skip }, async () => {
         const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-')));
         try {
@@ -1288,7 +1288,7 @@ async function cases() {
           const renames = lines.map((l, i) => (/\brename(?:at2?)?\(/.test(l) ? i : -1)).filter((i) => i >= 0);
           assert.ok(renames.length >= 8000, `the trace holds ${renames.length} renames`);
           const quarter = lines.slice(0, renames[1999] + 1).join('\n');
-          const whole = lines.join('\n');
+          const whole = lines.slice(0, renames[7999] + 1).join('\n');
           // A reading that ended early would take few steps, so each must reach its last line
           // with nothing refused.
           const steps = (text) => {

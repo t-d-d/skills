@@ -30,8 +30,8 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 - Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs` and `trace.property.test.mjs`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
 - Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. Leave `trace.property.test.mjs` out of it: a glob such as `**/*.test.mjs` takes it in, so name the file to leave out, or name `stamp*.test.mjs` alone. The tests are split over six files so that none takes long alone, and `node --test` runs the files side by side.
-- Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because the test runs the steps from there.
-- Rewrite the skill's last section, "Running it here": where the script is, the command that runs its test, and the workflow file.
+- Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
+- Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
 
   ```
@@ -53,6 +53,7 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 
 A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the script's tests were split over six files. After updating such a copy:
 
+- Delete `stamp.test.mjs`. Its cases are now in the `stamp*.test.mjs` files, and no file of that name is left, so a command that still names it fails rather than run part of the tests.
 - Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
 - Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
 - The test of how long a trace takes to read now counts steps in place of timing them, so it no longer fails by chance on a busy machine.
