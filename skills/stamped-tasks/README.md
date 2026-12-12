@@ -48,7 +48,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## Changes
 
-The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section already holds them: skip them.
+The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
 ### 2026-12-12: scratch and outputs name a folder or a file
 
