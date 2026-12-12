@@ -67,7 +67,9 @@ jobs:
     # Keyed by the branch alone. A manual run and a pull-request run on one
     # branch fall in different groups above, and without this both would push
     # stamps to the branch at once. The second job waits, and checks out the
-    # branch after the first has pushed.
+    # branch after the first has pushed. GitHub keeps one waiting job per
+    # group, so a third run's job replaces the waiting one, which ends
+    # cancelled. Run the replaced one again if its check is required.
     concurrency:
       group: stamp-job-${{ github.head_ref || github.ref_name }}
       cancel-in-progress: false
@@ -106,7 +108,8 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
       # and not in a cancelled job, which would push stamps from a run
-      # stopped partway.
+      # stopped partway. A job that times out is cancelled too, and keeps no
+      # stamps: give it a timeout-minutes long enough for its stale tasks.
       - name: Commit stamps
         if: ${{ !cancelled() }}
         run: |
