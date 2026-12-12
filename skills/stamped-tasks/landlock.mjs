@@ -1,0 +1,147 @@
+// The Landlock runner's two halves: buildPolicy says which repo paths a task may reach and how,
+// and landlock.py, beside this file, applies that as a Landlock ruleset and execs the task.
+// Nothing in stamp.mjs calls them yet.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { matcher } from './stamp.mjs';
+
+/** The absolute path of landlock.py beside this file. */
+export const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'landlock.py');
+
+/** The kernel's Landlock ABI, by the helper: 0 where python3 is missing, the platform is not Linux, or the call fails. */
+export function landlockAbi() {
+  if (process.platform !== 'linux') return 0;
+  const r = spawnSync('python3', ['-I', HELPER, '--abi'], { encoding: 'utf8' });
+  if (r.error || r.status !== 0) return 0;
+  const abi = Number.parseInt(r.stdout.trim(), 10);
+  return Number.isInteger(abi) && abi > 0 ? abi : 0;
+}
+
+/** The command that runs `argv` under the policy at `policyPath`. `maxAbi` makes the helper act as if the kernel's ABI were at most that. */
+export function enforced(policyPath, argv, { maxAbi } = {}) {
+  return ['python3', '-I', HELPER, ...(maxAbi === undefined ? [] : [`--max-abi=${maxAbi}`]), policyPath, '--', ...argv];
+}
+
+const READ = ['READ_FILE', 'EXECUTE'];
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+const decode = (buf) => {
+  try {
+    return utf8.decode(buf);
+  } catch {
+    return null; // not UTF-8: out of scope here, and left to the caller
+  }
+};
+const literal = (g) => !/[*?[]/.test(g);
+const under = (f, dirs) => dirs.some((d) => f === d || f.startsWith(`${d}/`));
+
+/**
+ * The folders the globs name whole: each `P/**` (or `P/`) with a literal P, where no `!`
+ * pattern could name a path under P. One rule on such a folder stands for every file in it.
+ */
+function wholeFolders(globs) {
+  const excl = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1));
+  const out = [];
+  for (const g0 of globs) {
+    if (g0.startsWith('!')) continue;
+    const g = g0.endsWith('/') ? `${g0}**` : g0;
+    if (!g.endsWith('/**')) continue;
+    const p = g.slice(0, -3);
+    if (!p || !literal(p)) continue;
+    if (excl.some((e) => e === p || e.startsWith(`${p}/`) || !literal(e))) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+/**
+ * The policy landlock.py applies for `task` in the repo at `root`. `task` holds the globs as
+ * the config writes them, with a leading ./ taken off, and `result`, a path or null. Makes each
+ * scratch or output folder its globs name whole, so it can be granted.
+ *
+ * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
+ * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
+ * one name that no rule lets the task read: such a file can be read through a name made
+ * outside the repo before the run.
+ */
+export function buildPolicy(root0, task, { report }) {
+  const root = fs.realpathSync(root0);
+  const inputs = task.inputs ?? [];
+  const covered = task.covered ?? [];
+  const writable = [...(task.scratch ?? []), ...(task.outputs ?? [])];
+  const isDeclared = matcher(inputs);
+  const isCovered = matcher(covered);
+  const isWritableGlob = matcher(writable);
+  const isWritable = (f) => isWritableGlob(f) || f === task.result;
+
+  const coveredDirs = wholeFolders(covered).filter((p) => isFolder(path.join(root, p)));
+  const writableDirs = [];
+  for (const p of wholeFolders(writable)) {
+    const abs = path.join(root, p);
+    if (!fs.existsSync(abs)) fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
+    if (isFolder(abs)) writableDirs.push(p);
+  }
+
+  const rules = [{ path: '/', rights: ['READ_DIR'] }];
+  for (const d of coveredDirs) rules.push({ path: d, rights: [...READ, 'READ_DIR'] });
+  for (const d of writableDirs) rules.push({ path: d, rights: ['ALL'] });
+  rules.push({ path: '.git', rights: ['ALL'] });
+  if (fs.existsSync(path.join(root, '.stamps'))) rules.push({ path: '.stamps', rights: ['ALL'] });
+
+  const skipped = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/')
+    || under(f, coveredDirs) || under(f, writableDirs);
+  const ruled = new Set();
+  const grant = (f, ignored) => {
+    if (isWritable(f)) rules.push({ path: f, rights: ['ALL_FILE'] });
+    else if (ignored ? isCovered(f) : isDeclared(f) || isCovered(f)) rules.push({ path: f, rights: READ });
+    else return;
+    ruled.add(f);
+  };
+
+  // Files git sees.
+  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const visible = new Set();
+  let start = 0;
+  for (let i = 0; i < listed.length; i++) {
+    if (listed[i] !== 0) continue;
+    const f = decode(listed.subarray(start, i));
+    start = i + 1;
+    if (f === null) continue;
+    visible.add(f);
+    if (skipped(f)) continue;
+    const st = fs.lstatSync(path.join(root, f), { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink()) continue; // a link gets no rule, so its target has to be declared itself
+    grant(f, false);
+  }
+
+  // Files git ignores, and a second name of any file.
+  const linked = [];
+  (function walk(rel) {
+    let ents;
+    try {
+      ents = fs.readdirSync(path.join(root, rel), { withFileTypes: true, encoding: 'buffer' });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const name = decode(e.name);
+      if (name === null) continue;
+      const f = rel ? `${rel}/${name}` : name;
+      if (skipped(f)) continue;
+      if (e.isDirectory()) {
+        walk(f);
+        continue;
+      }
+      if (e.isSymbolicLink()) continue;
+      if (!visible.has(f)) grant(f, true);
+      if (ruled.has(f)) continue;
+      const st = fs.lstatSync(path.join(root, f), { throwIfNoEntry: false });
+      if (st && st.nlink > 1) linked.push(f);
+    }
+  })('');
+
+  return { root, report, rules, linked };
+}
