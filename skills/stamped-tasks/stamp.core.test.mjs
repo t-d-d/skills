@@ -299,29 +299,23 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
     assert.equal(stamp(repo, ['check']).status, 0);
   });
 
-  test('listed before it, it is run again once the inputs are written, and both end fresh', () => {
+  test('listed before it, with its inputs in the tree, run exits 2 before any task runs', () => {
     const repo = makeRepo({ use: USE, build: BUILD }, { 'out/a.txt': 'old\n' });
     const r = stamp(repo, ['run', '--no-trace']);
-    assert.equal(r.status, 0, r.out);
-    assert.equal(runs(repo), 2);
-    assert.match(r.out, /use ran before a task that wrote its inputs/);
-    const c = stamp(repo, ['check']);
-    assert.equal(c.status, 0, c.out);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /list build before use\b/);
+    assert.match(r.out, /out\/a\.txt/);
+    assert.ok(!existsSync(join(repo, 'log.txt')), 'no task ran');
+    assert.ok(!hasStamp(repo, 'build') && !hasStamp(repo, 'use'));
   });
 
-  test('listed before it and failing for want of them, it is run again and passes', () => {
+  test('listed before it, with its inputs made only by the run, run exits 2 once the writer has made them', () => {
     const repo = makeRepo({ use: USE, build: BUILD });
     const r = stamp(repo, ['run', '--no-trace']);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /FAILED\s+use/);
-    assert.equal(runs(repo), 2);
-    assert.equal(stamp(repo, ['check']).status, 0);
-  });
-
-  test('a task that fails with its inputs as they were is not run again', () => {
-    const repo = makeRepo({ bad: { run: 'echo ran >> log.txt; false', inputs: ['out/**'] }, build: BUILD }, { 'out/a.txt': 'A\n' });
-    const r = stamp(repo, ['run', '--no-trace']);
-    assert.equal(r.status, 1, r.out);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /list build before use\b/);
+    assert.match(r.out, /out\/a\.txt/);
+    assert.doesNotMatch(r.out, /ran before a task/);
     assert.equal(runs(repo), 1);
   });
 
@@ -341,7 +335,7 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
     assert.equal(runs(repo), 2);
   });
 
-  test("two tasks that keep changing each other's inputs end UNSTABLE, and run exits 1", () => {
+  test("two tasks that read each other's outputs cannot be listed in order, and run exits 2", () => {
     const repo = makeRepo(
       {
         a: { run: 'echo x >> p/a.txt', inputs: ['q/**'], outputs: ['p/**'] },
@@ -350,9 +344,61 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
       { 'p/a.txt': '', 'q/b.txt': '' },
     );
     const r = stamp(repo, ['run', '--no-trace']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /^UNSTABLE\s+\w+: another task changes its inputs/m);
-    assert.equal(stamp(repo, ['check']).status, 1);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /list b before a\b.*q\/b\.txt/);
+    assert.equal(readFileSync(join(repo, 'p/a.txt'), 'utf-8'), '', 'a did not run');
+  });
+
+  test('tasks named on the command line run in the order the config lists them, with no note', () => {
+    const repo = makeRepo({ build: BUILD, use: USE });
+    const r = stamp(repo, ['run', '--no-trace', 'use', 'build']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(r.out.indexOf('RUN      build') < r.out.indexOf('RUN      use'), r.out);
+    assert.doesNotMatch(r.out, /note:/);
+    assert.equal(runs(repo), 1);
+  });
+
+  test('a task named twice runs once', () => {
+    const repo = makeRepo({ use: USE }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--no-trace', '--force', 'use', 'use']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(runs(repo), 1);
+  });
+
+  test('a task named twice is checked once', () => {
+    const repo = makeRepo({ use: USE }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['check', 'use', 'use']);
+    assert.equal(r.out.match(/\buse\b/g).length, 1, r.out);
+  });
+});
+
+describe('stamp.mjs: two tasks whose outputs match one file', () => {
+  const OVERLAP = {
+    a: { run: 'mkdir -p out; echo a > out/a.txt', inputs: ['in.txt'], outputs: ['out/**'] },
+    b: { run: 'mkdir -p out; echo b > out/b.txt', inputs: ['in.txt'], outputs: ['out/**'] },
+  };
+
+  test('run exits 2 once the first has made the file, and names both tasks and the file', () => {
+    const repo = makeRepo(OVERLAP, { 'in.txt': 'x\n' });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /\ba\b.*\bb\b.*out\/a\.txt/);
+    assert.ok(!existsSync(join(repo, 'out/b.txt')), 'b did not run');
+  });
+
+  test('run exits 2 before any task runs where the file is in the tree', () => {
+    const repo = makeRepo(OVERLAP, { 'in.txt': 'x\n', 'out/b.txt': 'b\n' });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /\ba\b.*\bb\b.*out\/b\.txt/);
+    assert.ok(!existsSync(join(repo, 'out/a.txt')), 'a did not run');
+  });
+
+  test('check exits 2 and names both tasks and the file', () => {
+    const repo = makeRepo(OVERLAP, { 'in.txt': 'x\n', 'out/b.txt': 'b\n' });
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /\ba\b.*\bb\b.*out\/b\.txt/);
   });
 });
 
