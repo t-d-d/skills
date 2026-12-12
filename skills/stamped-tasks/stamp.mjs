@@ -8,6 +8,7 @@
 //                                  no runner is named, a missing or stale stamp of a task
 //                                  whose "local" is defer, and whose outputs are the ones
 //                                  its stamp or git holds, prints DEFERRED and does not fail.
+//                                  So does its fresh untraced stamp under --require-traced.
 //                                  A stamp that is not a JSON object prints UNREADABLE and
 //                                  fails, whatever "local" and STAMP_RUNNER say.
 //   run    [task...] [--force] [--no-trace] [--strict]
@@ -1846,7 +1847,65 @@ export function checkCoverage(task, files, trace, { made = [] } = {}) {
 
 /** An undeclared read or a new file no glob names always blocks the stamp. A probe blocks it only under --strict. */
 export const blocksStamp = (coverage, { strict }) =>
-  coverage.undeclared.length > 0 || (coverage.unlisted ?? []).length > 0 || (strict && coverage.probes.length > 0);
+  coverage.undeclared.length > 0 || coverage.unlisted.length > 0 || (strict && coverage.probes.length > 0);
+
+// ---------- what run does, and what check and list say ----------
+//
+// `st` is a task's state: `state` (fresh, stale, missing, unreadable or altered), `stamp`
+// (its `runner`, `traced` and `untraceable`, or null) and `vouched`, true where each file its
+// outputs match is one its stamp or git holds. `vouched` is read only for a missing or stale
+// stamp of a task whose "local" is defer, where no runner is named. `ctx.runner` is the runner
+// named in STAMP_RUNNER, or 'local'. Neither function reads a file, the process or the env.
+
+/** Where no runner is named, a deferred task's missing or stale stamp is left to a named runner while its outputs are vouched for. */
+const leftToRunner = (task, st, runner) =>
+  runner === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') && st.vouched;
+
+/**
+ * What `run` does with a task: `{ skip: code }`, where code is DEFERRED, fresh or trust, or
+ * `{ run: { trace, confirm } }`. `ctx.named` is true where the command named the task, and
+ * `ctx.canTrace` where this run traces a task that can be traced. A run that confirms writes
+ * no stamp where an output differs from the one the other runner stamped.
+ */
+export function plan(task, st, { runner, named, force, canTrace }) {
+  const trace = canTrace && !task.untraceable;
+  const deferred = runner === 'local' && task.local === 'defer' && !named;
+  if (deferred && leftToRunner(task, st, runner)) return { skip: 'DEFERRED' };
+  if (st.state !== 'fresh') return { run: { trace, confirm: false } };
+  // A fresh stamp is rerun where this environment can vouch for more than the one that wrote
+  // it: it can trace and the stamp is untraced, or it is a named runner, another runner wrote
+  // the stamp, and the task's "ci" is not trust.
+  const foreign = runner !== 'local' && st.stamp.runner !== runner;
+  const upgrade = (trace && !st.stamp.traced) || (foreign && task.ci !== 'trust');
+  // With no task named, a deferred task is not rerun for a trace or for --force either: the
+  // named runner reruns an untraced stamp, and this machine may not be able to run it.
+  if (deferred && (upgrade || force)) return { skip: 'DEFERRED' };
+  if (!upgrade && !force) return { skip: foreign ? 'trust' : 'fresh' };
+  return { run: { trace, confirm: foreign && task.ci !== 'rebuild' } };
+}
+
+/**
+ * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, DEFERRED,
+ * UNTRACED, UNTRUSTED, UNREADABLE, ALTERED, MISSING, STALE, or UNVOUCHED for a missing or
+ * stale stamp a deferred task cannot leave, as an output is not one its stamp or git holds.
+ * `ctx.authorProblem` is why the stamp's author is not the one --require-author wants, or null.
+ */
+export function verdict(task, st, { runner, requireTraced, authorProblem }) {
+  const local = runner === 'local' && task.local === 'defer';
+  if (st.state === 'fresh') {
+    // A task whose config says it cannot run under a trace passes untraced. The key is in the
+    // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
+    const untraceable = task.untraceable && st.stamp.untraceable === true;
+    const untraced = requireTraced && !st.stamp.traced && !untraceable;
+    // Where no runner is named, run leaves an untraced deferred stamp to the named runner.
+    if (untraced && !local) return { code: 'UNTRACED', ok: false };
+    if (authorProblem) return { code: 'UNTRUSTED', ok: false };
+    return untraced ? { code: 'DEFERRED', ok: true } : { code: 'fresh', ok: true };
+  }
+  if (st.state === 'unreadable' || st.state === 'altered') return { code: st.state.toUpperCase(), ok: false };
+  if (leftToRunner(task, st, runner)) return { code: 'DEFERRED', ok: true };
+  return { code: local ? 'UNVOUCHED' : st.state.toUpperCase(), ok: false };
+}
 
 // ---------- the commands ----------
 
@@ -1932,11 +1991,13 @@ function cli(root, argv) {
     return [...new Set(off.filter((f) => !ALWAYS_IGNORED(f) && isOutput(f)))].sort();
   };
 
-  // Where no runner is named, a task whose "local" is defer leaves a missing or stale stamp to
-  // a named runner, while its outputs in the tree are the ones its stamp, or else git, holds.
-  // An altered one is not left: its outputs were edited after the run.
-  const deferred = (task, st) =>
-    RUNNER === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') && unvouched(task, st).length === 0;
+  // The state plan and verdict take, with `off`, the outputs nothing vouches for. Those are
+  // looked for only where the two read `vouched`, since that asks git which files changed.
+  // `run` with the task named never leaves it, so it does not look.
+  const judged = (task, st, named = false) => {
+    const off = !named && RUNNER === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') ? unvouched(task, st) : [];
+    return { ...st, off, vouched: off.length === 0 };
+  };
   const DEFERS = 'its "local" is defer, so a named runner such as CI runs it';
 
   const execute = (task, { trace }) => {
@@ -2051,45 +2112,38 @@ function cli(root, argv) {
       if (shallow === 'true') die('--require-author needs full history (fetch-depth: 0 in actions/checkout)');
     }
     for (const [name, task] of tasks) {
-      const st = stateOf(name, task);
-      const { state, snap, stamp } = st;
+      const st = judged(task, stateOf(name, task));
+      const { state, snap, stamp, off } = st;
       const authorProblem = state === 'fresh' && wantAuthor ? stampAuthorProblem(name, wantAuthor) : null;
-      // A task whose config says it cannot run under a trace passes untraced. The key is in the
-      // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
-      const untraceable = state === 'fresh' && !stamp.traced && task.untraceable && stamp.untraceable === true;
-      if (state === 'fresh' && flags.has('--require-traced') && !stamp.traced && !untraceable) {
+      const { code, ok } = verdict(task, st, { runner: RUNNER, requireTraced: flags.has('--require-traced'), authorProblem });
+      if (!ok) bad++;
+      if (code === 'UNTRACED') {
         console.log(`UNTRACED ${name}  (the stamp was written without a file-access trace)`);
-        bad++;
-      } else if (authorProblem) {
+      } else if (code === 'UNTRUSTED') {
         console.log(`UNTRUSTED ${name}  (${authorProblem})`);
-        bad++;
-      } else if (state === 'fresh') {
-        const mark = untraceable ? ', UNTRACEABLE: no trace checked its inputs' : '';
+      } else if (code === 'fresh') {
+        const mark = !stamp.traced && task.untraceable && stamp.untraceable === true ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
-      } else if (state === 'unreadable') {
+      } else if (code === 'UNREADABLE') {
         // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
         const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run ${name}"`;
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
-        bad++;
-      } else if (state === 'altered') {
+      } else if (code === 'ALTERED') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
-        bad++;
-      } else if (RUNNER === 'local' && task.local === 'defer') {
-        const off = unvouched(task, { state, snap, stamp });
-        if (off.length === 0) {
+      } else if (code === 'DEFERRED' && state === 'fresh') {
+        console.log(`DEFERRED ${name}  (fresh and untraced: ${DEFERS})`);
+      } else {
+        if (code === 'DEFERRED') {
           console.log(`DEFERRED ${name}  (${state}: ${DEFERS})`);
-        } else {
+        } else if (code === 'UNVOUCHED') {
           const kept = stamp ? 'its stamp or git' : 'git';
           console.log(`${state.toUpperCase().padEnd(8)} ${name}  (its "local" is defer, and an output is not the one ${kept} holds, so it is not left to a named runner)`);
-          bad++;
+        } else {
+          console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         }
         if (stamp) printList('drift', describeDrift(stamp, snap));
         if (off.length) printList('outputs', off);
-      } else {
-        console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
-        if (stamp) printList('drift', describeDrift(stamp, snap));
-        bad++;
       }
     }
     if (bad) console.log(`\n${bad} task(s) need "stamp run"${wantAuthor ? ' in CI' : ''}.`);
@@ -2127,7 +2181,9 @@ function cli(root, argv) {
         return false;
       }
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
-      if (!named && deferred(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before)) {
+      const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before, named);
+      const p = plan(task, st, { runner: RUNNER, named, force, canTrace });
+      if (p.skip === 'DEFERRED' && before.state !== 'fresh') {
         return skip(before.state === 'unreadable' ? `${unreadableLine(name, before.why)}, so fix or delete it` : before.state);
       }
       if (before.state === 'unreadable') {
@@ -2138,25 +2194,15 @@ function cli(root, argv) {
         for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
         return false;
       }
-      const trace = canTrace && !task.untraceable;
-      // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
-      // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
-      // set in CI), another runner wrote the stamp, and the task's "ci" is not trust.
-      const fresh = before.state === 'fresh';
-      const { ci } = task;
-      const foreign = fresh && RUNNER !== 'local' && before.stamp.runner !== RUNNER;
-      const upgrade = fresh && ((trace && !before.stamp.traced) || (foreign && ci !== 'trust'));
+      if (p.skip === 'DEFERRED') return skip('fresh');
+      if (p.skip) {
+        console.log(`fresh    ${name}  (skipped${p.skip === 'trust' ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
+        return true;
+      }
       // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
       // stamp where an output the rerun wrote differs from the stamped one, unless the task says
       // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
-      const confirm = foreign && ci !== 'rebuild';
-      // With no task named, a deferred task is not rerun for a trace or for --force either: the
-      // named runner reruns an untraced stamp, and this machine may not be able to run it.
-      if (fresh && !named && RUNNER === 'local' && task.local === 'defer' && (upgrade || force)) return skip('fresh');
-      if (fresh && !upgrade && !force) {
-        console.log(`fresh    ${name}  (skipped${foreign ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
-        return true;
-      }
+      const { trace, confirm } = p.run;
       // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
       // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
       // does not run. It runs again once the other task gets a stamp.
@@ -2370,9 +2416,10 @@ function cli(root, argv) {
 
   const list = (tasks) => {
     for (const [name, task] of tasks) {
-      const st = stateOf(name, task);
+      const st = judged(task, stateOf(name, task));
       const { snap, stamp } = st;
-      const state = deferred(task, st) ? 'deferred' : st.state;
+      const { code } = verdict(task, st, { runner: RUNNER, requireTraced: false, authorProblem: null });
+      const state = code === 'DEFERRED' ? 'deferred' : st.state;
       const extra = stamp
         ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}`
         : st.state === 'unreadable' ? unreadableLine(name, st.why) : 'never stamped';

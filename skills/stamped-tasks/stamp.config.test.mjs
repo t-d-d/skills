@@ -205,6 +205,20 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     }
   });
 
+  test('with no runner named, check --require-traced prints a fresh untraced deferred stamp as DEFERRED and exits 0, as run skips it', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/a.txt'], local: 'defer' } });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamp');
+    const r = stamp(repo, ['check', '--require-traced']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b.*named runner/);
+    assert.doesNotMatch(r.out, /UNTRACED|need "stamp run"/);
+    const ci = stamp(repo, ['check', '--require-traced'], named);
+    assert.equal(ci.status, 1, ci.out);
+    assert.match(ci.out, /UNTRACED\s+t\b/);
+  });
+
   test('with no runner named, check still fails on another task beside a deferred one', () => {
     const repo = makeRepo({ t: DEFER, u: PASS });
     const r = stamp(repo, ['check']);

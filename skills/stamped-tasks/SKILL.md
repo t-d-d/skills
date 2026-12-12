@@ -70,7 +70,7 @@ Below, `stamp` stands for `node` followed by the script's path.
 
 ```bash
 stamp check                              # gate: is every stamp fresh?
-stamp check --require-traced             # CI gate: also reject untraced stamps
+stamp check --require-traced             # CI gate: also reject untraced stamps, but a deferred task's where no runner is named
 stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp (whole name or email)
 stamp run                                # run stale tasks under a trace, write stamps
 stamp run eval-summaries --force
@@ -192,14 +192,14 @@ A machine that cannot run a task cannot write its stamp: it lacks the toolchain,
 | `local` | What the script does where no runner is named |
 |---|---|
 | `require` | `check` fails on a missing or a stale stamp, and `run` runs the task. This is the default. |
-| `defer` | `check` prints a missing or a stale stamp as `DEFERRED`, says a named runner will run the task, and does not fail for it. `run` with no task named skips the task and says so. |
+| `defer` | `check` prints a missing or a stale stamp as `DEFERRED`, says a named runner will run the task, and does not fail for it. `check --require-traced` prints a fresh untraced stamp the same way. `run` with no task named skips the task and says so. |
 
 - **Only outputs something vouches for are left.** A deferred task is left to a named runner only while each file its `outputs` match is the one its stale stamp holds or, for a file the stamp does not hold and for every file where there is no stamp, the one git has committed. A file its `outputs` no longer match is not compared, so narrowing them leaves the task deferred. Where one differs, as after an edit by hand or a failed run, `check` prints `STALE` or `MISSING` with the outputs that differ and fails, and `run` runs the task. Once such a file is committed, git holds it, so where no stamp holds it the local check no longer sees it. The `stamp` job then runs the task and commits what it builds, and the gate on main fails until it has.
-- **A deferred task can still be run by hand.** `run` with the task named runs it and stamps it as any other. With no task named, `run` does not rerun a fresh deferred task either: not with `--force`, and not to replace an untraced stamp with a traced one, which the named runner does.
+- **A deferred task can still be run by hand.** `run` with the task named runs it and stamps it as any other. With no task named, `run` does not rerun a fresh deferred task either: not with `--force`, and not to replace an untraced stamp with a traced one, which the named runner does. So `check --require-traced` does not fail on that untraced stamp where no runner is named, and does where one is.
 - **A skipped deferred task blocks nothing.** Its outputs in the tree are the ones its stamp or git holds, so a task that reads them stays fresh, or runs as it would with no deferred task. It reads stale once a named runner rebuilds them, and runs again there.
 - **`ALTERED` still fails.** A deferred task whose inputs match its stamp and whose outputs do not was edited by hand or half committed.
 - **A named runner ignores the key.** The `stamp` job runs a deferred task and commits its stamp and outputs, and the `fork` and `gate` jobs fail where the stamp is still missing or stale.
-- **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task, or a maintainer pushes the branch to the repo.
+- **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task by name under a trace, or a maintainer pushes the branch to the repo. A local `check --require-traced` passes the task's untraced stamp, and the `fork` job, where a runner is named, fails it.
 - **The key is not part of the hash,** so changing it leaves every stamp fresh. A value other than the two exits 2.
 
 Defer a task that some authors cannot run where they work. Keep `require` where every author can run it, so a stale stamp is caught before the push.
@@ -237,7 +237,7 @@ This is the main operational cost of keeping results in git, so explain it when 
 
 ## Tracing needs Linux
 
-`strace` works on Linux, including most containers and cloud agent sessions. On macOS there is no practical equivalent without sudo and weakened system protection, so `run` there writes a stamp marked `"traced": false`. `check --require-traced` rejects those, and a later `run` on Linux re-executes them under a trace. So a Mac can do the cheap check and quick untraced iterations, and the stamp that main relies on comes from a traced run.
+`strace` works on Linux, including most containers and cloud agent sessions. On macOS there is no practical equivalent without sudo and weakened system protection, so `run` there writes a stamp marked `"traced": false`. `check --require-traced` rejects those, except a deferred task's where no runner is named, and a later `run` on Linux re-executes them under a trace. So a Mac can do the cheap check and quick untraced iterations, and the stamp that main relies on comes from a traced run.
 
 ## A task that cannot be traced
 
@@ -245,7 +245,7 @@ Linux lets one tracer trace a process. A task that runs strace or a debugger its
 
 - `run` runs it with no trace on every platform, with and without `--strict`, and its stamp says `"untraceable": true` beside `"traced": false`.
 - `check --require-traced` takes that stamp, and `check` marks it `UNTRACEABLE` so a reader sees which stamps no trace stands behind. The key is part of the hash, so taking it out makes the stamp stale.
-- A task without the key is unchanged: a stamp written with `--no-trace` is still refused by `check --require-traced`.
+- A task without the key is unchanged: a stamp written with `--no-trace` is still refused by `check --require-traced`, except that of a deferred task where no runner is named. See § Leaving a task to CI.
 
 What it gives up: nothing checks the task's globs against what it reads, so a file the globs miss can change without making the stamp stale. Give such a task whole folders as `inputs`, not a guess at single files.
 
