@@ -126,8 +126,11 @@ const GLOB_KEYS = ['inputs', 'covered', 'scratch', 'outputs'];
 export function buildTask(name, t) {
   if (!/^[\w.-]+$/.test(name)) die(`task name "${name}" must match [A-Za-z0-9_.-]+`);
   if (!isObject(t)) die(`task "${name}" must be an object`);
-  if (Object.hasOwn(t, 'untraceable')) {
+  if (t.untraceable === true) {
     die(`task "${name}": the "untraceable" key is gone, as a task that cannot run enforced is not a stamped task. Take the task out of stamp.config.json and run it as an ordinary CI step`);
+  }
+  if (Object.hasOwn(t, 'untraceable')) {
+    die(`task "${name}": the "untraceable" key is gone, so delete the key. A task that cannot run enforced is not a stamped task, and false was the key's default`);
   }
   for (const key of Object.keys(t)) {
     if (!TASK_KEYS.includes(key)) die(`task "${name}": "${key}" is not a key a task takes. It takes ${TASK_KEYS.map((k) => `"${k}"`).join(', ')}`);

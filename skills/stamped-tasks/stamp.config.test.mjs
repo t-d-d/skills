@@ -157,7 +157,14 @@ describe('stamp.mjs: a config or a command that would crash', () => {
         assert.equal(r.status, 2, r.out);
         assert.match(r.out, /task "u"/);
         assert.match(r.out, /"untraceable" key is gone/);
-        assert.match(r.out, /a task that cannot run enforced is not a stamped task/);
+        assert.match(r.out, /a task that cannot run enforced is not a stamped task/i);
+        // false was the default, so the task can run enforced and only the key goes.
+        if (value) {
+          assert.match(r.out, /run it as an ordinary CI step/);
+        } else {
+          assert.match(r.out, /delete the key/);
+          assert.doesNotMatch(r.out, /CI step/);
+        }
         assert.doesNotMatch(r.out, /\n\s+at /);
       }
     }

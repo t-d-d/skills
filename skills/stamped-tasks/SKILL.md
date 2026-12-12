@@ -233,9 +233,9 @@ This is the main operational cost of keeping results in git, so explain it when 
 
 Landlock is a Linux feature. `run` enforces a task's globs where the kernel has Landlock ABI 2 or later (5.19), and python3 and `strace` 5.15 or later are there. ABI 3 (6.2) is advised: before it, the kernel does not hold truncation to the rules. Most containers and cloud agent sessions have all of these. Where one is missing, as on macOS, `run` says which, runs the task unenforced, and writes a stamp marked `"enforced": false`. `check --require-enforced` rejects those, except a deferred task's where no runner is named, and a later `run` that can enforce reruns them. So a Mac can do the cheap check and quick unenforced iterations, and the stamp that main relies on comes from an enforced run.
 
-## A task that cannot be traced
+## A task that cannot run enforced
 
-The `untraceable` key is gone: a config that still has it exits 2 and names the task. A task that cannot run enforced, as one that needs `sudo`, runs a debugger or strace itself, mounts, or writes the repo's own `.git`, is not a stamped task, and runs as an ordinary CI step.
+The `untraceable` key is gone: a config that still has it exits 2 and names the task, and a task that had it set to `false` only drops the key. A task that cannot run enforced, as one that needs `sudo`, runs a debugger or strace itself, mounts, or writes the repo's own `.git`, is not a stamped task, and runs as an ordinary CI step.
 
 ## What enforcement does not see
 
