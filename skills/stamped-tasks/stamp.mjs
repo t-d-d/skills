@@ -270,7 +270,7 @@ export function scanTree(root, unlisted = []) {
         }
         const st = fs.lstatSync(at(raw), { bigint: true });
         const kind = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'f';
-        const entry = { kind, dev: st.dev, ino: st.ino, mode: st.mode, size: st.size, mtime: st.mtimeNs, ctime: st.ctimeNs, nlink: st.nlink };
+        const entry = { kind, dev: st.dev, ino: st.ino, mode: st.mode, uid: st.uid, gid: st.gid, size: st.size, mtime: st.mtimeNs, ctime: st.ctimeNs, btime: st.birthtimeNs, nlink: st.nlink };
         if (kind === 'l') entry.link = fs.readlinkSync(at(raw));
         if (!raw.equals(Buffer.from(rel))) entry.raw = raw;
         tree.set(rel, entry);
@@ -291,7 +291,7 @@ export function scanTree(root, unlisted = []) {
  * count, so a write, a new mode, a hard link and a move away and back all show. One that
  * differs only by how many names it has is `linked`: another name for it came or went, in
  * the repo or outside it, and nothing wrote it. A folder's times change when a name is added
- * to it, so a folder is held only to being the same folder.
+ * to it, so a folder is held only to being the same folder with the same mode and owner.
  */
 export function changedSince(root, before, exempt = () => false) {
   const out = [];
@@ -306,7 +306,9 @@ export function changedSince(root, before, exempt = () => false) {
     }
     const kind = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'f';
     if (kind !== was.kind || st.ino !== was.ino) out.push({ path: rel, what: 'replaced' });
-    else if (kind !== 'd') {
+    else if (kind === 'd') {
+      if (st.mode !== was.mode || st.uid !== was.uid || st.gid !== was.gid) out.push({ path: rel, what: 'changed' });
+    } else {
       const rest = st.size === was.size && st.mtimeNs === was.mtime && st.mode === was.mode;
       if (rest && st.nlink !== was.nlink) out.push({ path: rel, what: 'linked' });
       else if (!rest || st.ctimeNs !== was.ctime) out.push({ path: rel, what: 'changed' });
@@ -456,6 +458,49 @@ export function settleLinked(root, before, differs, trace) {
   return differs.filter((d) => d.what !== 'linked');
 }
 
+/**
+ * The files from before the run, in `before`, under `root`, that are the file at each path in
+ * `paths` once the run is over: a file outside the repo may be a second name for one in it. A
+ * path that is gone by then, or holds a file the repo held none of, gives none. Neither does a
+ * file `exempt` takes, as scratch is: a package manager links its store into a scratch folder,
+ * and a read of the store is a read outside the repo. An inode number freed in the run may be
+ * given to a new file, so a match counts only where the file was born when the one from
+ * before the run was, or where a name in the repo still holds it.
+ */
+export function sameFiles(root, before, paths, exempt = () => false) {
+  const id = (st) => `${st.dev}:${st.ino}`;
+  const named = new Map();
+  for (const [rel, was] of before) {
+    if (was.kind !== 'f' || !(was.nlink >= 2n) || exempt(rel)) continue;
+    const key = id(was);
+    if (!named.has(key)) named.set(key, []);
+    named.get(key).push(rel);
+  }
+  const out = new Set();
+  if (named.size === 0) return out;
+  const holds = (rel, st) => {
+    try {
+      return id(fs.lstatSync(path.join(root, rel), { bigint: true })) === id(st);
+    } catch {
+      return false;
+    }
+  };
+  for (const abs of paths) {
+    let st;
+    try {
+      st = fs.lstatSync(abs, { bigint: true });
+    } catch {
+      continue;
+    }
+    const rels = st.isFile() ? named.get(id(st)) : undefined;
+    if (!rels) continue;
+    const born = before.get(rels[0]).btime;
+    const same = born ? st.birthtimeNs === born : rels.some((rel) => holds(rel, st));
+    if (same) for (const rel of rels) out.add(rel);
+  }
+  return out;
+}
+
 export function straceAvailable() {
   if (process.platform !== 'linux') return false;
   return spawnSync('strace', [...STRACE, '-o', os.devNull, 'true']).status === 0;
@@ -511,12 +556,14 @@ export function unescapeStrace(s) {
 }
 
 // Splits a call's arguments at the commas between them, not those inside a string, an
-// array, a struct or a directory strace prints after a file descriptor.
+// array, a struct or a directory strace prints after a file descriptor. The arguments end at
+// the first bracket that closes none they opened, and `end` is where it stands.
 function splitArgs(args) {
   const out = [];
   let cur = '';
   let depth = 0;
-  for (let i = 0; i < args.length; i++) {
+  let i = 0;
+  for (; i < args.length; i++) {
     const c = args[i];
     if (c === '"') {
       const str = args.slice(i).match(/^"(?:[^"\\]|\\.)*"/)?.[0] ?? args.slice(i);
@@ -533,8 +580,11 @@ function splitArgs(args) {
       i += fd.length - 1;
       continue;
     }
-    if ('[{(<'.includes(c)) depth++;
-    else if (']})>'.includes(c)) depth--;
+    // An angle bracket is no bracket: strace prints "=>" between what a struct held before
+    // a call and after it.
+    if (c === ')' && depth === 0) break;
+    if ('[{('.includes(c)) depth++;
+    else if (']})'.includes(c)) depth--;
     else if (c === ',' && depth === 0) {
       out.push(cur.trim());
       cur = '';
@@ -543,7 +593,7 @@ function splitArgs(args) {
     cur += c;
   }
   out.push(cur.trim());
-  return out;
+  return { args: out, end: i };
 }
 
 // A name the task brought in from outside the repo, which the trace did not see made. A hard
@@ -635,7 +685,8 @@ function nameTree(bare = () => false) {
  * gave before the task ran. `text` is the log, or anything that gives its lines one by one.
  * Returns repo-relative paths: `reads` (files and links from before the run that the task
  * read), `writes` (names the task made), and `probes` (paths it looked for that were not
- * there), with a count of opens that left the repo.
+ * there), with `outside`, the files outside the repo it read or ran, and a count of opens
+ * that left the repo.
  *
  * A traced task may make new names anywhere. It may not remove, rename, replace, write or
  * hard link anything that was there before the run, outside .git, .stamps and what the
@@ -706,6 +757,8 @@ export function parseTrace(text, root, before, options = {}) {
   const reads = new Set();
   const writes = new Set();
   const probes = new Set();
+  // The files outside the repo that the task read or ran, by the kernel's path.
+  const outside = new Set();
   let external = 0;
   let refused = null;
   const refuse = (why, rel, call) => {
@@ -913,6 +966,12 @@ export function parseTrace(text, root, before, options = {}) {
   // The names a call is renaming, removing or making while other calls are printed between
   // its start and its end, where a path through one leads somewhere else after it.
   const flux = new Set();
+  // The names that are folders, as far as the trace shows: those under scratch from before the
+  // run and those the task made, each where its renames put it. An open with no O_DIRECTORY
+  // says nothing of what it opened, and a scratch folder the task removed and made again is
+  // not the one `before` gives. Opening a folder reads no file.
+  const folders = nameTree((n) => !n.d);
+  for (const [rel, was] of before) if (was.kind === 'd' && area.has(rel) && !ALWAYS_IGNORED(rel)) folders.at(`${root}/${rel}`, true).d = true;
 
   /**
    * Where `p` leads from the folder `from`, as the kernel walks it: a link on the way is
@@ -1107,6 +1166,7 @@ export function parseTrace(text, root, before, options = {}) {
         else if (/\bO_(?:WRONLY|TRUNC)\b/.test(args[2] ?? '')) {
           if (held(at)) refuse('wrote', at, sys);
         } else if (at !== null) readFile(at);
+        else outside.add(fd.replace(/ \(deleted\)$/, ''));
       }
       return;
     }
@@ -1306,6 +1366,10 @@ export function parseTrace(text, root, before, options = {}) {
         const other = places.cut(dst);
         places.graft(there, dst);
         if (swap) places.graft(other, src);
+        const dir = folders.cut(src);
+        const otherDir = folders.cut(dst);
+        folders.graft(dir, dst);
+        if (swap) folders.graft(otherDir, src);
         for (const r of [srcRel, dstRel]) if (r && area.has(r)) stale.add(r);
         if (dstRel) writes.add(dstRel);
         if (swap && srcRel) writes.add(srcRel);
@@ -1331,10 +1395,12 @@ export function parseTrace(text, root, before, options = {}) {
         if (rel) writes.add(rel);
         const got = seek(way.abs);
         make(way.abs, got === FOREIGN || (got === undefined && rel === null) ? known() : undefined, sys);
+        if (sys.startsWith('mkdir')) folders.at(way.abs, true).d = true;
       } else if (held(rel)) refuse('removed', rel, sys);
       else {
         hold([way.abs]);
         take(way.abs, sys, sys === 'rmdir' || /\bAT_REMOVEDIR\b/.test(args[2] ?? '') ? 'dir' : 'file');
+        folders.cut(way.abs);
         if (rel && area.has(rel)) stale.add(rel);
       }
       return;
@@ -1424,6 +1490,7 @@ export function parseTrace(text, root, before, options = {}) {
         if (file !== null) readFile(file);
         else {
           if (depth === 0) external++;
+          outside.add(at.abs);
           if (fledFrom(at.abs) !== undefined) scratchRead(fledFrom(at.abs));
         }
         alias(at.abs);
@@ -1463,7 +1530,7 @@ export function parseTrace(text, root, before, options = {}) {
       if (off || way.looked.some(([name]) => looked.get(name)?.kind === 'l')) rely(way, true, true);
       const inScratch = Boolean(at) && area.has(at);
       const was = at && (!inScratch || unchanged(at)) ? before.get(at) : undefined;
-      const folder = has('DIRECTORY') || was?.kind === 'd';
+      const folder = has('DIRECTORY') || was?.kind === 'd' || Boolean(folders.at(reached)?.d);
       const readIntent = !has('WRONLY') && !has('TRUNC') && !(has('CREAT') && has('EXCL'));
       const writeIntent = ['WRONLY', 'RDWR', 'CREAT', 'TRUNC', 'APPEND'].some(has);
       // An open that finds a name, outside scratch, that nothing the trace shows put there.
@@ -1485,6 +1552,7 @@ export function parseTrace(text, root, before, options = {}) {
       }
       if (at === null) {
         external++;
+        if (readIntent && !folder) outside.add(reached);
         // A file the task moved out of scratch is read as scratch.
         if ((folder || readIntent) && fledFrom(reached) !== undefined) scratchRead(fledFrom(reached));
       }
@@ -1568,14 +1636,21 @@ export function parseTrace(text, root, before, options = {}) {
       if (stuck) stuck.open = false;
       pending.delete(pid);
     }
-    const call = rest.match(/^(\w+)\((.*)\)\s+= (-?\d+|\?)(?:<([^>]*)>)?(?: (\w+))?/);
-    if (!call) return;
-    const [, sys, argText, ret, fd, errno] = call;
+    // The arguments end where their brackets do, not at the last ") = " on the line: a path
+    // may hold that, and so may the one strace prints for the descriptor a call returns.
+    const name = rest.match(/^(\w+)\(/);
+    if (!name) return;
+    const sys = name[1];
+    const { args, end } = splitArgs(rest.slice(name[0].length));
+    const argText = rest.slice(name[0].length, name[0].length + end);
+    const tail = rest.slice(name[0].length + end).match(/^\)\s+= (-?\d+|\?)(?:<([^>]*)>)?(?: (\w+))?/);
+    if (!tail) return;
+    const [, ret, fd, errno] = tail;
     const ok = ret !== '?' && Number(ret) >= 0;
     if (FORK.has(sys)) {
       if (!slot) queue.push((slot = { pid }));
       // In a pid namespace the call returns the child's id there, and strace adds its own.
-      const child = rest.match(/= \d+ \/\* (\d+) in strace's PID NS \*\//)?.[1] ?? ret;
+      const child = tail.input.match(/^\)\s+= \d+ \/\* (\d+) in strace's PID NS \*\//)?.[1] ?? ret;
       if (ok && Number(ret) > 0) Object.assign(slot, { child, fork: sys, shares: /\bCLONE_FS\b/.test(argText), untraced: /\bCLONE_UNTRACED\b/.test(argText) });
       // A fork that other lines came between is read at both ends, as any other call is.
       if (queue.at(-1) !== slot) {
@@ -1585,7 +1660,7 @@ export function parseTrace(text, root, before, options = {}) {
       return;
     }
     if (!acts(sys)) return;
-    const read = { pid, sys, ok, errno, args: splitArgs(argText), fd: fd === undefined ? null : unescapeStrace(fd), from: begun?.from };
+    const read = { pid, sys, ok, errno, args, fd: fd === undefined ? null : unescapeStrace(fd), from: begun?.from };
     if (!slot) return queue.push(read);
     // With nothing between its two parts, the call is one line.
     const spans = queue.at(-1) !== slot;
@@ -1614,7 +1689,7 @@ export function parseTrace(text, root, before, options = {}) {
   };
   const top = used.size ? seek(root) : null;
   if (top instanceof Map) sweep(top, '');
-  return { reads, writes, probes, external, refused, aliases: aliases.sort(), aliasLost: found.size < used.size };
+  return { reads, writes, probes, outside, external, refused, aliases: aliases.sort(), aliasLost: found.size < used.size };
 }
 
 /**
@@ -1759,13 +1834,17 @@ function cli(root, argv) {
         return { ...done, untraced: e.code ?? e.message };
       }
       if (parsed.refused) return { ...done, trace: parsed, differs: [], before };
-      // A file from before the run that the run's own input comes from is read.
+      // A file from before the run that the run's own input comes from is read. One under
+      // scratch is matched by its inode, so it alone is read, not all its glob held.
       try {
         const st = fs.fstatSync(0, { bigint: true });
-        if (st.isFile()) for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev && !area.has(rel)) parsed.reads.add(rel);
+        if (st.isFile()) for (const [rel, was] of before) if (was.kind === 'f' && was.ino === st.ino && was.dev === st.dev) parsed.reads.add(rel);
       } catch {
         // closed
       }
+      // A file outside the repo that the task read may be a second name for one in it, made
+      // before the run. Where that name still holds it once the run is over, the file is read.
+      for (const rel of sameFiles(root, before, parsed.outside, area.has)) parsed.reads.add(rel);
       return { ...done, trace: parsed, differs: settleLinked(root, before, changedSince(root, before, area.has), parsed), before };
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

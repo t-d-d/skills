@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, copyFileSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCRIPT, tempDir, git, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, makeLinkedRepo, LINKED, undeclared, traceNeeds, refusedFor } from './stamp.helpers.mjs';
 
@@ -501,6 +501,59 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     const refused = stamp(back, ['run']);
     assert.equal(refused.status, 1, refused.out);
     assert.match(refused.out, /CHANGED\s+t: the task moved \.venv\/bin\/tool out of its scratch \(rename\w*\)\. No stamp written\./);
+  });
+
+  // Five cases a review of a repo's copy found, each a run the script read wrongly.
+  test('a scratch file the run reads from its own standard input is a read', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat > /dev/null', inputs: ['src/a.txt'], scratch: ['tmp/**'] } }, { '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' });
+    const input = openSync(join(repo, 'tmp/t1'), 'r');
+    const r = spawnSync(process.execPath, [SCRIPT, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: repo }, stdio: [input, 'pipe', 'pipe'], encoding: 'utf-8' });
+    closeSync(input);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /^UNCOVERED t/m);
+    assert.deepEqual(undeclared(r.stdout), ['tmp/t1']);
+  });
+
+  test('a file whose path holds ") = -1" is a read', { skip }, () => {
+    const files = { 'f(x) = -1.txt': 'f\n', 'g(y) = -2/in.txt': 'g\n' };
+    for (const run of ["cat 'f(x) = -1.txt' 'g(y) = -2/in.txt' > /dev/null", "cd 'g(y) = -2' && cat in.txt '../f(x) = -1.txt' > /dev/null"]) {
+      const r = stamp(makeRepo({ t: { run, inputs: ['src/a.txt'] } }, files), ['run']);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /^UNCOVERED t/m);
+      assert.deepEqual(undeclared(r.out).sort(), ['f(x) = -1.txt', 'g(y) = -2/in.txt']);
+    }
+  });
+
+  test('a new mode on a folder from before the run is a change, and names the folder', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'chmod 700 src && cat src/a.txt', inputs: ['src/**'] } });
+    chmodSync(join(repo, 'src'), 0o755);
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^CHANGED\s+t: what was there before the run differs after it/m);
+    assert.match(r.out, /differs \(1\):\n\s+changed\s+src\n/);
+    assert.ok(!hasStamp(repo, 't'));
+  });
+
+  test('a scratch folder the task removes, makes again and syncs is no read of what it held', { skip: noPython }, () => {
+    const sync = (flags) => `python3 -c 'import os, shutil; shutil.rmtree("tmp"); os.mkdir("tmp"); fd = os.open("tmp", ${flags}); os.fsync(fd)'; cat src/a.txt`;
+    for (const flags of ['os.O_RDONLY', 'os.O_RDONLY | os.O_DIRECTORY']) {
+      const repo = makeRepo({ t: { run: sync(flags), inputs: ['src/a.txt'], scratch: ['tmp/**'] } }, { '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' });
+      const r = stamp(repo, ['run']);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /^STAMPED\s+t /m);
+    }
+  });
+
+  test('a repo file read by a hard link outside the repo, made before the run, is a read, and a scratch file is not', { skip }, () => {
+    const store = realpathSync(tempDir('store-'));
+    const repo = makeRepo({ t: { run: `cat ${store}/store-x > /dev/null; cat ${store}/store-t > /dev/null; cat src/a.txt`, inputs: ['src/a.txt'], scratch: ['tmp/**'] } }, { 'b.txt': 'b\n', '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' });
+    linkSync(join(repo, 'b.txt'), join(store, 'store-x'));
+    linkSync(join(repo, 'tmp/t1'), join(store, 'store-t'));
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^UNCOVERED t/m);
+    // A package manager links its store into a scratch folder. A read of the store is no read of scratch.
+    assert.deepEqual(undeclared(r.out), ['b.txt']);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {

@@ -1180,8 +1180,8 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
   });
 
   // Four times the trace takes about four times the steps to read where the time keeps step
-  // with its length: 4.08 times here. Where each rename looks at every process there is, it
-  // takes 5.2 times. The count is of steps, not of time, so a busy machine does not fail it,
+  // with its length: 4.07 times here. Where each rename looks at every process there is, it
+  // takes 4.95 times. The count is of steps, not of time, so a busy machine does not fail it,
   // and the same trace gives the same count each time.
   const fourTimes = (read) => countSteps(() => read(4000)).steps / countSteps(() => read(1000)).steps;
 
@@ -1566,6 +1566,37 @@ describe('stamp.mjs: the trace parser, on what a fifth review found', () => {
   });
 });
 
+describe('stamp.mjs: the trace parser, on what a review of a copy found', () => {
+  const ROOT = '/repo';
+  const BEFORE = tree('a.txt', 'f(x) = -1.txt', 'g(y) = -2/in.txt', 'tmp/t1', 'tmp/sub/t2');
+  const parse = async (lines) => (await lib()).parseTrace(lines.join('\n'), ROOT, BEFORE, { scratch: ['tmp/**'] });
+
+  test('a path that holds ") = -1" is read as any other', async () => {
+    const t = await parse([
+      `100 openat(AT_FDCWD<${ROOT}>, "f(x) = -1.txt", O_RDONLY) = 3<${ROOT}/f(x) = -1.txt>`,
+      `100 chdir("g(y) = -2") = 0`,
+      `100 openat(AT_FDCWD<${ROOT}/g(y) = -2>, "in.txt", O_RDONLY) = 3<${ROOT}/g(y) = -2/in.txt>`,
+    ]);
+    assert.equal(t.refused, null);
+    assert.deepEqual([...t.reads].sort(), ['f(x) = -1.txt', 'g(y) = -2/in.txt']);
+    // Printed in two parts, the call is read the same way.
+    const split = await parse([`100 openat(AT_FDCWD<${ROOT}>, "f(x) = -1.txt", O_RDONLY <unfinished ...>`, `100 <... openat resumed>) = 3<${ROOT}/f(x) = -1.txt>`]);
+    assert.deepEqual([...split.reads], ['f(x) = -1.txt']);
+  });
+
+  test('a scratch folder the task removed and made again, opened with no O_DIRECTORY, is no read', async () => {
+    const remade = [`100 unlinkat(AT_FDCWD<${ROOT}>, "tmp/t1", 0) = 0`, `100 unlinkat(AT_FDCWD<${ROOT}>, "tmp/sub/t2", 0) = 0`, `100 rmdir("tmp/sub") = 0`, `100 rmdir("tmp") = 0`, `100 mkdir("tmp", 0777) = 0`];
+    const opened = `100 openat(AT_FDCWD<${ROOT}>, "tmp", O_RDONLY|O_CLOEXEC) = 3<${ROOT}/tmp>`;
+    assert.deepEqual([...(await parse([...remade, opened])).reads], []);
+    // Moved within scratch, it is still a folder.
+    const moved = await parse([`100 rename("tmp/sub", "tmp/moved") = 0`, `100 openat(AT_FDCWD<${ROOT}>, "tmp/moved", O_RDONLY) = 3<${ROOT}/tmp/moved>`]);
+    assert.deepEqual([...moved.reads], []);
+    // A file made where the folder was is read as scratch.
+    const file = await parse([...remade, `100 rmdir("tmp") = 0`, `100 openat(AT_FDCWD<${ROOT}>, "tmp", O_WRONLY|O_CREAT, 0666) = 3<${ROOT}/tmp>`, opened]);
+    assert.deepEqual([...file.reads].sort(), ['tmp/sub/t2', 'tmp/t1']);
+  });
+});
+
 describe('stamp.mjs: the tree before a run, and what differs after it', () => {
   const repoWith = () => {
     const root = realpathSync(makeRepo({ t: PASS }, { 'keep.txt': 'k\n', '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' }));
@@ -1615,6 +1646,46 @@ describe('stamp.mjs: the tree before a run, and what differs after it', () => {
     rmSync(join(store, 'b'));
     rmSync(join(store, 'a'));
     assert.deepEqual(changedSince(root, before).filter((c) => c.path === 'src/a.txt').map((c) => c.what), ['linked']);
+  });
+
+  test('a folder from before the run whose mode changed differs as "changed"', async () => {
+    const { scanTree, changedSince } = await lib();
+    const root = repoWith();
+    const before = scanTree(root);
+    chmodSync(join(root, 'src'), 0o700);
+    assert.deepEqual(changedSince(root, before), [{ path: 'src', what: 'changed' }]);
+  });
+
+  test('a folder from before the run whose owner changed differs as "changed"', async () => {
+    const { scanTree, changedSince } = await lib();
+    const root = repoWith();
+    const before = scanTree(root);
+    // Taken from the other side, as a chown needs a right a test may not have.
+    before.get('src').gid += 1n;
+    assert.deepEqual(changedSince(root, before), [{ path: 'src', what: 'changed' }]);
+  });
+
+  test('a second name outside the repo is matched only to the file from before the run that it is', async () => {
+    const { scanTree, sameFiles } = await lib();
+    const root = repoWith();
+    const store = realpathSync(tempDir('store-'));
+    linkSync(join(root, 'src/a.txt'), join(store, 'a'));
+    linkSync(join(root, 'tmp/t1'), join(store, 't'));
+    const fresh = () => scanTree(root);
+    const paths = [join(store, 'a'), join(store, 't'), join(store, 'gone')];
+    assert.deepEqual([...sameFiles(root, fresh(), paths)].sort(), ['src/a.txt', 'tmp/t1']);
+    // A file scratch holds is left out.
+    assert.deepEqual([...sameFiles(root, fresh(), paths, (rel) => rel.startsWith('tmp'))], ['src/a.txt']);
+    // An inode number freed in the run and given to a new file: born at another time, or, where
+    // the file system keeps no birth time, with no name in the repo left holding it.
+    const reborn = fresh();
+    reborn.get('src/a.txt').btime = 1n;
+    assert.deepEqual([...sameFiles(root, reborn, [join(store, 'a')])], []);
+    const timeless = fresh();
+    timeless.get('src/a.txt').btime = 0n;
+    assert.deepEqual([...sameFiles(root, timeless, [join(store, 'a')])], ['src/a.txt']);
+    rmSync(join(root, 'src/a.txt'));
+    assert.deepEqual([...sameFiles(root, timeless, [join(store, 'a')])], []);
   });
 
   test('nothing differs after a run that only reads and makes new names', async () => {
