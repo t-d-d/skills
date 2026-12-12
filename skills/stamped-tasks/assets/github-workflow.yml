@@ -44,7 +44,8 @@ concurrency:
 
 env:
   STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
-  # STAMP_RUNNER only tells the script that it runs in CI. A fresh stamp
+  # STAMP_RUNNER tells the script that it runs in CI, and each stamp records
+  # it. The gate job's --require-runner names the same value. A fresh stamp
   # another runner wrote, such as one from a laptop, it handles as the task's
   # "ci" key says: trust skips the task, confirm (the default) runs it again
   # and fails where an output differs from the stamped one, and rebuild runs
@@ -137,8 +138,9 @@ jobs:
     # The stamp job skips a fork's pull request, and GitHub shows a skipped job
     # as passed. This job checks the fork's stamps without writing any, so a
     # stale stamp fails here and not on main. Its author makes the stamps on
-    # Linux, where the run is traced. A fork's new stamp still fails the gate on
-    # main, which wants the ci runner: a maintainer pushes its commits to a
+    # Linux, where the run is traced. A fork's new stamp, written with no runner
+    # named, still fails the gate on main, which wants the ci runner. A
+    # reviewer reads the runner in each stamp the fork changes. A maintainer pushes its commits to a
     # branch here, and the stamp job restamps them as runner ci. It does that
     # for a task whose "ci" is rebuild, and for one whose "ci" is confirm where
     # the outputs come out the same. A trust task's stamp keeps its author's

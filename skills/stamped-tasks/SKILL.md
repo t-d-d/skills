@@ -178,7 +178,7 @@ The effect is that a locally written stamp is confirmed or replaced by a CI one 
 Things to tell the user when wiring this up:
 
 - **Pushes with the default token do not trigger workflows.** The stamp commit would land on the PR with no checks against it. The example workflow takes an optional `STAMP_PUSH_TOKEN` secret (GitHub App token or fine-grained PAT) so the push triggers a normal rerun, which finds everything fresh and commits nothing.
-- **The runner check stops accidents, not forgery.** Anyone can set `STAMP_RUNNER=ci` and commit the stamp. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/` (a ruleset or CODEOWNERS on that path), or have CI create the commit through the GitHub API so it is signed.
+- **The runner check stops accidents, not forgery.** Anyone can set `STAMP_RUNNER=ci` and commit the stamp. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/`, with a ruleset or CODEOWNERS on that path. The same goes for a pull request that sets a task's `ci` to `trust`, since the gate then passes that task's stamp whoever wrote it.
 - **Cost moves to CI.** A locally stamped task runs once more in CI, unless it says `trust`. For an expensive eval, skip the local full run and dispatch the workflow instead.
 - **Self-hosted runners** need ptrace permitted in the container for `strace` to work. Verify with a one-task run before relying on it.
 

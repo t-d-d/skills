@@ -57,6 +57,7 @@ The gate's author check is gone. It read who last committed each stamp with `git
 - Run `check --require-traced --require-runner=ci`, where `ci` is the value the workflow sets in `STAMP_RUNNER`.
 - Drop `fetch-depth: 0` from its checkout, and the comment about squash merges above the check.
 - A repo that dropped the author check because it squashes or has a `trust` task can put the runner check on the gate now.
+- The gate passes a `trust` task's stamp whoever wrote it, where the author check failed one the author committed. A pull request that sets a task's `ci` to `trust` now gets that task past the gate, so review it as a hand-written stamp.
 - No stamp goes stale: the format version did not rise. A stamp a named runner wrote already holds its runner.
 
 ## Updating a copy made before the tests were split

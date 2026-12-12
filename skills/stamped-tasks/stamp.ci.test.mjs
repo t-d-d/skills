@@ -14,8 +14,6 @@ describe('stamp.mjs: who wrote the stamp', () => {
     stamp(repo, ['run', '--no-trace']);
     return repo;
   };
-  const commitAs = (repo, name) =>
-    git(repo, '-c', `user.name=${name}`, '-c', `user.email=${name}@example.com`, 'commit', '-q', '-am', 'stamps', '--allow-empty');
 
   test('check --require-traced rejects a stamp written without a trace', () => {
     const repo = stamped();
@@ -38,6 +36,16 @@ describe('stamp.mjs: who wrote the stamp', () => {
     assert.match(r.out, /UNTRUSTED\s+t/);
     assert.match(r.out, /"local"/);
     assert.match(r.out, /"ci"/);
+  });
+
+  test('it rejects a stamp that names no runner, and says so', () => {
+    const repo = stamped();
+    const file = join(repo, '.stamps', 't.json');
+    const { runner, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+    write(repo, '.stamps/t.json', `${JSON.stringify(rest, null, 2)}\n`);
+    const r = stamp(repo, ['check', '--require-runner=ci']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNTRUSTED\s+t\s+\(the stamp names no runner, not "ci"\)/);
   });
 
   test('it passes the stamp of a task whose "ci" is trust, whoever wrote it', () => {
@@ -446,6 +454,8 @@ describe('the example workflow', () => {
     assert.match(workflowText(), /node "\$STAMP" check --require-traced$/m);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);
     assert.doesNotMatch(workflowText(), /fetch-depth/);
+    // The gate wants the runner the workflow names in STAMP_RUNNER.
+    assert.match(workflowText(), /^  STAMP_RUNNER: ci$/m);
   });
 
   /** Each job under `jobs:`, by name, as its lines, read without a YAML parser. */
