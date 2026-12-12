@@ -240,7 +240,7 @@ describe('stamp.mjs: an enforced run, links and mounts', () => {
     assert.ok(!existsSync(join(repo, 'ran.txt')), 'the task ran');
     assert.ok(!hasStamp(repo, 't'));
   };
-  const TASK = { run: 'echo ran > ran.txt; cat src/a.txt', inputs: ['src/**'] };
+  const TASK = { run: 'echo ran > ran.txt; cat src/a.txt', inputs: ['src/**'], scratch: ['ran.txt'] };
 
   test('beside an ignored linked folder, an undeclared tracked file with a second name still ends LINKED', { skip }, () => {
     const { repo, store } = storeRepo(TASK, { 'lib/h.txt': 'h\n' });

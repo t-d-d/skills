@@ -184,20 +184,20 @@ export function buildPolicy(root0, task, { report }) {
   // What git ignores: a folder, ending in "/", or a file. A file git lists is never ignored.
   const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-standard', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const ignoredFiles = new Set();
-  const ignoredDirs = [];
+  const ignoredDirs = new Set();
   start = 0;
   for (let i = 0; i < ignoredList.length; i++) {
     if (ignoredList[i] !== 0) continue;
     const f = escaped(ignoredList.subarray(start, i));
     start = i + 1;
-    if (f.endsWith('/')) ignoredDirs.push(f.slice(0, -1));
+    if (f.endsWith('/')) ignoredDirs.add(f.slice(0, -1));
     else ignoredFiles.add(f);
   }
-  const ignored = (f) => !visible.has(f) && (ignoredFiles.has(f) || under(f, ignoredDirs));
 
   // Files git ignores, and a second name of any file git does not ignore.
   const linked = [];
-  (function walk(rel) {
+  // `inIgnored`: whether `rel` is in a folder git ignores.
+  (function walk(rel, inIgnored) {
     let ents;
     try {
       ents = fs.readdirSync(rel ? at(rel) : root, { withFileTypes: true, encoding: 'buffer' });
@@ -209,16 +209,16 @@ export function buildPolicy(root0, task, { report }) {
       const f = rel ? `${rel}/${name}` : name;
       if (skipped(f)) continue;
       if (e.isDirectory()) {
-        walk(f);
+        walk(f, inIgnored || ignoredDirs.has(f));
         continue;
       }
       if (e.isSymbolicLink()) continue;
       if (!visible.has(f)) grant(f, true);
-      if (ruled.has(f) || ignored(f)) continue;
+      if (ruled.has(f) || (!visible.has(f) && (inIgnored || ignoredFiles.has(f)))) continue;
       const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
       if (st && st.nlink > 1) linked.push(unescaped(f).toString('utf8'));
     }
-  })('');
+  })('', false);
 
   return { root, report, rules, linked };
 }

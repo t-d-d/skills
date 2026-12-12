@@ -1072,7 +1072,7 @@ function readResult(root, task) {
 
 /**
  * Runs a task and finds the facts judgeRun reads: `unlisted` where the tree could not be read,
- * `linked` where an undeclared file has a second name, else `exit` and `seconds`, and then
+ * `linked` where an undeclared file git does not ignore has a second name, else `exit` and `seconds`, and then
  * `refusedToStart` where the helper would not start the task, `unread` where the task removed
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the

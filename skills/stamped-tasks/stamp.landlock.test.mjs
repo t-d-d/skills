@@ -342,6 +342,18 @@ test('buildPolicy: linked lists an undeclared file with a second name', () => {
   assert.deepEqual(linked, ['secret/s.txt']);
 });
 
+test('buildPolicy: linked leaves out an ignored file, and keeps a tracked one a .gitignore pattern matches', () => {
+  const repo = toyRepo();
+  write(repo, 'build/kept.txt', 'kept\n');
+  git(repo, 'add', '-f', 'build/kept.txt');
+  const side = beside();
+  linkSync(join(repo, 'build/x.txt'), join(side, 'x'));
+  linkSync(join(repo, 'node_modules/x.js'), join(side, 'n'));
+  linkSync(join(repo, 'build/kept.txt'), join(side, 'kept'));
+  const { linked } = buildPolicy(repo, TASK, { report: '/nowhere' });
+  assert.deepEqual(linked, ['build/kept.txt']);
+});
+
 test('buildPolicy: a result under a covered folder gets a write rule', () => {
   const repo = toyRepo();
   write(repo, 'node_modules/res.json', '{}\n');
