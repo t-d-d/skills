@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, makeLinkedRepo, LINKED, BUILD, traceNeeds, undeclared } from './stamp.helpers.mjs';
 
@@ -616,6 +616,30 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /UNREADABLE\s+t\b.*Not run/);
     assert.doesNotMatch(r.out, /DEFERRED/);
+  });
+
+  test('a deferred task whose stamp is a folder fails run, and blocks no task that reads the outputs git holds', () => {
+    const a = { run: 'mkdir -p gen && cp src/a.txt gen/a.txt', inputs: ['src/**'], outputs: ['gen/**'], local: 'defer' };
+    const repo = makeRepo({ a, b: { run: 'cat gen/a.txt', inputs: ['gen/**'] } }, { 'gen/a.txt': 'a\n' });
+    write(repo, '.stamps/a.json/x', 'x\n');
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNREADABLE\s+a\b/);
+    assert.doesNotMatch(r.out, /BLOCKED/);
+    assert.match(r.out, /STAMPED\s+b\b/);
+  });
+
+  test("an UNREADABLE line keeps the stamp's path as the error gives it", () => {
+    const repo = join(tempDir('stamped-'), 'my  repo');
+    mkdirSync(repo);
+    initRepo(repo);
+    write(repo, 'src/a.txt', 'a\n');
+    config(repo, { t: PASS });
+    mkdirSync(join(repo, '.stamps'));
+    symlinkSync('t.json', join(repo, '.stamps', 't.json'));
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNREADABLE\s+t\b.*my  repo/);
   });
 
   test('a stamp that is a folder is UNREADABLE with the reason, and run does not run the task over it', () => {

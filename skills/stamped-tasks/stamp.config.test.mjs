@@ -252,7 +252,7 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     }
     const r = stamp(repo, ['run', '--no-trace']);
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /DEFERRED\s+t\b.*\.stamps\/t\.json.*fix or delete it/, 'run with no task named leaves it, as it leaves a missing stamp, and names the file');
+    assert.match(r.out, /DEFERRED\s+t\b.*\.stamps\/t\.json.*Fix or delete the file, or name the task to run it here/, 'run with no task named leaves it, as it leaves a missing stamp, and names the file');
     assert.equal(ran(repo), '', 'the task did not run');
     const n = stamp(repo, ['run', '--no-trace', 't']);
     assert.equal(n.status, 0, n.out);
