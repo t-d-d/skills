@@ -6,7 +6,7 @@ import { lib } from './stamp.helpers.mjs';
 // builds the facts of a run by hand: what gathering the run found. BLOCKED stops the task
 // before it runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED).
 // After a run, the first of these that applies decides the outcome: FAILED, REFUSED (a
-// refused read), UNSTABLE, CHANGED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED.
+// refused read), UNSTABLE, CHANGED, NO OUTPUT, else STAMPED.
 // judgeRefusals: which of the refusals the reader found count, and how each is told.
 
 const { judgeRun, render, buildTask, judgeRefusals, FORMAT } = await lib();
@@ -26,8 +26,6 @@ const none = (over = {}) => ({ reads: [], unplaced: [], writes: [], notes: [], .
 const ctx = (over = {}) => ({
   name: 't',
   task: task(),
-  confirm: false,
-  runner: 'local',
   today: '2026-12-12',
   before: { snap: snap(), stamp: null },
   ...over,
@@ -82,12 +80,6 @@ describe('judgeRun: one case per outcome, in order', () => {
     assert.equal(code(facts({ differs: [{ what: 'changed', path: 'src/a.txt' }] })), 'CHANGED');
   });
 
-  test('DIFFERS: confirming, its outputs differ from the stamped ones', () => {
-    const before = { snap: snap(), stamp: { runner: 'ci', outputHash: H('p'), outputs: { 'out/a.txt': H('3').slice(0, 12) } } };
-    assert.equal(code(facts(), ctx({ confirm: true, before })), 'DIFFERS');
-    assert.equal(code(facts(), ctx({ confirm: false, before })), 'STAMPED');
-  });
-
   test('NO OUTPUT: it declares outputs and git sees none', () => {
     assert.equal(code(facts({ after: snap({ outputs: {}, outputHash: H('e') }) })), 'NO OUTPUT');
   });
@@ -100,7 +92,6 @@ describe('judgeRun: one case per outcome, in order', () => {
       format: FORMAT,
       inputHash: H('a'),
       enforced: true,
-      runner: 'local',
       passedAt: '2026-12-12',
       seconds: 2,
       run: 'make',
@@ -119,11 +110,10 @@ describe('judgeRun: one case per outcome, in order', () => {
 
   test('STAMPED: an unenforced run of a task without outputs', () => {
     const t = task({ outputs: undefined });
-    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }) }), ctx({ task: t, runner: 'ci' }));
+    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }) }), ctx({ task: t }));
     assert.equal(r.code, 'STAMPED');
     assert.equal(r.stamp.enforced, false);
     assert.equal(Object.hasOwn(r.stamp, 'untraceable'), false);
-    assert.equal(r.stamp.runner, 'ci');
     assert.equal(Object.hasOwn(r.stamp, 'outputHash'), false);
   });
 
@@ -163,14 +153,8 @@ describe('judgeRun: where two outcomes apply, the earlier one wins', () => {
     assert.equal(r.code, 'UNSTABLE');
   });
 
-  test('CHANGED over DIFFERS', () => {
-    const before = { snap: snap(), stamp: { runner: 'ci', outputHash: H('p'), outputs: {} } };
-    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }] }), ctx({ confirm: true, before })), 'CHANGED');
-  });
-
-  test('DIFFERS over NO OUTPUT', () => {
-    const before = { snap: snap(), stamp: { runner: 'ci', outputHash: H('p'), outputs: {} } };
-    assert.equal(code(facts({ after: snap({ outputs: {}, outputHash: H('e') }) }), ctx({ confirm: true, before })), 'DIFFERS');
+  test('CHANGED over NO OUTPUT', () => {
+    assert.equal(code(facts({ differs: [{ what: 'changed', path: 'x' }], after: snap({ outputs: {}, outputHash: H('e') }) })), 'CHANGED');
   });
 });
 

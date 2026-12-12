@@ -2,16 +2,12 @@
 // stamp.mjs: record a slow command's passing result in git, and rerun the command only when
 // its input files change. The command is a check, or a build whose outputs the repo commits.
 //
-//   check  [task...] [--require-enforced] [--require-runner=<name>]
-//                                  Do the committed stamps still match the inputs, and the
-//                                  committed outputs still match the stamps? Cheap. Where
-//                                  no runner is named, a missing or stale stamp of a task
-//                                  whose "local" is defer, and whose outputs are the ones
-//                                  its stamp or git holds, prints DEFERRED and does not fail.
-//                                  So does its fresh unenforced stamp under --require-enforced.
-//                                  A stamp that is not a JSON object prints UNREADABLE and
-//                                  fails, whatever "local" and STAMP_RUNNER say.
-//   run    [task...] [--force] [--no-enforce] [--require-enforced]
+//   check  [task...]               Does a stamp still match the inputs, and the outputs still
+//                                  match the stamp? Cheap. A task is fresh where its stamp in
+//                                  .stamps is fresh and enforced, or the one this machine
+//                                  remembers is fresh, which prints "fresh (here)". A stamp in
+//                                  .stamps that is not enforced prints UNENFORCED and fails.
+//   run    [task...] [--force] [--write]
 //                                  Run stale tasks with the kernel enforcing their globs
 //                                  (Landlock, with strace to read what it refused), and
 //                                  write stamps. A task that read a file its globs do not
@@ -19,31 +15,29 @@
 //                                  there before it ran, outside its "scratch", its "outputs"
 //                                  and its "result". Scratch is emptied before the task runs.
 //                                  A task listed before one whose "outputs" it reads exits 2.
-//                                  Where enforcement is missing, the stamp says enforced:
-//                                  false, and --require-enforced refuses to write it. A named
-//                                  runner (STAMP_RUNNER) does with a fresh stamp another runner
-//                                  wrote what the task's "ci" says: trust skips it, confirm
-//                                  (the default) reruns it and fails where an output differs,
-//                                  rebuild reruns it and keeps what the rerun wrote.
-//                                  Where no runner is named, a task whose "local" is defer
-//                                  is skipped while its stamp is missing or stale and its
-//                                  outputs are the ones its stamp or git holds, unless the
-//                                  task is named.
+//                                  A plain run remembers each stamp on this machine, in the
+//                                  repo's git folder, and leaves .stamps as it is. Where it
+//                                  cannot enforce, it runs unenforced, and the stamp says so.
+//                                  --write writes .stamps, reads freshness from there alone,
+//                                  and exits 1 before any task runs where the machine cannot
+//                                  enforce. It copies a fresh enforced stamp this machine
+//                                  remembers without running the task.
 //   discover <task>                Run one task unenforced under strace, list the files it
 //                                  read that its globs do not declare and the declared ones
 //                                  it never read, and write no stamp. Exits with the task's
 //                                  exit status.
-//   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
-//                                  pass and the rerun fails, or the rerun writes an output
-//                                  that differs from the stamped one, or a task's stamp is
-//                                  stale, missing or unreadable, so it could not be audited. A result
-//                                  that differs from the stamped one is printed and does not
-//                                  fail.
+//   audit  [task...]               Rerun the tasks fresh in .stamps and write no stamp. Fail
+//                                  if a stamp says pass and the rerun fails, or the rerun
+//                                  writes an output that differs from the stamped one, or a
+//                                  task's stamp there is not fresh and enforced, so it could
+//                                  not be audited. A result that differs from the stamped one
+//                                  is printed and does not fail.
 //   list                           Show each task's state.
-//   outputs [task...] [--nul]      Print each path the "outputs" of the fresh tasks match, one
-//                                  a line, for a workflow to commit beside the stamps.
+//   outputs [task...] [--nul]      Print each path the "outputs" of the tasks fresh in .stamps
+//                                  match, one a line, for a workflow to commit beside them.
 //
-// Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed.
+// Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed, and
+// <git-dir>/stamps/<task>.json, which each clone and worktree keeps for itself.
 // Needs Node 18 or later and git. Enforcing needs Linux with Landlock ABI 2 or later, python3,
 // and strace 5.15 or later.
 
@@ -64,12 +58,6 @@ import { DISCOVER_STRACE, REFUSAL_STRACE, printDiscovery, printRefusals, readDis
 // every stamp runs once under the new model.
 export const FORMAT = 12;
 
-// What a named runner does with a fresh stamp another runner wrote, by a task's "ci" key:
-// skip it, rerun the task and fail where an output differs, or rerun it and keep its outputs.
-const CI_VALUES = ['trust', 'confirm', 'rebuild'];
-// Whether the check where no runner is named needs a task's stamp, by its "local" key: require
-// it, or leave a missing or stale stamp to a named runner.
-const LOCAL_VALUES = ['require', 'defer'];
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -114,7 +102,7 @@ export function matcher(patterns = []) {
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // The keys a task may have. Any other is refused, so a misspelt one is not ignored.
-const TASK_KEYS = ['run', 'inputs', 'covered', 'scratch', 'outputs', 'env', 'tools', 'result', 'ci', 'local'];
+const TASK_KEYS = ['run', 'inputs', 'covered', 'scratch', 'outputs', 'env', 'tools', 'result'];
 const GLOB_KEYS = ['inputs', 'covered', 'scratch', 'outputs'];
 
 /**
@@ -131,6 +119,9 @@ export function buildTask(name, t) {
   }
   if (Object.hasOwn(t, 'untraceable')) {
     die(`task "${name}": the "untraceable" key is gone, so delete the key. A task that cannot run enforced is not a stamped task, and false was the key's default`);
+  }
+  for (const key of ['ci', 'local']) {
+    if (Object.hasOwn(t, key)) die(`task "${name}": the "${key}" key is gone, so delete it. A stamp no longer says who wrote it, and CI reruns a task whose inputs changed`);
   }
   for (const key of Object.keys(t)) {
     if (!TASK_KEYS.includes(key)) die(`task "${name}": "${key}" is not a key a task takes. It takes ${TASK_KEYS.map((k) => `"${k}"`).join(', ')}`);
@@ -150,8 +141,6 @@ export function buildTask(name, t) {
   if (result !== null && (path.posix.isAbsolute(result) || result === '.' || result === '..' || result.startsWith('../') || ALWAYS_IGNORED(result))) {
     die(`task "${name}": "result" must be a path to a file in the repo, outside .git and .stamps, not ${JSON.stringify(t.result)}`);
   }
-  if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
-  if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
   const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
   // An enforced task may not write under .git or .stamps, so no glob may say it does.
   for (const key of ['scratch', 'outputs']) {
@@ -165,8 +154,6 @@ export function buildTask(name, t) {
     env: t.env ?? [],
     tools: t.tools ?? [],
     result,
-    ci: t.ci ?? 'confirm',
-    local: t.local ?? 'require',
     isInput: matcher(globs.inputs),
     isCovered: matcher(globs.covered),
     isScratch: matcher(globs.scratch),
@@ -318,8 +305,7 @@ function runTool(cmd, root) {
 }
 
 /**
- * The tree as one command reads it until a task runs: git's list of files, which of them differ
- * from the last commit, what git's index records, whether git reads the executable bit from the
+ * The tree as one command reads it until a task runs: git's list of files, what git's index records, whether git reads the executable bit from the
  * disk, each file's hash and what each task's tools print, each found once and kept. A task's run changes the tree, so whatever runs a task
  * calls `drop` after it, and the next read finds it all again.
  */
@@ -331,7 +317,6 @@ export class Tree {
 
   drop() {
     this.listed = undefined;
-    this.changed = undefined;
     this.index = undefined;
     this.modeOn = undefined;
     this.hashes = new Map();
@@ -838,57 +823,41 @@ function prepare(root, task) {
 
 // ---------- what run does, and what check and list say ----------
 //
-// `st` is a task's state: `state` (fresh, stale, missing, unreadable or altered), `stamp`
-// (its `runner` and `enforced`, or null) and `vouched`, true where each file its
-// outputs match is one its stamp or git holds. `vouched` is read only for a missing or stale
-// stamp of a task whose "local" is defer, where no runner is named. `ctx.runner` is the runner
-// named in STAMP_RUNNER, or 'local'. Neither function reads a file, the process or the env.
+// `st` is a task's state: `state` (fresh, stale, missing, unreadable or altered) and `stamp`
+// (its `enforced`, or null) of the stamp in .stamps, and `local`, the same of the stamp this
+// machine remembers. A stamp in .stamps that is not enforced is never fresh. A local one is
+// fresh whether or not its run was enforced. Neither function reads a file, the process or the
+// env.
 
-/** Where no runner is named, a deferred task's missing or stale stamp is left to a named runner while its outputs are vouched for. */
-const leftToRunner = (task, st, runner) =>
-  runner === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') && st.vouched;
+const freshInRepo = (st) => st.state === 'fresh' && st.stamp?.enforced === true;
+const freshHere = (st) => st.local?.state === 'fresh';
 
 /**
- * What `run` does with a task: `{ skip: code }`, where code is DEFERRED, fresh or trust, or
- * `{ run: { enforce, confirm } }`. `ctx.named` is true where the command named the task, and
- * `ctx.canEnforce` where this run enforces the globs. A run
- * that confirms writes no stamp where an output differs from the one the other runner stamped.
+ * What `run` does with a task: `{ skip: 'fresh' }`, `{ copy: true }`, which writes the local
+ * stamp to .stamps without a run, or `{ run: { enforce } }`. `ctx.write` is true for run
+ * --write, which reads freshness from .stamps alone and copies only an enforced local stamp.
+ * `ctx.canEnforce` is true where this run enforces the globs.
  */
-export function plan(task, st, { runner, named, force, canEnforce: enforce }) {
-  const deferred = runner === 'local' && task.local === 'defer' && !named;
-  if (deferred && leftToRunner(task, st, runner)) return { skip: 'DEFERRED' };
-  if (st.state !== 'fresh') return { run: { enforce, confirm: false } };
-  // A fresh stamp is rerun where this environment can vouch for more than the one that wrote
-  // it: it can enforce and the stamp is unenforced, or it is a named runner, another runner
-  // wrote the stamp, and the task's "ci" is not trust.
-  const foreign = runner !== 'local' && st.stamp.runner !== runner;
-  const upgrade = (enforce && !st.stamp.enforced) || (foreign && task.ci !== 'trust');
-  // With no task named, a deferred task is not rerun for enforcement or for --force either:
-  // the named runner reruns an unenforced stamp, and this machine may not be able to run it.
-  if (deferred && (upgrade || force)) return { skip: 'DEFERRED' };
-  if (!upgrade && !force) return { skip: foreign ? 'trust' : 'fresh' };
-  return { run: { enforce, confirm: foreign && task.ci !== 'rebuild' } };
+export function plan(st, { write, force, canEnforce }) {
+  if (!force && freshInRepo(st)) return { skip: 'fresh' };
+  if (!force && write && freshHere(st) && st.local.stamp?.enforced === true) return { copy: true };
+  if (!force && !write && freshHere(st)) return { skip: 'fresh' };
+  return { run: { enforce: canEnforce } };
 }
 
 /**
- * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, DEFERRED,
- * UNENFORCED, UNTRUSTED, UNREADABLE, ALTERED, MISSING, STALE, or UNVOUCHED for a missing or
- * stale stamp a deferred task cannot leave, as an output is not one its stamp or git holds.
- * `ctx.requireRunner` is the runner --require-runner wants to have written a fresh stamp, or
- * null. A task whose "ci" is trust is exempt: its author's stamp is meant to stay.
+ * What `check` and `list` say about a task: `{ code, ok }`. The code is fresh, "fresh (here)"
+ * for a task fresh only by the stamp this machine remembers, UNENFORCED for a fresh stamp in
+ * .stamps that is not enforced, or the state of `shown`, the stamp that says why: UNREADABLE,
+ * ALTERED, MISSING or STALE. That is the stamp in .stamps, or the local one where .stamps has
+ * none, so the drift is from the last pass on this machine.
  */
-export function verdict(task, st, { runner, requireEnforced, requireRunner }) {
-  const local = runner === 'local' && task.local === 'defer';
-  if (st.state === 'fresh') {
-    const unenforced = requireEnforced && !st.stamp.enforced;
-    // Where no runner is named, run leaves an unenforced deferred stamp to the named runner.
-    if (unenforced && !local) return { code: 'UNENFORCED', ok: false };
-    if (requireRunner && task.ci !== 'trust' && st.stamp.runner !== requireRunner) return { code: 'UNTRUSTED', ok: false };
-    return unenforced ? { code: 'DEFERRED', ok: true } : { code: 'fresh', ok: true };
-  }
-  if (st.state === 'unreadable' || st.state === 'altered') return { code: st.state.toUpperCase(), ok: false };
-  if (leftToRunner(task, st, runner)) return { code: 'DEFERRED', ok: true };
-  return { code: local ? 'UNVOUCHED' : st.state.toUpperCase(), ok: false };
+export function verdict(st) {
+  if (freshInRepo(st)) return { code: 'fresh', ok: true, shown: st };
+  if (freshHere(st)) return { code: 'fresh (here)', ok: true, shown: st.local };
+  if (st.state === 'fresh') return { code: 'UNENFORCED', ok: false, shown: st };
+  const shown = st.state === 'missing' && st.local?.stamp ? st.local : st;
+  return { code: shown.state.toUpperCase(), ok: false, shown };
 }
 
 // ---------- running a task, and what run makes of it ----------
@@ -897,7 +866,7 @@ export function verdict(task, st, { runner, requireEnforced, requireRunner }) {
 // outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
 // runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
 // the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
-// UNSTABLE, CHANGED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED. Neither judgeRun
+// UNSTABLE, CHANGED, NO OUTPUT, else STAMPED. Neither judgeRun
 // nor render reads a file, the process or the env.
 
 /** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
@@ -1102,12 +1071,12 @@ function gatherRun(tree, task, name, { enforce }) {
 /**
  * What run makes of a task it ran, from the facts gatherRun found or `{ blocked }`, the inputs
  * of the task that hold outputs of a task that got no stamp in this run, as [task, file] pairs.
- * `ctx` holds the task's `name` and `task`, `confirm`, the `runner`, `today` as YYYY-MM-DD, and
- * `before`, the task's state before the run. Returns `{ code, lists, notes, stamp }` and what
+ * `ctx` holds the task's `name` and `task`, `today` as YYYY-MM-DD, and `before`, the task's
+ * state before the run. Returns `{ code, lists, notes, stamp }` and what
  * render needs besides: `notes` print before the outcome's line and `lists` after it, and
  * `stamp` is the stamp to write, or null where none is written.
  */
-export function judgeRun(facts, { name, task, confirm, runner, today, before }) {
+export function judgeRun(facts, { name, task, today, before }) {
   const refusals = facts.refusals ?? null;
   const notes = refusals ? [
     ...refusals.notes,
@@ -1134,16 +1103,12 @@ export function judgeRun(facts, { name, task, confirm, runner, today, before }) 
     return out('UNSTABLE', { lists: [{ label: 'drift', items: drift }] });
   }
   if (facts.differs?.length) return out('CHANGED', { lists: [{ label: 'differs', items: facts.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`) }] });
-  if (confirm && after.outputHash !== (before.stamp.outputHash ?? null)) {
-    return out('DIFFERS', { runner: before.stamp.runner, lists: [{ label: 'outputs', items: fileDrift(before.stamp.outputs, after.outputs) }] });
-  }
   if (after.outputHash !== null && Object.keys(after.outputs).length === 0) return out('NO OUTPUT');
   const stamp = {
     task: name,
     format: FORMAT,
     inputHash: after.inputHash,
     enforced: Boolean(facts.enforced),
-    runner,
     passedAt: today,
     seconds: Math.round(facts.seconds),
     run: task.run,
@@ -1192,14 +1157,6 @@ export function render(r) {
       '    change the mode or times of a file it may read, as chmod and touch do, and another program may write',
       '    in the repo while the task runs. Leave the inputs as they are, and stop any such program.',
     );
-  } else if (code === 'DIFFERS') {
-    lines.push(
-      `DIFFERS  ${name}: the rerun wrote outputs that differ from the ones runner "${r.runner}" stamped. No stamp written.`,
-      ...lists(),
-      '    The stamp is as it was and the rerun\'s outputs are in the working tree, so `git diff` shows how they',
-      '    differ. Make the build give the same bytes everywhere, or set the task\'s "ci" to "rebuild" where',
-      '    CI should build the outputs that ship. To have CI build them once, remove the stamp from the branch.',
-    );
   } else if (code === 'NO OUTPUT') {
     lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
   } else {
@@ -1214,18 +1171,36 @@ export function render(r) {
 
 // ---------- the commands ----------
 
-function cli(root, argv, { runner }) {
+// The flags that are gone, by name, and the line each exits 2 with.
+const ENFORCEMENT_GONE = 'enforcement is no longer a flag, and `stamp run --write` writes only enforced stamps';
+const WHO_WRITES = 'Who may change .stamps is for a GitHub rule, such as a ruleset that lets only CI push it';
+const GONE = {
+  '--require-enforced': `--require-enforced is gone: ${ENFORCEMENT_GONE}`,
+  '--no-enforce': `--no-enforce is gone: ${ENFORCEMENT_GONE}`,
+  '--require-traced': `--require-traced is gone: ${ENFORCEMENT_GONE}`,
+  '--strict': `--strict is gone: ${ENFORCEMENT_GONE}`,
+  '--no-trace': `--no-trace is gone: ${ENFORCEMENT_GONE}`,
+  '--require-runner': `--require-runner is gone. ${WHO_WRITES}`,
+  '--require-author': `--require-author is gone. ${WHO_WRITES}`,
+};
+
+const REMEMBERED = 'Remembered on this machine. stamp run --write writes the stamps the repo commits.';
+
+function cli(root, argv) {
   const stampsDir = path.join(root, '.stamps');
-  const stampPath = (name) => path.join(stampsDir, `${name}.json`);
+  // The stamps this clone or worktree remembers, in its own git folder, where git never sees them.
+  let localDir;
+  const localStore = () => (localDir ??= path.join(execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: root, encoding: 'utf8' }).trim(), 'stamps'));
+  const stampPath = (name, local = false) => path.join(local ? localStore() : stampsDir, `${name}.json`);
   // The tree as the command reads it. Whatever runs a task drops what it holds.
   const tree = new Tree(root);
   // The stamp, or null where there is no file. A stamp that cannot be read, is not JSON or is
   // not an object, as one left with merge conflict markers, gives { unreadable: why }, and
   // `stuck` where the file itself cannot be read, so a new stamp could not be written over it.
-  const readStamp = (name) => {
+  const readStamp = (name, local) => {
     let text;
     try {
-      text = fs.readFileSync(stampPath(name), 'utf8');
+      text = fs.readFileSync(stampPath(name, local), 'utf8');
     } catch (e) {
       if (e.code === 'ENOENT') return null;
       return { unreadable: e.message, stuck: true };
@@ -1240,151 +1215,96 @@ function cli(root, argv, { runner }) {
     if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { unreadable: 'not a JSON object' };
     return { stamp };
   };
+  const writeStamp = (name, stamp, local) => {
+    fs.mkdirSync(path.dirname(stampPath(name, local)), { recursive: true });
+    fs.writeFileSync(stampPath(name, local), `${JSON.stringify(stamp, null, 2)}\n`);
+  };
   const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
 
-  // state: fresh | stale | missing | unreadable | altered. An altered task's inputs match its
-  // stamp and its outputs do not: one was edited, added or removed after the run that wrote
-  // the stamp. An unreadable stamp vouches for nothing, and no runner can leave it.
-  const stateOf = (name, task) => {
-    const snap = snapshot(root, task, process.env, tree);
-    const read = readStamp(name);
-    if (!read) return { state: 'missing', snap, stamp: null };
-    if (read.unreadable) return { state: 'unreadable', snap, stamp: null, why: read.unreadable, stuck: Boolean(read.stuck) };
+  // How a stamp stands against a snapshot: fresh | stale | missing | unreadable | altered. An
+  // altered task's inputs match its stamp and its outputs do not: one was edited, added or
+  // removed after the run that wrote the stamp.
+  const judge = (read, snap) => {
+    if (!read) return { state: 'missing', stamp: null };
+    if (read.unreadable) return { state: 'unreadable', stamp: null, why: read.unreadable, stuck: Boolean(read.stuck) };
     const { stamp } = read;
-    if (stamp.inputHash !== snap.inputHash) return { state: 'stale', snap, stamp };
-    return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
+    if (stamp.inputHash !== snap.inputHash) return { state: 'stale', stamp };
+    return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', stamp };
+  };
+  // The state of the stamp in .stamps, with `snap`, and with `local`, the state of the stamp
+  // this machine remembers, where `here` is true. A local stamp that cannot be read is taken
+  // for none: it is this machine's own record, and a run writes over it.
+  const stateOf = (name, task, { here = false } = {}) => {
+    const snap = snapshot(root, task, process.env, tree);
+    const st = { ...judge(readStamp(name, false), snap), snap };
+    if (!here) return st;
+    const local = judge(readStamp(name, true), snap);
+    return { ...st, local: local.state === 'unreadable' ? { state: 'missing', stamp: null } : local };
   };
 
-  // The files git sees that differ from the last commit, or null where there is none. The tree
-  // keeps them until a task runs. Any other git failure ends the command: it would change which
-  // tasks are left to a runner.
-  const uncommitted = () => {
-    if (tree.changed !== undefined) return tree.changed;
-    const git = (...args) => {
-      const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
-      return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
-    };
-    // With renames shown, a rename out of the globs would list only the new path.
-    const calls = [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']];
-    const found = [];
-    for (const args of calls) {
-      const r = git(...args);
-      if (!r.ok) {
-        const head = git('rev-parse', '--verify', '-q', 'HEAD');
-        if (head.status === 1 && !head.out) return (tree.changed = null);
-        die(`git ${args.join(' ')} failed: ${r.why}`);
-      }
-      found.push(...r.out.split('\0').filter(Boolean));
-    }
-    return (tree.changed = found);
-  };
-
-  // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
-  // for. A stale stamp vouches for a file it holds as it stands, and not for one that differs
-  // from it or is gone. Any other file, and every file where there is no stamp, is vouched for
-  // where git has it committed as it stands, and not where a failed run left it. A path the
-  // task's outputs no longer match is not compared, so narrowing them leaves the task deferred.
-  const unvouched = (task, { state, snap, stamp }) => {
-    if (!task.outputs.length) return [];
-    const { isOutput } = task;
-    const held = (state === 'stale' && stamp.outputs) || {};
-    const now = shorten(snap.outputs);
-    const changed = uncommitted() ?? Object.keys(snap.outputs); // no commit yet, so nothing is committed
-    const off = [
-      ...Object.keys(held).filter((f) => held[f] !== now[f]),
-      ...changed.filter((f) => !Object.hasOwn(held, f)),
-    ];
-    return [...new Set(off.filter((f) => !ALWAYS_IGNORED(f) && isOutput(f)))].sort();
-  };
-
-  // The state plan and verdict take, with `off`, the outputs nothing vouches for. Those are
-  // looked for only where the two read `vouched`, since that asks git which files changed.
-  // `run` with the task named never leaves it, so it does not look.
-  const judged = (task, st, named = false) => {
-    const off = !named && runner === 'local' && task.local === 'defer' && (st.state === 'missing' || st.state === 'stale') ? unvouched(task, st) : [];
-    return { ...st, off, vouched: off.length === 0 };
-  };
-  const DEFERS = 'its "local" is defer, so a named runner such as CI runs it';
-
-  const check = (tasks, flags) => {
+  const check = (tasks) => {
     let bad = 0;
-    const requireRunner = flags.get('--require-runner') ?? null;
     for (const [name, task] of tasks) {
-      const st = judged(task, stateOf(name, task));
-      const { state, snap, stamp, off } = st;
-      const { code, ok } = verdict(task, st, { runner, requireEnforced: flags.has('--require-enforced'), requireRunner });
+      const st = stateOf(name, task, { here: true });
+      const { snap } = st;
+      const { code, ok, shown } = verdict(st);
+      const { state, stamp } = shown;
       if (!ok) bad++;
-      if (code === 'UNENFORCED') {
-        console.log(`UNENFORCED ${name}  (the stamp was written by a run that did not enforce the task's globs)`);
-      } else if (code === 'UNTRUSTED') {
-        const by = stamp.runner === undefined ? 'the stamp names no runner' : `runner "${stamp.runner}" wrote the stamp`;
-        console.log(`UNTRUSTED ${name}  (${by}, not "${requireRunner}")`);
-      } else if (code === 'fresh') {
+      if (code === 'fresh') {
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt})`);
+      } else if (code === 'fresh (here)') {
+        console.log(`fresh (here) ${name}  (passed on this machine, not yet in .stamps)`);
+      } else if (code === 'UNENFORCED') {
+        console.log(`UNENFORCED ${name}  (the stamp in .stamps was written by a run that did not enforce the task's globs)`);
       } else if (code === 'UNREADABLE') {
         // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
-        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run ${name}"`;
+        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run --write ${name}"`;
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
       } else if (code === 'ALTERED') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
-      } else if (code === 'DEFERRED' && state === 'fresh') {
-        console.log(`DEFERRED ${name}  (fresh and unenforced: ${DEFERS})`);
       } else {
-        if (code === 'DEFERRED') {
-          console.log(`DEFERRED ${name}  (${state}: ${DEFERS})`);
-        } else if (code === 'UNVOUCHED') {
-          const kept = stamp ? 'its stamp or git' : 'git';
-          console.log(`${state.toUpperCase().padEnd(8)} ${name}  (its "local" is defer, and an output is not the one ${kept} holds, so it is not left to a named runner)`);
-        } else {
-          console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
-        }
+        console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         if (stamp) printList('drift', describeDrift(stamp, snap, task));
-        if (off.length) printList('outputs', off);
       }
     }
-    if (bad) console.log(`\n${bad} task(s) need "stamp run"${requireRunner ? ' in CI' : ''}.`);
+    if (bad) console.log(`\n${bad} task(s) need "stamp run".`);
     return bad ? 1 : 0;
   };
 
-  // A task named on the command line runs whatever its "local" says.
-  const run = (tasks, flags, named) => {
-    const requireEnforced = flags.has('--require-enforced');
-    if (requireEnforced && flags.has('--no-enforce')) die('--require-enforced refuses to stamp a run that was not enforced, so it cannot take --no-enforce');
-    const gap = !flags.has('--no-enforce') && tasks.length > 0 ? enforcementGap() : null;
-    const canEnforce = !flags.has('--no-enforce') && tasks.length > 0 && gap === null;
+  const run = (tasks, flags) => {
+    const write = flags.has('--write');
+    const gap = tasks.length > 0 ? enforcementGap() : null;
     if (gap) {
       const msg = `enforcing a task's globs needs ${gap}, and this machine lacks it`;
-      if (requireEnforced) die(`${msg}, and --require-enforced refuses to stamp a run that was not enforced`);
+      if (write) {
+        console.error(`stamp: ${msg}. stamp run --write writes only enforced stamps, so no task was run.`);
+        return 1;
+      }
       console.log(`note: ${msg}. Tasks run unenforced, and their stamps say so.\n`);
     }
-    const SKIPPED = 'skipped';
-    const STUCK = 'stuck'; // a deferred task that fails the run and blocks no other
-    // Runs one task unless its stamp is fresh, or it is deferred and not named. Returns false
-    // when it ran and got no stamp, and SKIPPED when it was deferred. A deferred task got no
-    // stamp in this run and left its outputs as its stamp or git holds them, so it blocks no
-    // task that reads them.
+    const canEnforce = gap === null;
+    let remembered = false;
+    // Runs one task unless it is fresh. Returns true where it is fresh or got a stamp.
     const runOne = (name, task, force) => {
-      const before = stateOf(name, task);
-      const skip = (why, then = 'Name the task to run it here.') => {
-        console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. ${then})`);
-        return SKIPPED;
-      };
-      // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
-      const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before, named);
-      const p = plan(task, st, { runner, named, force, canEnforce });
-      // No stamp could be written over a stamp that cannot be read at all, so no runner can fix
-      // it, and the run fails. A deferred task left its outputs as git holds them, so it blocks
-      // no task that reads them.
-      if (before.stuck) {
+      // run --write reads freshness from .stamps alone, and the local stamp only to copy it.
+      const before = stateOf(name, task, { here: true });
+      // No stamp could be written over a stamp in .stamps that cannot be read at all.
+      if (write && before.stuck) {
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written. Fix or delete the file.`);
-        return p.skip === 'DEFERRED' ? STUCK : false;
+        return false;
       }
-      if (p.skip === 'DEFERRED' && before.state === 'unreadable') {
-        return skip(unreadableLine(name, before.why), 'Fix or delete the file, or name the task to run it here and write a new stamp.');
+      const p = plan(before, { write, force, canEnforce });
+      if (p.skip) {
+        console.log(`fresh    ${name}  (skipped)`);
+        return true;
       }
-      if (p.skip === 'DEFERRED' && before.state !== 'fresh') return skip(before.state);
-      if (before.state === 'unreadable') {
+      if (p.copy) {
+        writeStamp(name, before.local.stamp, false);
+        console.log(`COPIED   ${name}  (the stamp this machine remembers is fresh and enforced, so it is written to .stamps without a run)`);
+        return true;
+      }
+      if (write && before.state === 'unreadable') {
         console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had no stamp.`);
       }
       // A tool that fails says nothing a stamp could hold, so the task is not run.
@@ -1392,19 +1312,11 @@ function cli(root, argv, { runner }) {
         for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
         return false;
       }
-      if (p.skip === 'DEFERRED') return skip('fresh');
-      if (p.skip) {
-        console.log(`fresh    ${name}  (skipped${p.skip === 'trust' ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
-        return true;
-      }
-      // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
-      // stamp where an output the rerun wrote differs from the stamped one, unless the task says
-      // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
-      const { enforce, confirm } = p.run;
+      const { enforce } = p.run;
       // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
       // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
       // does not run. A later run runs it once the other task has a stamp.
-      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {})]);
+      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {}), ...Object.keys(before.local?.stamp?.files ?? {})]);
       const blocked = [...failed].flatMap((other) => {
         return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
       });
@@ -1412,20 +1324,19 @@ function cli(root, argv, { runner }) {
       if (blocked.length) {
         facts = { blocked };
       } else {
-        const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
-        console.log(`RUN      ${name}: ${task.run}${why}`);
+        console.log(`RUN      ${name}: ${task.run}`);
         executed = true;
         facts = gatherRun(tree, task, name, { enforce });
       }
       const today = new Date().toISOString().slice(0, 10);
-      const result = judgeRun(facts, { name, task, confirm, runner, today, before });
+      const result = judgeRun(facts, { name, task, today, before });
       // The notes print before the stamp is written, and the outcome's lines after it.
       const lines = render(result);
       const shown = result.notes.length;
       for (const line of lines.slice(0, shown)) console.log(line);
       if (result.stamp) {
-        fs.mkdirSync(stampsDir, { recursive: true });
-        fs.writeFileSync(stampPath(name), `${JSON.stringify(result.stamp, null, 2)}\n`);
+        writeStamp(name, result.stamp, !write);
+        if (!write) remembered = true;
       }
       for (const line of lines.slice(shown)) console.log(line);
       return result.code === 'STAMPED';
@@ -1436,40 +1347,43 @@ function cli(root, argv, { runner }) {
     // same rules as the tree was before the run.
     const byName = new Map(tasks);
     const failed = new Set();
-    const stuck = new Set();
     const passed = [];
     let executed;
     for (const [name, task] of tasks) {
       executed = false;
       const ok = runOne(name, task, flags.has('--force'));
-      if (!ok) failed.add(name);
-      if (ok === STUCK) stuck.add(name);
-      if (ok === true) passed.push([name, task]);
+      if (ok) passed.push([name, task]);
+      else failed.add(name);
       if (executed) refuseClashes(tree, all, { order: true });
     }
     // A later task may still have changed an earlier one's inputs through files its "outputs"
     // do not match, such as its scratch. The stamp then no longer holds, and the run fails.
     for (const [name, task] of passed) {
-      const { state, stamp, snap } = stateOf(name, task);
-      if (state !== 'stale') continue;
+      const st = stateOf(name, task, { here: true });
+      const { snap } = st;
+      // The stamp the task stands on: the one in .stamps for --write, else either.
+      const held = write ? st : verdict(st).ok ? null : st.local.state === 'stale' ? st.local : st;
+      if (held?.state !== 'stale') continue;
       console.log(`STALE    ${name}: a task listed after it changed its inputs. Its stamp does not match them.`);
-      printList('drift', describeDrift(stamp, snap, task));
+      printList('drift', describeDrift(held.stamp, snap, task));
       failed.add(name);
     }
-    return failed.size || stuck.size ? 1 : 0;
+    if (remembered) console.log(`\n${REMEMBERED}`);
+    return failed.size ? 1 : 0;
   };
 
-  // A task whose stamp is stale or missing cannot be audited, and that fails the audit too:
-  // a hash that differs here, as when an env value is set only where stamps are written,
-  // would otherwise pass with nothing rerun.
+  // A task whose stamp in .stamps is not fresh and enforced cannot be audited, and that fails
+  // the audit too: a hash that differs here, as when an env value is set only where stamps are
+  // written, would otherwise pass with nothing rerun.
   const audit = (tasks) => {
     let lies = 0;
     let unaudited = 0;
     for (const [name, task] of tasks) {
       const { state, stamp, why } = stateOf(name, task);
-      if (state !== 'fresh') {
-        const reason = state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here`;
-        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: ${reason})`);
+      if (state !== 'fresh' || stamp.enforced !== true) {
+        const reason = state === 'fresh' ? 'the stamp was written by a run that did not enforce the task\'s globs'
+          : state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here`;
+        console.log(`${(state === 'fresh' ? 'UNENFORCED' : state.toUpperCase()).padEnd(8)} ${name}  (not audited: ${reason})`);
         unaudited++;
         continue;
       }
@@ -1493,29 +1407,29 @@ function cli(root, argv, { runner }) {
       const then = JSON.stringify(stamp.result ?? null);
       console.log(`agree    ${name}${now !== then ? `\n    the result differs: stamped ${then}\n                        now     ${now}` : ''}`);
     }
-    if (unaudited) console.log(`\n${unaudited} task(s) not audited. Each needs "stamp run", or the same env and tools as where it was stamped.`);
+    if (unaudited) console.log(`\n${unaudited} task(s) not audited. Each needs "stamp run --write", or the same env and tools as where it was stamped.`);
     return lies || unaudited ? 1 : 0;
   };
 
   const list = (tasks) => {
     for (const [name, task] of tasks) {
-      const st = judged(task, stateOf(name, task));
-      const { snap, stamp } = st;
-      const { code } = verdict(task, st, { runner, requireEnforced: false, requireRunner: null });
-      const state = code === 'DEFERRED' ? 'deferred' : st.state;
+      const st = stateOf(name, task, { here: true });
+      const { snap } = st;
+      const { code, shown: { stamp } } = verdict(st);
       const extra = stamp
         ? `${stamp.enforced ? 'enforced' : 'unenforced'}, passed ${stamp.passedAt}`
         : st.state === 'unreadable' ? unreadableLine(name, st.why) : 'never stamped';
-      console.log(`${state.padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
+      console.log(`${code.toLowerCase().padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
     }
     return 0;
   };
 
-  // The paths the "outputs" of the fresh tasks match, among the files git sees. A tracked one
-  // the run removed is printed too, so `git add -A` on the list stages the removal. A task
-  // whose stamp is not fresh prints none: no stamp vouches for what a failed build left.
+  // The paths the "outputs" of the tasks fresh in .stamps match, among the files git sees. A
+  // tracked one the run removed is printed too, so `git add -A` on the list stages the removal.
+  // A task whose stamp there is not fresh and enforced prints none: no stamp in .stamps vouches
+  // for what a failed build left.
   const outputs = (tasks, flags) => {
-    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => task.isOutput);
+    const isOutput = tasks.filter(([name, task]) => verdict(stateOf(name, task)).code === 'fresh').map(([, task]) => task.isOutput);
     // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
     const paths = tree.files().filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
     const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
@@ -1559,35 +1473,24 @@ function cli(root, argv, { runner }) {
 
   // Each command's flags. A flag that takes a value is written --flag=value.
   const FLAGS = {
-    check: { '--require-enforced': false, '--require-runner': true },
-    run: { '--force': false, '--no-enforce': false, '--require-enforced': false },
+    check: {},
+    run: { '--force': false, '--write': false },
     audit: {},
     list: {},
     outputs: { '--nul': false },
     discover: {},
   };
-  // Flags a command took once, and the one that replaced each.
-  const RENAMED = {
-    check: {
-      '--require-author': 'use --require-runner=<name>, which reads the runner the stamp names',
-      '--require-traced': 'use --require-enforced, which refuses a stamp from a run that did not enforce the task\'s globs',
-    },
-    run: {
-      '--no-trace': 'use --no-enforce',
-      '--strict': 'use --require-enforced, which refuses to stamp a run that was not enforced',
-    },
-  };
   const [cmd, ...rest] = argv;
   const commands = { check, run, audit, list, outputs, discover };
   if (!Object.hasOwn(commands, cmd)) {
-    console.error('usage: stamp.mjs <check|run|audit|list|outputs|discover> [task...] [--force] [--no-enforce] [--require-enforced] [--require-runner=<name>] [--nul]');
+    console.error('usage: stamp.mjs <check|run|audit|list|outputs|discover> [task...] [--force] [--write] [--nul]');
     return 2;
   }
   const flags = new Map();
   for (const a of rest.filter((x) => x.startsWith('--'))) {
     const eq = a.indexOf('=');
     const flag = eq < 0 ? a : a.slice(0, eq);
-    if (RENAMED[cmd]?.[flag]) die(`${cmd} no longer takes ${flag}: ${RENAMED[cmd][flag]}`);
+    if (Object.hasOwn(GONE, flag)) die(GONE[flag]);
     const takesValue = FLAGS[cmd][flag];
     if (takesValue === undefined) die(`${cmd} does not take ${a}`);
     if (takesValue && (eq < 0 || eq === a.length - 1)) die(`${flag} needs a value: ${flag}=<value>`);
@@ -1602,7 +1505,7 @@ function cli(root, argv, { runner }) {
   const selected = Object.entries(all).filter(([n]) => names.length === 0 || names.includes(n));
   if (cmd === 'run' || cmd === 'check') refuseClashes(tree, all, { order: cmd === 'run' });
   if (cmd === 'run' || cmd === 'audit' || cmd === 'discover') refuseTrackedScratch(root, selected);
-  return commands[cmd](selected, flags, names.length > 0);
+  return commands[cmd](selected, flags);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1614,7 +1517,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     const text = raw.toString('utf8');
     // Every path here is text, so a repo path that is not UTF-8 names a folder that is not there.
     if (!Buffer.from(text).equals(raw)) die(`the repo's path ${JSON.stringify(text)} is not UTF-8, and stamp.mjs works only in a repo whose path is`);
-    code = cli(fs.realpathSync(text), process.argv.slice(2), { runner: process.env.STAMP_RUNNER || 'local' });
+    code = cli(fs.realpathSync(text), process.argv.slice(2));
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     console.error(`stamp: ${e.message}`);

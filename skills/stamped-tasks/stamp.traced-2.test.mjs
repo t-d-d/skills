@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { temps, tempDir, git, write, makeRepo, stamp, stampOf, hasStamp, makeLinkedRepo, LINKED, refusedReads, enforceNeeds } from './stamp.helpers.mjs';
+import { temps, tempDir, git, write, makeRepo, stamp, stampOf, hasStamp, makeLinkedRepo, LINKED, refusedReads, enforceNeeds, committedOf } from './stamp.helpers.mjs';
 
 // stamp.mjs: tasks run with the kernel enforcing their globs, end to end, second half:
 // scratch, .git and .stamps, folders a task may not remove, the result file, and folders
@@ -19,12 +19,12 @@ describe('stamp.mjs: scratch is emptied before the task runs', () => {
   const repoWith = (scratch, files = {}) => makeRepo({ t: { run: SEEN, inputs: ['src/**'], scratch: [...scratch, 'seen/**'] } }, { '.gitignore': 'cache/\nseen/\n', ...files });
   const seen = (repo) => readFileSync(join(repo, 'seen/list'), 'utf-8').trim().split('\n');
 
-  for (const args of [['run'], ['run', '--no-enforce']]) {
-    test(`${args.join(' ')}: a file an earlier run left under P/** is gone when the command starts, and P stays`, { skip: args.length === 1 && skip }, () => {
+  for (const [how, env] of [['enforced', {}], ['unenforced', { STAMP_LANDLOCK_MAX_ABI: '1' }]]) {
+    test(`run, ${how}: a file an earlier run left under P/** is gone when the command starts, and P stays`, { skip: how === 'enforced' && skip }, () => {
       const repo = repoWith(['cache/**']);
       write(repo, 'cache/old.txt', 'old\n');
       write(repo, 'cache/deep/er/old.txt', 'old\n');
-      const r = stamp(repo, args);
+      const r = stamp(repo, ['run'], env);
       assert.equal(r.status, 0, r.out);
       assert.deepEqual(seen(repo), ['cache']);
     });
@@ -35,7 +35,7 @@ describe('stamp.mjs: scratch is emptied before the task runs', () => {
     write(repo, 'cache/old.txt', 'old\n');
     assert.equal(stamp(repo, ['discover', 't']).status, 0);
     assert.deepEqual(seen(repo), ['cache']);
-    assert.equal(stamp(repo, ['run']).status, 0);
+    assert.equal(stamp(repo, ['run', '--write']).status, 0);
     write(repo, 'cache/old.txt', 'old\n');
     assert.equal(stamp(repo, ['audit']).status, 0);
     assert.deepEqual(seen(repo), ['cache']);
@@ -87,16 +87,16 @@ describe('stamp.mjs: scratch is emptied before the task runs', () => {
   test('a task that rewrites, removes and renames files under scratch is stamped', { skip }, () => {
     const repo = makeRepo({ t: { run: 'echo x > cache/c; rm -r cache/deep; mv cache/c cache/c2; cat src/a.txt', inputs: ['src/**'], scratch: ['cache/**'] } }, { '.gitignore': 'cache/\n' });
     write(repo, 'cache/deep/d', 'd\n');
-    const r = stamp(repo, ['run', '--require-enforced']);
+    const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 't').enforced, true);
+    assert.equal(committedOf(repo, 't').enforced, true);
   });
 });
 
 describe('stamp.mjs: .git is read-only, and .stamps is like any undeclared file', () => {
   test('a task that reads a file under .stamps ends REFUSED', { skip }, () => {
     const repo = makeRepo({ other: { run: 'cat src/b.txt', inputs: ['src/b.txt'] }, t: { run: 'cat .stamps/other.json; cat src/a.txt', inputs: ['src/a.txt'] } });
-    assert.equal(stamp(repo, ['run', 'other']).status, 0);
+    assert.equal(stamp(repo, ['run', '--write', 'other']).status, 0);
     const r = stamp(repo, ['run', 't']);
     assert.equal(r.status, 1, r.out);
     assert.deepEqual(refusedReads(r.out), ['.stamps/other.json']);

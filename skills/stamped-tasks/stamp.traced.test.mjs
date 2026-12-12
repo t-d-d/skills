@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, PASS, refusedReads, enforceNeeds } from './stamp.helpers.mjs';
+import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, PASS, refusedReads, enforceNeeds, runUnenforced, committedOf } from './stamp.helpers.mjs';
 
 // stamp.mjs: tasks run with the kernel enforcing their globs, end to end, first half. The
 // cases skip where this machine cannot enforce: they need Linux with Landlock ABI 2 or later,
@@ -38,11 +38,11 @@ describe('stamp.mjs: an enforced run', () => {
 
   test('a task that reads only declared files is STAMPED, and its stamp says enforced: true', { skip }, () => {
     const repo = makeRepo({ t: PASS });
-    const r = stamp(repo, ['run', '--require-enforced']);
+    const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /^STAMPED  t  \(2 files, enforced, \d+s\)$/m);
-    assert.equal(stampOf(repo, 't').enforced, true);
-    assert.equal(stamp(repo, ['check', '--require-enforced']).status, 0);
+    assert.equal(committedOf(repo, 't').enforced, true);
+    assert.equal(stamp(repo, ['check']).status, 0);
   });
 
   test('a task that runs mktemp, with the repo inside a temporary folder, is STAMPED', { skip }, () => {
@@ -187,10 +187,10 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     assert.ok(!hasStamp(repo, 't'));
 
     config(repo, { t: { ...reader, inputs: ['src/**', 'lib/**'] } });
-    const ok = stamp(repo, ['run', '--require-enforced']);
+    const ok = stamp(repo, ['run', '--write']);
     assert.equal(ok.status, 0, ok.out);
-    assert.equal(stampOf(repo, 't').enforced, true);
-    assert.equal(stamp(repo, ['check', '--require-enforced']).status, 0);
+    assert.equal(committedOf(repo, 't').enforced, true);
+    assert.equal(stamp(repo, ['check']).status, 0);
   });
 
   // dash opens `0<>` with O_CREAT as well, which makes the refused open a write.
@@ -221,15 +221,15 @@ describe('stamp.mjs: an enforced run, end to end', () => {
   test('a new file under scratch, and the result file, need no declaring', { skip }, () => {
     const run = 'mkdir -p build && cp src/a.txt build/x && echo 1 > score.json && cat src/a.txt';
     const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], scratch: ['build/**'], result: 'score.json' } });
-    const r = stamp(repo, ['run', '--require-enforced']);
+    const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 0, r.out);
     assert.doesNotMatch(r.out, /refused/);
-    assert.equal(stampOf(repo, 't').result, 1);
+    assert.equal(committedOf(repo, 't').result, 1);
   });
 
-  test('a run with --no-enforce is held to nothing', () => {
+  test('a run that cannot enforce is held to nothing', () => {
     const repo = makeRepo({ t: { run: 'rm src/b.txt; cat secret.txt > gen.txt', inputs: ['src/a.txt'] } }, { 'secret.txt': 's\n' });
-    const r = stamp(repo, ['run', '--no-enforce']);
+    const r = runUnenforced(repo);
     assert.equal(r.status, 0, r.out);
     assert.equal(stampOf(repo, 't').enforced, false);
   });
@@ -242,10 +242,10 @@ describe('stamp.mjs: an enforced run, end to end', () => {
   ]) {
     test(`a build that ${what} an output from before the run gets a stamp, with its outputs`, { skip }, () => {
       const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], outputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
-      const r = stamp(repo, ['run', '--require-enforced']);
+      const r = stamp(repo, ['run', '--write']);
       assert.equal(r.status, 0, r.out);
-      assert.equal(stampOf(repo, 't').enforced, true);
-      assert.ok(Object.keys(stampOf(repo, 't').outputs).length > 0);
+      assert.equal(committedOf(repo, 't').enforced, true);
+      assert.ok(Object.keys(committedOf(repo, 't').outputs).length > 0);
     });
   }
 
@@ -300,15 +300,6 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     const repo = makeRepo({ t: { run, inputs: ['**'] } });
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
-  });
-
-  test('an enforced run replaces a fresh unenforced stamp', { skip }, () => {
-    const repo = makeRepo({ t: PASS });
-    stamp(repo, ['run', '--no-enforce']);
-    assert.equal(stampOf(repo, 't').enforced, false);
-    const r = stamp(repo, ['run']);
-    assert.match(r.out, /^RUN      t/m);
-    assert.equal(stampOf(repo, 't').enforced, true);
   });
 
   test('a file in the repo that only the run\'s errors go to is no change', { skip }, () => {

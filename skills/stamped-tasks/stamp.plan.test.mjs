@@ -3,75 +3,78 @@ import assert from 'node:assert/strict';
 import { lib } from './stamp.helpers.mjs';
 
 // plan and verdict: what run does with a task, and what check and list say about it. Each row
-// gives a task, its state and the command's context, and the answer. The task, state and
-// context are the parts the functions read: a task's "local" and "ci", the stamp's runner and
-// "enforced", whether its outputs are vouched for, the runner named, and the flags.
+// gives a task's state and the command's context, and the answer. The state is the parts the
+// functions read: the state of the stamp in .stamps and whether it is enforced, and the state of
+// the stamp this machine remembers and whether it is enforced.
 
-const task = (over = {}) => ({ local: 'require', ci: 'confirm', ...over });
-const defer = (over = {}) => task({ local: 'defer', ...over });
-const st = (state, stamp = {}, vouched = true) => ({ state, stamp: state === 'missing' ? null : { runner: 'local', enforced: true, ...stamp }, vouched });
-const ctx = (over = {}) => ({ runner: 'local', named: false, force: false, canEnforce: true, ...over });
-const ci = (over = {}) => ctx({ runner: 'ci', ...over });
+// A state: the stamp in .stamps, then the local one, each as [state, enforced].
+const st = ([state, enforced = true], [local, localEnforced = true] = ['missing']) => ({
+  state,
+  stamp: state === 'missing' || state === 'unreadable' ? null : { enforced },
+  local: { state: local, stamp: local === 'missing' ? null : { enforced: localEnforced } },
+});
+const ctx = (over = {}) => ({ write: false, force: false, canEnforce: true, ...over });
 
-const RUN = { run: { enforce: true, confirm: false } };
-const CONFIRM = { run: { enforce: true, confirm: true } };
+const RUN = { run: { enforce: true } };
+const FRESH = { skip: 'fresh' };
+const COPY = { copy: true };
 
 describe('plan: what run does with a task', async () => {
   const { plan } = await lib();
-  // [row of the table, task, state, context, answer]
+  // [row of the table, state, context, answer]
   const rows = [
-    ['missing, local runner, defer, vouched, not named: DEFERRED', defer(), st('missing'), ctx(), { skip: 'DEFERRED' }],
-    ['stale, local runner, defer, vouched, not named: DEFERRED', defer(), st('stale', { enforced: false }), ctx(), { skip: 'DEFERRED' }],
-    ['missing, defer, an output not vouched for: run', defer(), st('missing', {}, false), ctx(), RUN],
-    ['stale, defer, named: run', defer(), st('stale'), ctx({ named: true }), RUN],
-    ['missing, defer, a runner named: run', defer(), st('missing'), ci(), RUN],
-    ['stale, require: run', task(), st('stale'), ctx(), RUN],
-    ['missing, cannot enforce: run unenforced', task(), st('missing'), ctx({ canEnforce: false }), { run: { enforce: false, confirm: false } }],
-    ['altered, defer, not named: run', defer(), st('altered'), ctx(), RUN],
-    ['altered, a runner named, another runner wrote it: run, keep outputs', task(), st('altered'), ci(), RUN],
-    ['fresh, local runner, defer, not named, force: DEFERRED', defer(), st('fresh'), ctx({ force: true }), { skip: 'DEFERRED' }],
-    ['fresh, local runner, defer, not named, unenforced and can enforce: DEFERRED', defer(), st('fresh', { enforced: false }), ctx(), { skip: 'DEFERRED' }],
-    ['fresh, local runner, defer, not named, enforced: fresh', defer(), st('fresh'), ctx(), { skip: 'fresh' }],
-    ['fresh, not foreign, enforced: fresh', task(), st('fresh'), ctx(), { skip: 'fresh' }],
-    ['fresh, not foreign, unenforced and cannot enforce: fresh', task(), st('fresh', { enforced: false }), ctx({ canEnforce: false }), { skip: 'fresh' }],
-    ['fresh, a runner named, its own stamp: fresh', task(), st('fresh', { runner: 'ci' }), ci(), { skip: 'fresh' }],
-    ['fresh, not foreign, unenforced and can enforce: run', task(), st('fresh', { enforced: false }), ctx(), RUN],
-    ['fresh, not foreign, force: run', task(), st('fresh'), ctx({ force: true }), RUN],
-    ['fresh, defer, named, unenforced: run', defer(), st('fresh', { enforced: false }), ctx({ named: true }), RUN],
-    ['fresh, foreign, ci trust, enforced: trust', task({ ci: 'trust' }), st('fresh'), ci(), { skip: 'trust' }],
-    ['fresh, foreign, ci trust, unenforced and cannot enforce: trust', task({ ci: 'trust' }), st('fresh', { enforced: false }), ci({ canEnforce: false }), { skip: 'trust' }],
-    ['fresh, foreign, ci trust, unenforced and can enforce: run, confirm', task({ ci: 'trust' }), st('fresh', { enforced: false }), ci(), CONFIRM],
-    ['fresh, foreign, ci trust, force: run, confirm', task({ ci: 'trust' }), st('fresh'), ci({ force: true }), CONFIRM],
-    ['fresh, foreign, ci confirm: run, confirm', task(), st('fresh'), ci(), CONFIRM],
-    ['fresh, foreign, ci confirm, defer: run, confirm', defer(), st('fresh'), ci(), CONFIRM],
-    ['fresh, foreign, ci rebuild: run, keep outputs', task({ ci: 'rebuild' }), st('fresh'), ci(), RUN],
+    ['plain, fresh and enforced in .stamps: fresh', st(['fresh']), ctx(), FRESH],
+    ['plain, fresh and unenforced in .stamps, none here: run', st(['fresh', false]), ctx(), RUN],
+    ['plain, missing in .stamps, fresh here: fresh', st(['missing'], ['fresh']), ctx(), FRESH],
+    ['plain, stale in .stamps, fresh and unenforced here: fresh', st(['stale'], ['fresh', false]), ctx(), FRESH],
+    ['plain, altered in .stamps, fresh here: fresh', st(['altered'], ['fresh']), ctx(), FRESH],
+    ['plain, missing in both: run', st(['missing']), ctx(), RUN],
+    ['plain, stale in both: run', st(['stale'], ['stale']), ctx(), RUN],
+    ['plain, unreadable in .stamps, none here: run', st(['unreadable']), ctx(), RUN],
+    ['plain, missing, cannot enforce: run unenforced', st(['missing']), ctx({ canEnforce: false }), { run: { enforce: false } }],
+    ['plain, fresh in .stamps, force: run', st(['fresh']), ctx({ force: true }), RUN],
+    ['plain, fresh here, force: run', st(['missing'], ['fresh']), ctx({ force: true }), RUN],
+    ['write, fresh and enforced in .stamps: fresh', st(['fresh']), ctx({ write: true }), FRESH],
+    ['write, fresh and enforced in .stamps, force: run', st(['fresh']), ctx({ write: true, force: true }), RUN],
+    ['write, fresh and unenforced in .stamps, none here: run', st(['fresh', false]), ctx({ write: true }), RUN],
+    ['write, missing in .stamps, fresh and enforced here: copy', st(['missing'], ['fresh']), ctx({ write: true }), COPY],
+    ['write, fresh and unenforced in .stamps, fresh and enforced here: copy', st(['fresh', false], ['fresh']), ctx({ write: true }), COPY],
+    ['write, stale in .stamps, fresh and unenforced here: run', st(['stale'], ['fresh', false]), ctx({ write: true }), RUN],
+    ['write, missing in .stamps, stale here: run', st(['missing'], ['stale']), ctx({ write: true }), RUN],
+    ['write, missing in .stamps, fresh and enforced here, force: run', st(['missing'], ['fresh']), ctx({ write: true, force: true }), RUN],
   ];
-  for (const [name, t, s, c, want] of rows) test(name, () => assert.deepEqual(plan(t, s, c), want));
+  for (const [name, s, c, want] of rows) test(name, () => assert.deepEqual(plan(s, c), want));
 });
 
 describe('verdict: what check and list say about a task', async () => {
   const { verdict } = await lib();
-  const vctx = (over = {}) => ({ runner: 'local', requireEnforced: false, requireRunner: null, ...over });
   const rows = [
-    ['fresh and enforced', task(), st('fresh'), vctx({ requireEnforced: true }), { code: 'fresh', ok: true }],
-    ['fresh and unenforced, no flag', task(), st('fresh', { enforced: false }), vctx(), { code: 'fresh', ok: true }],
-    ['fresh and unenforced, --require-enforced: UNENFORCED', task(), st('fresh', { enforced: false }), vctx({ requireEnforced: true }), { code: 'UNENFORCED', ok: false }],
-    ['fresh, defer, unenforced, no runner named, --require-enforced: DEFERRED', defer(), st('fresh', { enforced: false }), vctx({ requireEnforced: true }), { code: 'DEFERRED', ok: true }],
-    ['fresh, defer, unenforced, a runner named, --require-enforced: UNENFORCED', defer(), st('fresh', { enforced: false }), vctx({ runner: 'ci', requireEnforced: true }), { code: 'UNENFORCED', ok: false }],
-    ['fresh, defer, unenforced, no flag', defer(), st('fresh', { enforced: false }), vctx(), { code: 'fresh', ok: true }],
-    ['fresh, --require-runner, that runner wrote it: fresh', task(), st('fresh', { runner: 'ci' }), vctx({ requireRunner: 'ci' }), { code: 'fresh', ok: true }],
-    ['fresh, --require-runner, another runner wrote it: UNTRUSTED', task(), st('fresh'), vctx({ requireRunner: 'ci' }), { code: 'UNTRUSTED', ok: false }],
-    ['fresh, --require-runner, ci trust, another runner wrote it: fresh', task({ ci: 'trust' }), st('fresh'), vctx({ requireRunner: 'ci' }), { code: 'fresh', ok: true }],
-    ['fresh, unenforced and another runner, --require-enforced: UNENFORCED first', task(), st('fresh', { enforced: false }), vctx({ requireEnforced: true, requireRunner: 'ci' }), { code: 'UNENFORCED', ok: false }],
-    ['fresh, defer, unenforced, another runner, no runner named, --require-enforced: UNTRUSTED', defer(), st('fresh', { enforced: false }), vctx({ requireEnforced: true, requireRunner: 'ci' }), { code: 'UNTRUSTED', ok: false }],
-    ['unreadable', defer(), { state: 'unreadable', stamp: null }, vctx(), { code: 'UNREADABLE', ok: false }],
-    ['altered, defer', defer(), st('altered'), vctx(), { code: 'ALTERED', ok: false }],
-    ['missing, defer, vouched, no runner named: DEFERRED', defer(), st('missing'), vctx(), { code: 'DEFERRED', ok: true }],
-    ['stale, defer, vouched, no runner named: DEFERRED', defer(), st('stale'), vctx(), { code: 'DEFERRED', ok: true }],
-    ['stale, defer, an output not vouched for: UNVOUCHED', defer(), st('stale', {}, false), vctx(), { code: 'UNVOUCHED', ok: false }],
-    ['missing, defer, a runner named: MISSING', defer(), st('missing'), vctx({ runner: 'ci' }), { code: 'MISSING', ok: false }],
-    ['stale, require: STALE', task(), st('stale'), vctx(), { code: 'STALE', ok: false }],
-    ['missing, require: MISSING', task(), st('missing'), vctx(), { code: 'MISSING', ok: false }],
+    ['fresh and enforced in .stamps', st(['fresh']), { code: 'fresh', ok: true }],
+    ['fresh and enforced in .stamps, and fresh here', st(['fresh'], ['fresh']), { code: 'fresh', ok: true }],
+    ['fresh and unenforced in .stamps, none here: UNENFORCED', st(['fresh', false]), { code: 'UNENFORCED', ok: false }],
+    ['fresh and unenforced in .stamps, fresh here: fresh (here)', st(['fresh', false], ['fresh']), { code: 'fresh (here)', ok: true }],
+    ['missing in .stamps, fresh and unenforced here: fresh (here)', st(['missing'], ['fresh', false]), { code: 'fresh (here)', ok: true }],
+    ['stale in .stamps, fresh here: fresh (here)', st(['stale'], ['fresh']), { code: 'fresh (here)', ok: true }],
+    ['unreadable in .stamps, none here: UNREADABLE', st(['unreadable']), { code: 'UNREADABLE', ok: false }],
+    ['altered in .stamps, stale here: ALTERED', st(['altered'], ['stale']), { code: 'ALTERED', ok: false }],
+    ['stale in both: STALE', st(['stale'], ['stale']), { code: 'STALE', ok: false }],
+    ['missing in both: MISSING', st(['missing']), { code: 'MISSING', ok: false }],
+    ['missing in .stamps, altered here: ALTERED', st(['missing'], ['altered']), { code: 'ALTERED', ok: false }],
   ];
-  for (const [name, t, s, c, want] of rows) test(name, () => assert.deepEqual(verdict(t, s, c), want));
+  for (const [name, s, want] of rows) {
+    test(name, () => {
+      const { shown, ...got } = verdict(s);
+      assert.deepEqual(got, want);
+    });
+  }
+
+  test('the stamp that says why is the one in .stamps, or the local one where .stamps has none', () => {
+    const missing = st(['missing'], ['stale']);
+    assert.equal(verdict(missing).shown, missing.local);
+    assert.equal(verdict(missing).code, 'STALE');
+    const stale = st(['stale'], ['altered']);
+    assert.equal(verdict(stale).shown, stale);
+    const here = st(['stale'], ['fresh']);
+    assert.equal(verdict(here).shown, here.local);
+  });
 });
