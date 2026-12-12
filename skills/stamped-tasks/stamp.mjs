@@ -1873,7 +1873,8 @@ function cli(root, argv) {
     if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { unreadable: 'not a JSON object' };
     return { stamp };
   };
-  const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
+  // On one line: a JSON.parse message can quote the file's text, newlines and all.
+  const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why.replace(/\s+/g, ' ')}`;
 
   // state: fresh | stale | missing | unreadable | altered. An altered task's inputs match its
   // stamp and its outputs do not: one was edited, added or removed after the run that wrote
@@ -2066,7 +2067,7 @@ function cli(root, argv) {
         const mark = untraceable ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
       } else if (state === 'unreadable') {
-        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)})`);
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so fix or delete it, or run "stamp run ${name}")`);
         bad++;
       } else if (state === 'altered') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);

@@ -597,6 +597,14 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
     assert.match(r.out, /DEFERRED\s+t\b/);
   });
 
+  test('an UNREADABLE line from check is one line, and says to fix or delete the file or name the task', () => {
+    const repo = makeRepo({ t: PASS });
+    write(repo, '.stamps/t.json', '<<<<<<< HEAD\n{}\n');
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it/);
+  });
+
   test('a stamp that is a folder is UNREADABLE with the reason, and run does not run the task over it', () => {
     const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'] } });
     write(repo, '.stamps/t.json/x', 'x\n');
