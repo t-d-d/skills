@@ -58,6 +58,17 @@ A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the scrip
 - Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
 - Two tests of how long a trace takes to read now count steps in place of timing them, so they no longer fail by chance on a busy machine: "the steps to read a trace keep step with its length where many processes rename", and the property test's case of 8,000 renames. Each passes where four times the trace takes under 4.4 times the steps. The first used to pass where twice the trace took under three times as long.
 
+## Updating a copy made before format 11
+
+A copy whose `stamp.mjs` says `FORMAT = 10` or lower hashes less than this one. After updating such a copy:
+
+- Every stamp reads stale once, since the format version rose. Run every task once, under a trace, and commit the stamps, as the `stamp` job does on a pull request.
+- A file's executable bit is now hashed, in `inputs` and in `outputs`, so a `chmod` makes a stamp stale or an output altered.
+- A tool's stderr and its exit status are now hashed. A task whose tool exits non-zero, or is not found, now gets no stamp and `run` prints `TOOL`. Before, the stamp held the tool's error text. Fix the tool, or take it out of `tools`.
+- A file whose name holds a newline, or is not UTF-8, is now hashed, so a task whose globs match one hashes one more file. `stamp.mjs` exits 2 in a repo whose own path is not UTF-8.
+- A submodule that `inputs` names is now hashed by its commit and its changes. A task that reads a submodule names its folder in `inputs` and its files in `covered`, as `"inputs": ["lib"], "covered": ["lib/**"]`.
+- Nothing changes in the workflow file or the commands.
+
 ## Updating a copy made before the `local` key
 
 A repo with a copy changes nothing unless it wants to defer a task. A task with no `local` key behaves as before. No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps.
