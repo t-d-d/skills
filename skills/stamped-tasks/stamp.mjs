@@ -1854,14 +1854,15 @@ function cli(root, argv) {
   const stampsDir = path.join(root, '.stamps');
   const stampPath = (name) => path.join(stampsDir, `${name}.json`);
   // The stamp, or null where there is no file. A stamp that cannot be read, is not JSON or is
-  // not an object, as one left with merge conflict markers, gives { unreadable: why }.
+  // not an object, as one left with merge conflict markers, gives { unreadable: why }, and
+  // `stuck` where the file itself cannot be read, so a new stamp could not be written over it.
   const readStamp = (name) => {
     let text;
     try {
       text = fs.readFileSync(stampPath(name), 'utf8');
     } catch (e) {
       if (e.code === 'ENOENT') return null;
-      return { unreadable: e.code ?? e.message };
+      return { unreadable: e.message, stuck: true };
     }
     let stamp;
     try {
@@ -1881,7 +1882,7 @@ function cli(root, argv) {
     const snap = snapshot(root, task);
     const read = readStamp(name);
     if (!read) return { state: 'missing', snap, stamp: null };
-    if (read.unreadable) return { state: 'unreadable', snap, stamp: null, why: read.unreadable };
+    if (read.unreadable) return { state: 'unreadable', snap, stamp: null, why: read.unreadable, stuck: Boolean(read.stuck) };
     const { stamp } = read;
     if (stamp.inputHash !== snap.inputHash) return { state: 'stale', snap, stamp };
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
@@ -2005,7 +2006,16 @@ function cli(root, argv) {
     }
   };
 
-  const resultMissing = (task) => Boolean(task.result) && !fs.lstatSync(path.join(root, task.result), { throwIfNoEntry: false });
+  // Why the "result" a task names was not read, or null where it was, or it names none.
+  const resultProblem = (task) => {
+    if (!task.result) return null;
+    try {
+      fs.readFileSync(path.join(root, task.result));
+      return null;
+    } catch (e) {
+      return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'the run did not write it' : `it cannot be read: ${e.message}`;
+    }
+  };
   const readResult = (task) => {
     if (!task.result) return null;
     try {
@@ -2108,8 +2118,15 @@ function cli(root, argv) {
         console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. Name the task to run it here.)`);
         return SKIPPED;
       };
-      if (!named && deferred(task, before)) return skip(before.state);
-      if (before.state === 'unreadable') console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had none.`);
+      // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
+      if (!named && deferred(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before)) return skip(before.state);
+      if (before.state === 'unreadable') {
+        if (before.stuck) {
+          console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written.`);
+          return false;
+        }
+        console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had no stamp.`);
+      }
       // A tool that fails says nothing a stamp could hold, so the task is not run.
       if (before.snap.toolsFailed.length) {
         for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
@@ -2262,7 +2279,8 @@ function cli(root, argv) {
       const how = stamp.traced ? 'traced' : stamp.untraceable ? 'untraced, as its config says it cannot be traced' : 'untraced';
       const wrote = after.outputHash === null ? '' : `${Object.keys(after.outputs).length} outputs, `;
       console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${wrote}${how}, ${stamp.seconds}s)`);
-      if (resultMissing(task)) console.log(`note: ${name} names "${task.result}" as its "result", and the run did not write it. The stamp holds null.`);
+      const lost = resultProblem(task);
+      if (lost) console.log(`note: ${name} names "${task.result}" as its "result", and ${lost}. The stamp holds null.`);
       return true;
     };
 

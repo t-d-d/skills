@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, makeLinkedRepo, LINKED, BUILD, traceNeeds, undeclared } from './stamp.helpers.mjs';
 
@@ -595,6 +595,33 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
     const r = stamp(repo, ['check']);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /DEFERRED\s+t\b/);
+  });
+
+  test('a stamp that is a folder is UNREADABLE with the reason, and run does not run the task over it', () => {
+    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'] } });
+    write(repo, '.stamps/t.json/x', 'x\n');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /UNREADABLE\s+t\b.*directory/);
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNREADABLE\s+t\b.*Not run/);
+    assert.doesNotMatch(r.out, /\n\s+at /, 'no stack trace');
+    assert.ok(!existsSync(join(repo, 'log.txt')), 'the task did not run');
+  });
+
+  test('a "result" that is there and cannot be read gets a note', () => {
+    const repo = makeRepo({ t: { run: 'mkdir -p result.json', inputs: ['src/**'], result: 'result.json' } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /note: .*\bt\b.*result\.json.*cannot be read/);
+  });
+
+  test('a "result" under a path that is a file gets a note, not a crash', () => {
+    const repo = makeRepo({ t: { run: 'echo x > out', inputs: ['src/**'], result: 'out/result.json', scratch: ['out'] } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /note: .*\bt\b.*out\/result\.json/);
   });
 
   test('a task that passes without writing the "result" it names gets a note, and its stamp', () => {

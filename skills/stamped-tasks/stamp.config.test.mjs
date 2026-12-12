@@ -227,6 +227,7 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'stamp');
+    rmSync(join(repo, 'log.txt'));
     const file = join(repo, '.stamps', 't.json');
     writeFileSync(file, `<<<<<<< HEAD\n${readFileSync(file, 'utf-8')}=======\n>>>>>>> x\n`);
     for (const env of [{}, named]) {
@@ -235,6 +236,14 @@ describe('stamp.mjs: a task left to a named runner', async () => {
       assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json/);
       assert.doesNotMatch(r.out, /DEFERRED/);
     }
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b.*unreadable/, 'run with no task named leaves it, as it leaves a missing stamp');
+    assert.equal(ran(repo), '', 'the task did not run');
+    const n = stamp(repo, ['run', '--no-trace', 't']);
+    assert.equal(n.status, 0, n.out);
+    assert.match(n.out, /STAMPED\s+t\b/);
+    assert.equal(stamp(repo, ['check']).status, 0);
   });
 
   test('with no runner named, run with no task named skips a missing and a stale deferred task, and names it', () => {
