@@ -122,6 +122,7 @@ describe('judgeRun: one case per outcome, in order', () => {
       seconds: 2,
       run: 'make',
       tools: {},
+      definition: task().definition,
       result: { ok: true },
       files: { 'src/a.txt': H('1').slice(0, 12) },
       outputHash: H('o'),

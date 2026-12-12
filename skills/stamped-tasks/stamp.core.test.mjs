@@ -109,6 +109,63 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     assert.match(stamp(repo, ['check']).out, /tool\s+cat tool-version: 1\.0 -> 2\.0/);
   });
 
+  test('a changed "run" is named in the drift with its old and new value', () => {
+    const repo = makeRepo({ t: PASS });
+    stamp(repo, ['run', '--no-trace']);
+    config(repo, { t: { ...PASS, run: 'cat src/a.txt src/b.txt' } });
+    const r = stamp(repo, ['check']);
+    assert.match(r.out, /run {6}cat src\/a\.txt -> cat src\/a\.txt src\/b\.txt/);
+    assert.doesNotMatch(r.out, /undefined/);
+  });
+
+  test('a changed glob list is named in the drift with its old and new value', () => {
+    const repo = makeRepo({ t: PASS });
+    stamp(repo, ['run', '--no-trace']);
+    config(repo, { t: { ...PASS, covered: ['vendor/**'] } });
+    const r = stamp(repo, ['check']);
+    assert.match(r.out, /covered\s+\[\] -> \["vendor\/\*\*"\]/);
+    assert.doesNotMatch(r.out, /undefined/);
+  });
+
+  test('a tool added to "tools" reads as added, with its output', () => {
+    const repo = makeRepo({ t: PASS }, { 'tool-version': '1.0\n' });
+    stamp(repo, ['run', '--no-trace']);
+    config(repo, { t: { ...PASS, tools: ['cat tool-version'] } });
+    const r = stamp(repo, ['check']);
+    assert.match(r.out, /tool {5}added cat tool-version: 1\.0/);
+    assert.doesNotMatch(r.out, /undefined/);
+  });
+
+  test('a tool removed from "tools" reads as removed', () => {
+    const repo = makeRepo({ t: { ...PASS, tools: ['cat tool-version'] } }, { 'tool-version': '1.0\n' });
+    stamp(repo, ['run', '--no-trace']);
+    config(repo, { t: PASS });
+    const r = stamp(repo, ['check']);
+    assert.match(r.out, /tool {5}removed cat tool-version/);
+    assert.doesNotMatch(r.out, /undefined/);
+  });
+
+  test('a changed env value names the variable and not its value', () => {
+    const repo = makeRepo({ t: { ...PASS, env: ['MODEL'] } });
+    stamp(repo, ['run', '--no-trace'], { MODEL: 'secret-model-one' });
+    const r = stamp(repo, ['check'], { MODEL: 'secret-model-two' });
+    assert.match(r.out, /env {6}a value changed: MODEL/);
+    assert.doesNotMatch(r.out, /secret-model/);
+    assert.doesNotMatch(r.out, /task definition or an env value/);
+  });
+
+  test('a stamp from before the definition was kept still reads fresh, and keeps the old line when stale', () => {
+    const repo = makeRepo({ t: { ...PASS, env: ['MODEL'] } });
+    stamp(repo, ['run', '--no-trace'], { MODEL: 'one' });
+    const s = stampOf(repo, 't');
+    assert.ok(s.definition, 'the stamp holds the definition');
+    delete s.definition;
+    write(repo, '.stamps/t.json', JSON.stringify(s, null, 2) + '\n');
+    assert.equal(stamp(repo, ['check'], { MODEL: 'one' }).status, 0);
+    const r = stamp(repo, ['check'], { MODEL: 'two' });
+    assert.match(r.out, /the task definition or an env value changed/);
+  });
+
   test('the format version is in the hash and the stamp, so raising it makes every stamp stale', async () => {
     const { FORMAT } = await lib();
     const repo = makeRepo({ t: PASS });
