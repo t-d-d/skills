@@ -249,6 +249,15 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     });
   }
 
+  test('run --write stamps a build that empties its output folder and writes the outputs the commit holds', { skip }, () => {
+    const run = 'find out -mindepth 1 -delete && tr a-z A-Z < src/a.txt > out/a.txt';
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], outputs: ['out/**'] } }, { 'out/a.txt': 'A\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(committedOf(repo, 't').enforced, true);
+    assert.deepEqual(Object.keys(committedOf(repo, 't').outputs), ['out/a.txt']);
+  });
+
   test('a change Landlock does not refuse, such as a new mode, ends CHANGED and names the file', { skip }, () => {
     const repo = makeRepo({ t: { run: 'cat src/a.txt; chmod +x src/b.txt', inputs: ['src/a.txt'] } });
     const r = stamp(repo, ['run']);

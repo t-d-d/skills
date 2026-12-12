@@ -718,7 +718,7 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     write(repo, '.stamps/t.json', '<<<<<<< HEAD\n{}\n');
     const r = stamp(repo, ['check']);
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it, and CI writes a new one\)/);
+    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it, or have "stamp run --write t" write a new one\)/);
   });
 
   test('a stamp that is a folder gets only "fix or delete it", and check fails on it after a plain run remembers a pass', () => {
@@ -727,7 +727,7 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     const c = stamp(repo, ['check']);
     assert.equal(c.status, 1, c.out);
     assert.match(c.out, /UNREADABLE\s+t\b.*fix or delete it\)/);
-    assert.doesNotMatch(c.out, /CI writes/);
+    assert.doesNotMatch(c.out, /stamp run --write/);
     const r = runUnenforced(repo);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /STAMPED\s+t\b/);

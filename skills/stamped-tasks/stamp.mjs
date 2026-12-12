@@ -35,7 +35,7 @@
 //                                  is printed and does not fail.
 //   list                           Show each task's state.
 //   outputs [task...] [--nul]      Print each path the "outputs" of the tasks fresh in .stamps
-//                                  match, one a line, for a workflow to commit beside them.
+//                                  match, one a line.
 //
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed, and
 // <git-dir>/stamps/<task>.json, which each clone and worktree keeps for itself.
@@ -120,6 +120,9 @@ export function buildTask(name, t) {
   }
   if (Object.hasOwn(t, 'untraceable')) {
     die(`task "${name}": the "untraceable" key is gone, so delete the key. A task that cannot run enforced is not a stamped task, and false was the key's default`);
+  }
+  if (t.ci === 'rebuild') {
+    die(`task "${name}": the "ci" key is gone, and with it "rebuild": CI stamps a task only where its outputs are the files the commit holds. Take a task whose outputs differ by machine out of stamp.config.json and run it as an ordinary CI step`);
   }
   for (const key of ['ci', 'local']) {
     if (Object.hasOwn(t, key)) die(`task "${name}": the "${key}" key is gone, so delete it. A stamp no longer says who wrote it, and CI reruns a task whose inputs changed`);
@@ -1296,8 +1299,8 @@ function cli(root, argv) {
       } else if (code === 'UNENFORCED') {
         console.log(`UNENFORCED ${name}  (the stamp in .stamps was written by a run that did not enforce the task's globs)`);
       } else if (code === 'UNREADABLE') {
-        // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
-        const fix = st.stuck ? 'fix or delete it' : 'fix or delete it, and CI writes a new one';
+        // `run --write` cannot write over a stamp it cannot read at all, so naming it would not help.
+        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or have "stamp run --write ${name}" write a new one`;
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
       } else if (code === 'ALTERED') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
@@ -1344,7 +1347,12 @@ function cli(root, argv) {
           for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
           return false;
         }
-        writeStamp(name, before.local.stamp, false);
+        try {
+          writeStamp(name, before.local.stamp, false);
+        } catch (e) {
+          console.log(`UNWRITABLE ${name}: its stamp could not be written to .stamps: ${e.message}`);
+          return false;
+        }
         console.log(`COPIED   ${name}  (the stamp this machine remembers is fresh and enforced, so it is written to .stamps without a run)`);
         return true;
       }

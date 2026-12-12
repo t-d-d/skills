@@ -192,7 +192,7 @@ describe('stamp.mjs: a config or a command that would crash', () => {
 // names exits 2 and says so. So does each flag that asked for enforcement: run --write writes
 // only enforced stamps.
 describe('stamp.mjs: the keys and flags that are gone', () => {
-  for (const [key, value] of [['ci', 'trust'], ['ci', 'confirm'], ['local', 'defer'], ['local', 'require']]) {
+  for (const [key, value] of [['ci', 'trust'], ['ci', 'confirm'], ['ci', 'rebuild'], ['local', 'defer'], ['local', 'require']]) {
     test(`a task with "${key}": "${value}" exits 2, names the task and the key, and says the key is gone`, () => {
       const repo = makeRepo({ t: { ...PASS, [key]: value } });
       for (const args of [['run'], ['check'], ['list']]) {
@@ -203,6 +203,12 @@ describe('stamp.mjs: the keys and flags that are gone', () => {
       }
     });
   }
+
+  test('a task with "ci": "rebuild" is told to leave stamp.config.json, since its outputs differ by machine', () => {
+    const r = stamp(makeRepo({ t: { ...BUILD, ci: 'rebuild' } }), ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /Take a task whose outputs differ by machine out of stamp\.config\.json/);
+  });
 
   for (const arg of ['--require-runner=ci', '--require-runner', '--require-author=stamp-bot']) {
     test(`check ${arg} exits 2, says the flag is gone, and leaves who may change .stamps to a GitHub rule`, () => {
