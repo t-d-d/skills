@@ -71,7 +71,7 @@ Below, `stamp` stands for `node` followed by the script's path.
 ```bash
 stamp check                              # gate: is every stamp fresh?
 stamp check --require-traced             # CI gate: also reject untraced stamps, but a deferred task's where no runner is named
-stamp check --require-author=stamp-bot   # main gate: CI must have committed the stamp (whole name or email)
+stamp check --require-runner=ci          # main gate: runner ci must have written the stamp, unless its task says trust
 stamp run                                # run stale tasks under a trace, write stamps
 stamp run eval-summaries --force
 stamp run --strict                       # also fail on probes, and refuse to stamp untraced (so no --no-trace), except an untraceable task
@@ -106,7 +106,7 @@ The script carries a format version that is part of every input hash. It rises o
 4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.ci.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
    - `stamp` on PRs and manual dispatch: runs stale tasks under a trace, commits the stamps onto the same branch with the outputs `stamp outputs` lists, then verifies. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets a traced, trusted run.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check --require-traced`, so a stale stamp fails on the PR and not on main.
-   - `gate` on pushes to main: `check --require-traced --require-author=stamp-bot`.
+   - `gate` on pushes to main: `check --require-traced --require-runner=ci`. The runner is the `runner` field each stamp records from `STAMP_RUNNER`, and the workflow sets that to `ci` in every job.
    - `audit` nightly: reruns every task whose stamp is fresh, and fails if a rerun fails or writes an output whose bytes differ from the stamped one. The rerun's outputs stay in the working tree, so `git diff` shows how. Where a task names a `result` file, it prints a result that differs from the stamped one, and that alone does not fail the audit. This is what catches nondeterminism and anything the trace cannot see, and it is where exploratory twins run. A task whose stamp reads stale or missing there fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
 
 ## What a traced task may not change
@@ -173,13 +173,12 @@ A named runner skips a fresh stamp it wrote itself. A fresh stamp another runner
 - **An untraced stamp.** A run that can trace still reruns a fresh untraced stamp. Where a named runner does that to another runner's stamp, `rebuild` keeps the rerun's outputs, and `trust` and `confirm` are held to `confirm`. So is `--force`.
 - **The key is not part of the hash**, so changing it leaves every stamp fresh. With no runner named it changes nothing. A value other than the three exits 2.
 
-The effect is that a locally written stamp is confirmed or replaced by a CI one the first time the branch goes through the `stamp` job, unless its task says `trust`, and the main gate only accepts stamps whose last commit came from the bot. A `trust` stamp stays as its author committed it, so a repo with a `trust` task drops `--require-author` from the gate on main. That takes the author check off every task, so make the `stamp` job a required check on pull requests instead, as a repo that squashes does. And since the key is not in the hash, a pull request that sets a task to `trust` keeps its stamp fresh with nothing rerun: review that change as you would a hand-written stamp.
+The effect is that a locally written stamp is confirmed or replaced by a CI one the first time the branch goes through the `stamp` job, unless its task says `trust`, and the main gate only accepts stamps that runner `ci` wrote. A `trust` stamp stays as its author wrote it, and `--require-runner` passes it whoever its runner is. And since the key is not in the hash, a pull request that sets a task to `trust` keeps its stamp fresh with nothing rerun: review that change as you would a hand-written stamp.
 
 Things to tell the user when wiring this up:
 
 - **Pushes with the default token do not trigger workflows.** The stamp commit would land on the PR with no checks against it. The example workflow takes an optional `STAMP_PUSH_TOKEN` secret (GitHub App token or fine-grained PAT) so the push triggers a normal rerun, which finds everything fresh and commits nothing.
-- **Squash merges rewrite the author**, so `--require-author` on main fails after a squash. In a squash-merge repo, drop that flag and make the `stamp` job a required check on PRs instead.
-- **The author check stops accidents, not forgery.** A git author name can be set to anything. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/` (a ruleset or CODEOWNERS on that path), or have CI create the commit through the GitHub API so it is signed.
+- **The runner check stops accidents, not forgery.** Anyone can set `STAMP_RUNNER=ci` and commit the stamp. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/`, with a ruleset or CODEOWNERS on that path. The same goes for a pull request that sets a task's `ci` to `trust`, since the gate then passes that task's stamp whoever wrote it.
 - **Cost moves to CI.** A locally stamped task runs once more in CI, unless it says `trust`. For an expensive eval, skip the local full run and dispatch the workflow instead.
 - **Self-hosted runners** need ptrace permitted in the container for `strace` to work. Verify with a one-task run before relying on it.
 
@@ -311,4 +310,4 @@ Replace each line with this repo's own.
 
 - **Script:** where the repo keeps `stamp.mjs`, such as `.claude/skills/stamped-tasks/stamp.mjs`. The workflow's `STAMP` names the same path.
 - **Test:** the command that runs the `stamp*.test.mjs` files, and whether the repo's own test command includes them.
-- **Workflow:** the file the gates run from, such as `.github/workflows/stamp.yml`, and whether the repo squashes its merges, which decides the gate on main.
+- **Workflow:** the file the gates run from, such as `.github/workflows/stamp.yml`, and the runner name its `STAMP_RUNNER` sets, which the gate on main passes to `--require-runner`.

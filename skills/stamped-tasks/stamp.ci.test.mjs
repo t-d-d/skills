@@ -14,8 +14,6 @@ describe('stamp.mjs: who wrote the stamp', () => {
     stamp(repo, ['run', '--no-trace']);
     return repo;
   };
-  const commitAs = (repo, name) =>
-    git(repo, '-c', `user.name=${name}`, '-c', `user.email=${name}@example.com`, 'commit', '-q', '-am', 'stamps', '--allow-empty');
 
   test('check --require-traced rejects a stamp written without a trace', () => {
     const repo = stamped();
@@ -25,52 +23,44 @@ describe('stamp.mjs: who wrote the stamp', () => {
     assert.match(r.out, /UNTRACED\s+t/);
   });
 
-  test('check --require-author accepts a stamp the named author committed last', () => {
-    const repo = stamped();
-    git(repo, 'add', '-A');
-    commitAs(repo, 'stamp-bot');
-    assert.equal(stamp(repo, ['check', '--require-author=stamp-bot']).status, 0);
+  test('check --require-runner accepts a stamp the named runner wrote', () => {
+    const repo = makeRepo({ t: PASS });
+    stamp(repo, ['run', '--no-trace'], { STAMP_RUNNER: 'ci' });
+    const r = stamp(repo, ['check', '--require-runner=ci']);
+    assert.equal(r.status, 0, r.out);
   });
 
-  test('it rejects a stamp another author committed last, naming both', () => {
-    const repo = stamped();
-    git(repo, 'add', '-A');
-    commitAs(repo, 'someone');
-    const r = stamp(repo, ['check', '--require-author=stamp-bot']);
-    assert.equal(r.status, 1);
+  test('it rejects a stamp another runner wrote as UNTRUSTED, naming both runners', () => {
+    const r = stamp(stamped(), ['check', '--require-runner=ci']);
+    assert.equal(r.status, 1, r.out);
     assert.match(r.out, /UNTRUSTED\s+t/);
-    assert.match(r.out, /someone/);
-    assert.match(r.out, /stamp-bot/);
+    assert.match(r.out, /"local"/);
+    assert.match(r.out, /"ci"/);
   });
 
-  test('it matches the whole name or the whole email, not part of either', () => {
+  test('it rejects a stamp that names no runner, and says so', () => {
     const repo = stamped();
-    git(repo, 'add', '-A');
-    commitAs(repo, 'stamp-bot');
-    assert.equal(stamp(repo, ['check', '--require-author=stamp-bot@example.com']).status, 0);
-    for (const part of ['stamp', 'bot', 'example.com', 'stamp-bot <stamp-bot@example.com>']) {
-      const r = stamp(repo, ['check', `--require-author=${part}`]);
-      assert.equal(r.status, 1, `${part}: ${r.out}`);
-      assert.match(r.out, /UNTRUSTED\s+t/);
+    const file = join(repo, '.stamps', 't.json');
+    const { runner, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+    write(repo, '.stamps/t.json', `${JSON.stringify(rest, null, 2)}\n`);
+    const r = stamp(repo, ['check', '--require-runner=ci']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNTRUSTED\s+t\s+\(the stamp names no runner, not "ci"\)/);
+  });
+
+  test('it passes the stamp of a task whose "ci" is trust, whoever wrote it', () => {
+    const repo = makeRepo({ t: { ...PASS, ci: 'trust' } });
+    stamp(repo, ['run', '--no-trace']);
+    const r = stamp(repo, ['check', '--require-runner=ci']);
+    assert.equal(r.status, 0, r.out);
+  });
+
+  test('check --require-author exits 2 and points to --require-runner', () => {
+    for (const arg of ['--require-author=stamp-bot', '--require-author']) {
+      const r = stamp(stamped(), ['check', arg]);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /--require-runner/);
     }
-  });
-
-  test('it rejects a stamp with uncommitted changes', () => {
-    const repo = stamped();
-    const r = stamp(repo, ['check', '--require-author=stamp-bot']);
-    assert.equal(r.status, 1);
-    assert.match(r.out, /uncommitted/);
-  });
-
-  test('it refuses to run in a shallow clone, where the last author cannot be known', () => {
-    const repo = stamped();
-    git(repo, 'add', '-A');
-    commitAs(repo, 'stamp-bot');
-    const shallow = join(tempDir('stamped-shallow-'), 'clone');
-    git(tmpdir(), 'clone', '-q', ...NO_SIGN, '--depth', '1', `file://${repo}`, shallow);
-    const r = stamp(shallow, ['check', '--require-author=stamp-bot']);
-    assert.equal(r.status, 2);
-    assert.match(r.out, /full history/);
   });
 
   test('a named runner reruns a fresh stamp another runner wrote, and records its own name', () => {
@@ -459,11 +449,13 @@ describe('the example workflow', () => {
     assert.equal(runStep("Report the run's status", {}).status, 1);
   });
 
-  test('gate checks trace and author, audit audits, and each runs the script named in STAMP', () => {
-    assert.match(workflowText(), /node "\$STAMP" check --require-traced --require-author=stamp-bot/);
+  test('gate checks trace and runner, audit audits, and each runs the script named in STAMP', () => {
+    assert.match(workflowText(), /node "\$STAMP" check --require-traced --require-runner=ci$/m);
     assert.match(workflowText(), /node "\$STAMP" check --require-traced$/m);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);
-    assert.match(workflowText(), /fetch-depth: 0/);
+    assert.doesNotMatch(workflowText(), /fetch-depth/);
+    // The gate wants the runner the workflow names in STAMP_RUNNER.
+    assert.match(workflowText(), /^  STAMP_RUNNER: ci$/m);
   });
 
   /** Each job under `jobs:`, by name, as its lines, read without a YAML parser. */

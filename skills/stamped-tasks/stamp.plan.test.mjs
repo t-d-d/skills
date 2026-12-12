@@ -54,7 +54,7 @@ describe('plan: what run does with a task', async () => {
 
 describe('verdict: what check and list say about a task', async () => {
   const { verdict } = await lib();
-  const vctx = (over = {}) => ({ runner: 'local', requireTraced: false, authorProblem: null, ...over });
+  const vctx = (over = {}) => ({ runner: 'local', requireTraced: false, requireRunner: null, ...over });
   const rows = [
     ['fresh and traced', task(), st('fresh'), vctx({ requireTraced: true }), { code: 'fresh', ok: true }],
     ['fresh and untraced, no flag', task(), st('fresh', { traced: false }), vctx(), { code: 'fresh', ok: true }],
@@ -64,9 +64,11 @@ describe('verdict: what check and list say about a task', async () => {
     ['fresh, defer, untraced, no runner named, --require-traced: DEFERRED', defer(), st('fresh', { traced: false }), vctx({ requireTraced: true }), { code: 'DEFERRED', ok: true }],
     ['fresh, defer, untraced, a runner named, --require-traced: UNTRACED', defer(), st('fresh', { traced: false }), vctx({ runner: 'ci', requireTraced: true }), { code: 'UNTRACED', ok: false }],
     ['fresh, defer, untraced, no flag', defer(), st('fresh', { traced: false }), vctx(), { code: 'fresh', ok: true }],
-    ['fresh, wrong author: UNTRUSTED', task(), st('fresh'), vctx({ authorProblem: 'x' }), { code: 'UNTRUSTED', ok: false }],
-    ['fresh, untraced and wrong author, --require-traced: UNTRACED first', task(), st('fresh', { traced: false }), vctx({ requireTraced: true, authorProblem: 'x' }), { code: 'UNTRACED', ok: false }],
-    ['fresh, defer, untraced, wrong author, no runner named, --require-traced: UNTRUSTED', defer(), st('fresh', { traced: false }), vctx({ requireTraced: true, authorProblem: 'x' }), { code: 'UNTRUSTED', ok: false }],
+    ['fresh, --require-runner, that runner wrote it: fresh', task(), st('fresh', { runner: 'ci' }), vctx({ requireRunner: 'ci' }), { code: 'fresh', ok: true }],
+    ['fresh, --require-runner, another runner wrote it: UNTRUSTED', task(), st('fresh'), vctx({ requireRunner: 'ci' }), { code: 'UNTRUSTED', ok: false }],
+    ['fresh, --require-runner, ci trust, another runner wrote it: fresh', task({ ci: 'trust' }), st('fresh'), vctx({ requireRunner: 'ci' }), { code: 'fresh', ok: true }],
+    ['fresh, untraced and another runner, --require-traced: UNTRACED first', task(), st('fresh', { traced: false }), vctx({ requireTraced: true, requireRunner: 'ci' }), { code: 'UNTRACED', ok: false }],
+    ['fresh, defer, untraced, another runner, no runner named, --require-traced: UNTRUSTED', defer(), st('fresh', { traced: false }), vctx({ requireTraced: true, requireRunner: 'ci' }), { code: 'UNTRUSTED', ok: false }],
     ['unreadable', defer(), { state: 'unreadable', stamp: null }, vctx(), { code: 'UNREADABLE', ok: false }],
     ['altered, defer', defer(), st('altered'), vctx(), { code: 'ALTERED', ok: false }],
     ['missing, defer, vouched, no runner named: DEFERRED', defer(), st('missing'), vctx(), { code: 'DEFERRED', ok: true }],

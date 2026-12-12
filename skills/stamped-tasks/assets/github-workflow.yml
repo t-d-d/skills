@@ -5,8 +5,8 @@
 #          commit the stamps to the same branch, with the outputs of each
 #          task that got one.
 #   fork   pull requests from a fork: check every stamp, read-only.
-#   gate   pushes to main: every stamp must be fresh, traced and committed by
-#          stamp-bot.
+#   gate   pushes to main: every stamp must be fresh, traced and written by
+#          the ci runner, unless its task says trust.
 #   audit  nightly: rerun every task, and fail if a stamp no longer
 #          reproduces, an output comes out different, or a stamp reads stale
 #          or missing here.
@@ -44,13 +44,13 @@ concurrency:
 
 env:
   STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
-  # STAMP_RUNNER only tells the script that it runs in CI. A fresh stamp
+  # STAMP_RUNNER tells the script that it runs in CI, and each stamp records
+  # it. The gate job's --require-runner names the same value. A fresh stamp
   # another runner wrote, such as one from a laptop, it handles as the task's
   # "ci" key says: trust skips the task, confirm (the default) runs it again
   # and fails where an output differs from the stamped one, and rebuild runs
   # it again and commits the outputs the rerun wrote. A missing or stale stamp
-  # is run and committed whatever the key says. A repo with a trust task drops
-  # --require-author from the gate job, since the author commits that stamp.
+  # is run and committed whatever the key says.
   STAMP_RUNNER: ci
   # ADJUST: each variable a task names in `env`, set here so every job hashes
   # the same value. Keep secrets out of a task's `env`: a fork's job gets none.
@@ -138,12 +138,13 @@ jobs:
     # The stamp job skips a fork's pull request, and GitHub shows a skipped job
     # as passed. This job checks the fork's stamps without writing any, so a
     # stale stamp fails here and not on main. Its author makes the stamps on
-    # Linux, where the run is traced. Where the gate keeps --require-author, a
-    # fork's new stamp still fails on main: a maintainer pushes its commits to
-    # a branch here, and the stamp job restamps them as stamp-bot. It does
-    # that for a task whose "ci" is rebuild, and for one whose "ci" is confirm
-    # where the outputs come out the same. A trust task's stamp keeps its
-    # author, and a gate that takes trust tasks has no --require-author.
+    # Linux, where the run is traced. A fork's new stamp, written with no runner
+    # named, still fails the gate on main, which wants the ci runner. A
+    # reviewer reads the runner in each stamp the fork changes. A maintainer pushes its commits to a
+    # branch here, and the stamp job restamps them as runner ci. It does that
+    # for a task whose "ci" is rebuild, and for one whose "ci" is confirm where
+    # the outputs come out the same. A trust task's stamp keeps its author's
+    # runner, and the gate passes it.
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -168,8 +169,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # the author check needs history
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc   # ADJUST: setup
@@ -177,11 +176,8 @@ jobs:
       - name: Install strace
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
-      # A squash merge rewrites the author to the pull request's author. In a
-      # repo that squashes, drop --require-author here and make the stamp job
-      # a required check on pull requests.
       - name: Check the stamps on main
-        run: node "$STAMP" check --require-traced --require-author=stamp-bot
+        run: node "$STAMP" check --require-traced --require-runner=ci
 
   audit:
     if: github.event_name == 'schedule'

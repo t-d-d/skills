@@ -50,6 +50,16 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` reruns one listed first, and says so.
 
+## Updating a copy made before `--require-runner`
+
+The gate's author check is gone. It read who last committed each stamp with `git log`, so it needed full history, failed after a squash merge, and had to be dropped where a task said `"ci": "trust"`. `check --require-runner=<name>` reads the `runner` each stamp records from `STAMP_RUNNER` instead, and passes a `trust` task's stamp whoever wrote it. `check` given the old flag now exits 2 and names `--require-runner`. After updating such a copy, change the workflow's gate job:
+
+- Run `check --require-traced --require-runner=ci`, where `ci` is the value the workflow sets in `STAMP_RUNNER`.
+- Drop `fetch-depth: 0` from its checkout, and the comment about squash merges above the check.
+- A repo that dropped the author check because it squashes or has a `trust` task can put the runner check on the gate now.
+- The gate passes a `trust` task's stamp whoever wrote it, where the author check failed one the author committed. A pull request that sets a task's `ci` to `trust` now gets that task past the gate, so review it as a hand-written stamp.
+- No stamp goes stale: the format version did not rise. A stamp a named runner wrote already holds its runner.
+
 ## Updating a copy made before the tests were split
 
 A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the script's tests were split over six files. After updating such a copy:
@@ -81,7 +91,7 @@ To let a machine that cannot run a task pass the local check, give the task `"lo
 A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp another runner wrote, and commits whatever the rerun built. After updating such a copy:
 
 - CI no longer replaces a build's outputs unless the task says `"ci": "rebuild"`. With no key a task is held to `confirm`: CI runs it again, and where an output differs from the stamped one, `run` prints `DIFFERS`, writes no stamp and exits 1. Give a task whose outputs differ between machines, such as screenshots and rendered assets, `"ci": "rebuild"`.
-- A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author committed it. Drop `--require-author` from the workflow's gate job where a task says `trust`, and make the `stamp` job a required check on pull requests instead.
+- A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author wrote it. The gate on main passes it: see "Updating a copy made before `--require-runner`".
 - `run` no longer runs a task whose inputs hold outputs of a task that got no stamp in the same run, such as one that failed. It prints `BLOCKED` and exits 1. Before, the later task built on outputs no stamp vouched for and was stamped.
 - No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing else changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
 
@@ -134,5 +144,5 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 
 - **Inputs that are not files.** A model behind an alias, a remote API, the clock. Pin them through `env` or `tools`.
 - **Flaky tasks.** One pass is recorded as a pass, and a build that does not give the same bytes twice is recorded as built. Only `audit` finds this, so schedule it.
-- **Forgery.** The author check stops a stamp committed outside CI by accident. A git author name can be set to anything.
+- **Forgery.** The runner check stops a stamp written outside CI by accident. Anyone can set `STAMP_RUNNER=ci`.
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
