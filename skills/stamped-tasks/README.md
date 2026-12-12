@@ -12,6 +12,7 @@ A stamped task's passing result is committed to git as a stamp, and the task rer
 - A traced task that changes a file from before the run gets no stamp, unless the task names the file as scratch or as an output. So does one that makes a file git sees and does not name.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 - A task says what CI does with a stamp its author wrote: trust it, confirm that a rerun writes the same outputs, or rebuild the outputs and commit CI's.
+- A task can be left to CI, so a machine that cannot run it still passes the local check.
 
 ## When a session runs it
 
@@ -47,6 +48,12 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Names each file a task makes that git sees. A traced run now ends `UNCOVERED` and lists it as made but not declared. List it in `outputs` where the repo commits it, in `scratch` where it does not, or have git ignore it. The `result` file needs no entry.
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` reruns one listed first, and says so.
+
+## Updating a copy made before the `local` key
+
+A repo with a copy changes nothing unless it wants to defer a task. A task with no `local` key behaves as before. No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps.
+
+To let a machine that cannot run a task pass the local check, give the task `"local": "defer"`. See "Leaving a task to CI" in `SKILL.md`.
 
 ## Updating a copy made before the `ci` key
 
