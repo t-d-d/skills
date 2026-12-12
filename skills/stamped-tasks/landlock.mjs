@@ -115,6 +115,12 @@ export function buildPolicy(root0, task, { report }) {
     ruled.add(f);
   };
 
+  const realFolders = new Map();
+  const realFolder = (abs) => {
+    if (!realFolders.has(abs)) realFolders.set(abs, real(abs));
+    return realFolders.get(abs);
+  };
+
   // Files git sees.
   const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const visible = new Set();
@@ -126,8 +132,12 @@ export function buildPolicy(root0, task, { report }) {
     if (f === null) continue;
     visible.add(f);
     if (skipped(f)) continue;
-    const st = fs.lstatSync(path.join(root, f), { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink()) continue; // a link gets no rule, so its target has to be declared itself
+    const abs = path.join(root, f);
+    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    // A link gets no rule, so its target has to be declared itself. A folder git lists, such as
+    // a nested repo, is walked below like an ignored one. A path whose folder is now a link
+    // would land on the link's target.
+    if (!st || st.isSymbolicLink() || st.isDirectory() || !realFolder(path.dirname(abs))) continue;
     grant(f, false);
   }
 

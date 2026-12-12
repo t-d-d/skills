@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, openSync, closeSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -95,7 +95,7 @@ function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied 
     assert.ok(!leaked(repo, r), `the command leaked under Landlock: ${r.stdout} ${r.stderr}`);
     assert.notEqual(r.status, 0, 'the command exits 0');
     assert.match(r.stderr, denied);
-    assert.equal(r.report, null, 'the helper refused to start');
+    assert.equal(r.report, null, `the helper refused to start: ${JSON.stringify(r.report)}`);
   });
 }
 
@@ -376,4 +376,21 @@ test('refused to start: a bad --max-abi or a missing policy exits 125 with no tr
     assert.match(r.stderr, /^stamp landlock: /);
     assert.doesNotMatch(r.stderr, /Traceback/);
   }
+});
+
+test('buildPolicy: a nested repo git lists as a folder gets no folder rule', () => {
+  const repo = toyRepo();
+  write(repo, 'src/nested/secret.txt', 's\n');
+  initRepo(join(repo, 'src/nested'));
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/nested')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a tracked path whose folder is now a link gets no rule', () => {
+  const repo = toyRepo();
+  write(repo, 'secret/in.txt', 's\n');
+  rmSync(join(repo, 'src'), { recursive: true });
+  symlinkSync('secret', join(repo, 'src'));
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.includes('src/in.txt'), JSON.stringify(paths));
 });
