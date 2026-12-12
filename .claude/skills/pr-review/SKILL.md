@@ -87,3 +87,10 @@ before the model reads anything, and the model answers tests 2 to 6.
       behaviour and passes now.
 - **Owner-only things:** a secret, a repository setting, the repo's
   visibility, and the marketplace entry on a claude.ai account.
+- **A change a copy would notice.** A pull request that changes a file
+  under `skills/<name>/` other than a test, and whose "For a repo with a
+  copy" says a copy has something to do or notices something, lists
+  `skills/<name>/README.md` among its changed files and names the new
+  `## Changes` entry by its heading. One that does not fails test 4, as a
+  departure from README.md's "Writing a skill for this repo" that Drift
+  does not explain.

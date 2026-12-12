@@ -14,7 +14,7 @@ Closes #
 
 ## For a repo with a copy
 
-<!-- What a repo that copied a skill this changes has to do when it updates its copy, skill by skill. "Nothing" when the change reaches no copy, such as a change to this repo's own CLAUDE.md or tests. -->
+<!-- What a repo that copied a skill this changes has to do when it updates its copy, skill by skill. "Nothing" when the change reaches no copy, such as a change to this repo's own CLAUDE.md or tests. For each skill a copy would notice changing, name the `## Changes` entry this adds to its README.md, by its heading. -->
 
 ## Verification
 

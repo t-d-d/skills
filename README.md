@@ -24,7 +24,7 @@ The [`vendor-skills`](skills/vendor-skills/SKILL.md) skill holds the procedures.
 
 - **Copy a skill:** copy its folder, credit it in the front matter with the commit it came from, and fit it to the repo with as few changes as the repo needs.
 - **Edit a copy:** a change any repo would want goes upstream.
-- **Update a copy:** read what changed upstream since the pin, apply it, and move the pin.
+- **Update a copy:** read the entries added to the skill's change log since the pin, apply each oldest first, and move the pin.
 - **Send a change upstream:** raise an issue on the upstream repo with the diff.
 
 A session with the skill installed runs it by name. To install it on a claude.ai account, add this repo as a marketplace under Customize, then Plugins. In Claude Code on a machine:
@@ -39,6 +39,7 @@ A session without it reads the file.
 
 - Keep everything a repo must change in one closing section, "Running it here". Name no repo, tool or service outside it.
 - A skill may have a `README.md` beside it: what it needs, what a repo changes when fitting it, and any line for the repo's `CLAUDE.md`. A session reads it before copying, and does not copy it.
+- A skill that has had a change a copy must act on keeps a change log: a `## Changes` section, the last in its `README.md`. It holds one entry per change, newest first. An entry is a `### YYYY-MM-DD: <short name>` heading, dated the day the change merged, or the day of the last push where the session cannot know that. Where the change raised a version number of the skill's own, the heading ends ` (format N)`. Under the heading come three paragraphs in this order, each opening with its bold lead-in once: `**What changed.**` in a sentence or two, `**What a copy does.**` as a numbered list of steps or "Nothing.", and `**What to expect.**` on update, or "Nothing.". A renamed flag, key, field or printed word goes in a table with the columns "Old" and "New". A pull request that changes a skill in a way a copy would notice adds its entry. A test, or a refactor that changes no behaviour, adds none.
 - Code ships with its test in the same folder. It needs nothing beyond its runtime, and the skill names the one command that runs the test.
 - A skill that came from another author keeps its credits and its licence.
 - The repo will be public. No file names a private repo or holds an account id.
@@ -60,5 +61,5 @@ After a skill has moved:
 - [Governor](https://github.com/t-d-d/gh-governor) serves it, so a change raised as an issue is built and reviewed here.
 - A session runs the `pre-push` skill before every push. A sub-agent with a fresh context reviews the diff before the push.
 - Governor reviews each pull request against `.claude/skills/pr-review/SKILL.md`, from its description and the names of its changed files, and waits for the `test` check. It merges two kinds: a change that simplifies the code and changes no behaviour, and a correction of a behaviour nobody chose that names a test that failed on the old one. A pull request that changes a path on `prReview.humanOnly` in `.github/governor.json` waits for the owner. That list covers every file at the root and under `.github/`, `.claude/` and `test/`, and the text, assets and licences under `skills/`, so governor merges only a change to the scripts under `skills/` and their tests. The owner merges every other pull request.
-- `npm test` checks that no file names a private repo or holds an account id, that no file under `skills/` reads as an issue number to a copy's scan, that each skill is a folder a repo can copy, that the marketplace names folders that exist, and that each wrapper and link under `.claude/skills/` reaches its skill. It also runs each skill's own tests.
+- `npm test` checks that no file names a private repo or holds an account id, that no file under `skills/` reads as an issue number to a copy's scan, that each skill is a folder a repo can copy, that the marketplace names folders that exist, that each wrapper and link under `.claude/skills/` reaches its skill, and that each skill's change log has the shape vendor-skills reads. It also runs each skill's own tests.
 - Governor will gain an example loop, `skill-update`, which runs "Update a copy" on a schedule.

@@ -57,6 +57,50 @@ export function skillFindings(folder, text) {
   return found;
 }
 
+// A skill's README.md keeps its change log in a `## Changes` section, which
+// runs to the next `## ` heading or the end of the file. Each entry is a
+// `### YYYY-MM-DD: <short name>` heading, newest first, and three parts, each
+// opening with its lead-in at the start of a line, once each, in this order.
+// vendor-skills' "Update a copy" reads entries of this shape.
+const LEAD_INS = ['**What changed.**', '**What a copy does.**', '**What to expect.**'];
+const ENTRY_HEADING = /^### (\d{4}-\d{2}-\d{2}): \S/;
+
+/** What is wrong with the `## Changes` section of a skill's README.md. */
+export function changesFindings(path, text) {
+  const lines = text.split('\n');
+  const start = lines.indexOf('## Changes');
+  if (start === -1) return [];
+  const end = lines.findIndex((line, i) => i > start && line.startsWith('## '));
+  const section = lines.slice(start + 1, end === -1 ? undefined : end);
+
+  const entries = [];
+  for (const line of section) {
+    if (line.startsWith('### ')) entries.push({ heading: line, body: [] });
+    else entries.at(-1)?.body.push(line);
+  }
+
+  const found = [];
+  let above;
+  for (const { heading, body } of entries) {
+    const date = heading.match(ENTRY_HEADING)?.[1];
+    if (!date) {
+      found.push(`${path}: "${heading}" is not "### YYYY-MM-DD: <short name>"`);
+      continue;
+    }
+    if (above && date > above) found.push(`${path}: "${heading}" is dated later than the entry above it`);
+    above = date;
+    const seen = body.flatMap((line) => LEAD_INS.filter((lead) => line.startsWith(lead)));
+    for (const lead of LEAD_INS) {
+      const count = seen.filter((s) => s === lead).length;
+      if (count !== 1) found.push(`${path}: "${heading}" has ${lead} ${count} times, not once`);
+    }
+    if (seen.length === LEAD_INS.length && seen.some((lead, i) => lead !== LEAD_INS[i])) {
+      found.push(`${path}: "${heading}" has its lead-ins out of order`);
+    }
+  }
+  return found;
+}
+
 const isLink = (path) => lstatSync(join(ROOT, path), { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 function repoFiles() {
@@ -138,6 +182,43 @@ describe('the marketplace installs skills from their own folders', () => {
       assert.ok(plugin.skills.length > 0, `${plugin.name}: names a skill`);
       for (const skill of plugin.skills) assert.ok(existsSync(join(ROOT, skill, 'SKILL.md')), `${plugin.name}: ${skill}/SKILL.md exists`);
     }
+  });
+});
+
+describe('each skill\'s change log has the shape vendor-skills reads', () => {
+  const entry = (date, name = 'a change', parts = ['**What changed.** A.', '**What a copy does.** Nothing.', '**What to expect.** Nothing.']) =>
+    `### ${date}: ${name}\n\n${parts.join('\n\n')}\n`;
+  const readme = (...entries) => `# A\n\nWhat it needs.\n\n## Changes\n\nNewest first.\n\n${entries.join('\n')}`;
+
+  test('the check passes a README with no change log, and one with two good entries, the newer first', () => {
+    assert.deepEqual(changesFindings('a/README.md', '# A\n\n## What it needs\n\n### 1. nothing\n'), []);
+    assert.deepEqual(changesFindings('a/README.md', readme(entry('2026-12-12', 'b (format 2)'), entry('2026-12-01'))), []);
+    const steps = '**What a copy does.**\n\n1. Rename the key.\n\n| Old | New |\n|---|---|\n| `a` | `b` |';
+    assert.deepEqual(changesFindings('a/README.md', `${readme(entry('2026-12-12', 'b', ['**What changed.** A.', steps, '**What to expect.** Nothing.']))}\n## Later\n\n### x\n`), []);
+  });
+
+  test('it fails on a heading of the wrong shape and on an entry dated later than the one above it', () => {
+    assert.notDeepEqual(changesFindings('a/README.md', readme(entry('2026-12-12'), entry('12 Dec 2026'))), []);
+    assert.notDeepEqual(changesFindings('a/README.md', readme('### 2026-12-12 a change\n\n**What changed.** A.\n\n**What a copy does.** Nothing.\n\n**What to expect.** Nothing.\n')), []);
+    assert.notDeepEqual(changesFindings('a/README.md', readme(entry('2026-12-01'), entry('2026-12-12'))), []);
+  });
+
+  test('it fails on a missing lead-in, a lead-in given twice, and the lead-ins out of order', () => {
+    const [changed, does, expect] = ['**What changed.** A.', '**What a copy does.** Nothing.', '**What to expect.** Nothing.'];
+    assert.notDeepEqual(changesFindings('a/README.md', readme(entry('2026-12-12', 'a', [changed, expect]))), []);
+    assert.notDeepEqual(changesFindings('a/README.md', readme(entry('2026-12-12', 'a', [changed, does, does, expect]))), []);
+    assert.notDeepEqual(changesFindings('a/README.md', readme(entry('2026-12-12', 'a', [does, changed, expect]))), []);
+  });
+
+  test('a lead-in counts only at the start of a line', () => {
+    const inline = entry('2026-12-12', 'a', ['**What changed.** A, and see **What to expect.** below.', '**What a copy does.** Nothing.']);
+    assert.notDeepEqual(changesFindings('a/README.md', readme(inline)), []);
+  });
+
+  test('every skill\'s README passes it', () => {
+    const paths = skillFolders().map((folder) => `skills/${folder}/README.md`).filter((path) => existsSync(join(ROOT, path)));
+    assert.ok(paths.length > 0);
+    assert.deepEqual(paths.flatMap((path) => changesFindings(path, read(path))), []);
   });
 });
 
