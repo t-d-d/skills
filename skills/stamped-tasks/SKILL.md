@@ -155,7 +155,7 @@ The kernel enforces what a task reads and writes. `run` also compares the tree a
 
 `run` does not start a task where it cannot list a folder in the repo, or look at a name in it, since what the folder holds is not known. The line is `UNLISTED <task>`, with the folders under it. Give the user that runs the task read and search access to the folder, or remove it.
 
-`run` does not start a task where an undeclared file in the repo that git does not ignore has a second name, a hard link, since the task could read it through a name outside the repo. The line is `LINKED   <task>`, with the files under it. Declare them, or remove the other name. A file git ignores can never be an input, so the check leaves it out: a task in a repo where pnpm or uv links `node_modules` or `.venv` from its store runs without naming the folder.
+`run` does not start a task where an undeclared file in the repo that git does not ignore has a second name, a hard link, since the task could read it through a name outside the repo. The line is `LINKED   <task>`, with the files under it. Declare them, or remove the other name. A file the repo's git ignores can never be an input, so the check leaves it out: a task in a repo where pnpm or uv links `node_modules` or `.venv` from its store runs without naming the folder. git's listing of ignored files stops at a submodule or a nested repo, so a file only that repo's `.gitignore` ignores still counts. Name such a folder in `covered`.
 
 ### Naming scratch and outputs
 

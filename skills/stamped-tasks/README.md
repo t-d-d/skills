@@ -55,7 +55,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.**
 
-1. Remove each `covered` entry that was added only to get a task past `LINKED`, such as `"node_modules/**"` on a task that never reads the folder.
+1. Remove each `covered` entry that was added only to get a task past `LINKED`, such as `"node_modules/**"` on a task that never reads the folder. Keep one for a folder inside a submodule or a nested repo: the check still counts the files there.
 
 **What to expect.** A task that reads an ignored file it does not declare, by its name in the repo, still ends `REFUSED`. The format version did not rise, so no stamp goes stale unless its `covered` changed.
 

@@ -96,8 +96,9 @@ const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirect
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
  * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
  * one name that no rule lets the task read: such a file can be read through a name made
- * outside the repo before the run. It leaves out a file git ignores, which can never be an
- * input, so no stamp claims anything about it, as pnpm's store links in node_modules.
+ * outside the repo before the run. It leaves out a file the repo's git ignores, which can never
+ * be an input. pnpm's store links in node_modules are such files. git's listing of ignored files
+ * stops at a submodule or a nested repo, so the files those ignore still count.
  */
 export function buildPolicy(root0, task, { report }) {
   const root = fs.realpathSync(root0);
