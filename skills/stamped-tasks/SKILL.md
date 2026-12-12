@@ -58,7 +58,6 @@ Coverage is re-verified on every full run, and a full run happens when the input
 - `outputs`: globs of the files a build writes that the repo commits. `!` excludes. The stamp holds a hash of each file git sees that they match, and `check` fails on one edited, added or removed after the run. A file they match is never one of the same task's inputs, so a build does not make itself stale. Two tasks' `outputs` may not match one file: `run` and `check` exit 2 and name both tasks and the file, where it is in the tree or a run made it. The task may write them as it may its `scratch`, and `run` never removes or moves one. Keep them out of `.gitignore`: an ignored file cannot be an output, and a task whose `outputs` match no file git sees gets no stamp.
 - `ci`: what a named runner, such as CI, does with a fresh stamp another runner wrote: `trust`, `confirm` (the default) or `rebuild`. See § Local stamps versus CI stamps. It is not part of the hash, so changing it leaves the stamp fresh.
 - `local`: whether the check where no runner is named needs the task's stamp: `require` (the default) or `defer`, which leaves a missing or stale stamp to a named runner. See § Leaving a task to CI. It is not part of the hash either.
-- `untraceable`: `true` for a task that cannot run enforced: one that runs strace or a debugger itself, since Linux gives a process one tracer, one that cannot do without io_uring, or one that mounts. See § A task that cannot be traced.
 
 Stamps live in `.stamps/<task>.json` and are committed. Each holds the input hash, whether the run was enforced (`enforced`), the date, the result, and a per-file hash manifest so `check` can say which file changed. A build's stamp also holds a hash of its outputs and a manifest of them.
 
@@ -75,7 +74,7 @@ stamp check --require-runner=ci          # main gate: runner ci must have writte
 stamp run                                # run stale tasks enforced, write stamps
 stamp run eval-summaries --force
 stamp run --no-enforce                   # run with no Landlock, and write stamps that say so
-stamp run --require-enforced             # write no stamp from a run that was not enforced, but an untraceable task's
+stamp run --require-enforced             # write no stamp from a run that was not enforced
 stamp discover eval-summaries            # run one task unenforced, list what it read, write no stamp
 stamp audit                              # rerun fresh tasks, fail if a stamp disagrees or is stale or missing
 stamp list
@@ -88,7 +87,7 @@ stamp outputs --nul                      # the paths the fresh tasks' outputs ma
 
 `outputs` prints the paths the `outputs` of each task with a fresh stamp match, among the files git sees, one a line, or ending in a NUL with `--nul`. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task whose stamp is not fresh prints nothing, so a failed build's files are not committed.
 
-A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools` or `outputs` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `result` that is absolute, leads out of the repo or lies under `.git` or `.stamps`, a `scratch` or `outputs` glob that names a path under `.git` or `.stamps`, a `scratch` glob that matches a file git tracks, a task that is not an object, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2. The flags of an earlier version exit 2 and name the one that replaced them: `check --require-traced` is `--require-enforced`, `run --no-trace` is `--no-enforce`, and `run --strict` is `--require-enforced`.
+A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools` or `outputs` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `result` that is absolute, leads out of the repo or lies under `.git` or `.stamps`, a `scratch` or `outputs` glob that names a path under `.git` or `.stamps`, a `scratch` glob that matches a file git tracks, a task that is not an object, a task that still has the `untraceable` key, which is gone, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2. The flags of an earlier version exit 2 and name the one that replaced them: `check --require-traced` is `--require-enforced`, `run --no-trace` is `--no-enforce`, and `run --strict` is `--require-enforced`.
 
 The script carries a format version that is part of every input hash. It rises only when the hashing or coverage rules change, and then every stamp goes stale once. An update of the script that changes neither leaves stamps fresh.
 
@@ -99,6 +98,8 @@ The script carries a format version that is part of every input hash. It rises o
 2. **Write a first guess at the globs**, then run `stamp discover <task>`. It runs the task with nothing enforced and prints two lists:
    - *Read but not declared*. Add the path to `inputs`, or to `covered` if something hashed pins it. Do not reach for `covered` just to make the list shorter.
    - *Declared but never read* is advice. Narrow the globs to avoid needless reruns. Ignore it for inputs that exist to pin something else, such as a lockfile.
+
+   Where the task's own tooling knows its dependency graph better than a run does, prefer that as a second source. Page tests are the main case: a dev server reads everything, so ask the bundler which modules a page imports. See `references/task-types.md`.
 
    Then `stamp run <task>`. The kernel refuses a read the globs do not declare, and the run ends `REFUSED` with the paths. It refuses a write outside the task's `scratch`, `outputs` and `result` too: the task goes on, and `run` prints the paths under a note. Name them in `scratch`, or in `outputs` where the repo commits them, or have the task write them elsewhere. A run that ends `CHANGED` changed what was there before it ran: § What an enforced task may write says what it may do.
 
@@ -147,7 +148,7 @@ The kernel enforces what a task reads and writes. `run` also compares the tree a
 - A build that reads what it wrote last time reads its own outputs, so that file is no input. Build from the sources alone.
 - `scratch` is part of the task's hash, so changing it makes the stamp stale.
 
-An unenforced run, and a task marked `untraceable`, are held to none of this but the emptying of scratch, since nothing enforces the globs.
+An unenforced run is held to none of this but the emptying of scratch, since nothing enforces the globs.
 
 ## Local stamps versus CI stamps
 
@@ -234,15 +235,7 @@ Landlock is a Linux feature. `run` enforces a task's globs where the kernel has 
 
 ## A task that cannot be traced
 
-Linux lets one tracer trace a process. A task that runs strace or a debugger itself fails under the strace that `run` uses to read the refusals. So does a task that cannot do without io_uring, which `run` turns off. A task that mounts, as one that runs its steps in a sandbox does, fails, since an enforced task may not mount. Give such a task `"untraceable": true`, and only such a task.
-
-- `run` runs it unenforced on every platform, with and without `--require-enforced`, and its stamp says `"untraceable": true` beside `"enforced": false`.
-- `check --require-enforced` takes that stamp, and `check` marks it `UNTRACEABLE` so a reader sees which stamps nothing enforced. The key is part of the hash, so taking it out makes the stamp stale.
-- A task without the key is unchanged: a stamp written with `--no-enforce` is still refused by `check --require-enforced`, except that of a deferred task where no runner is named. See § Leaving a task to CI.
-
-What it gives up: nothing holds the task to its globs, so a file the globs miss can change without making the stamp stale. Give such a task whole folders as `inputs`, not a guess at single files.
-
-Where the task's own tooling knows its dependency graph better than a run does, prefer that as a second source. Page tests are the main case: a dev server reads everything, so ask the bundler which modules a page imports. See `references/task-types.md`.
+The `untraceable` key is gone: a config that still has it exits 2 and names the task. A task that cannot run enforced, as one that needs `sudo`, runs a debugger or strace itself, mounts, or writes the repo's own `.git`, is not a stamped task, and runs as an ordinary CI step.
 
 ## What enforcement does not see
 

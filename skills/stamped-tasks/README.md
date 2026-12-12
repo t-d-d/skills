@@ -28,8 +28,8 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## Fitting it to a repo
 
-- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `count-steps.mjs`, `refusals.mjs`, `landlock.mjs` and `landlock.py`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. The tests are split over ten files so that none takes long alone, and `node --test` runs the files side by side.
+- Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `refusals.mjs`, `landlock.mjs` and `landlock.py`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
+- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. The tests are split over nine files so that none takes long alone, and `node --test` runs the files side by side.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -74,7 +74,7 @@ A copy with `stamp.test.mjs` and no `stamp.helpers.mjs` is from before the scrip
 
 - Delete `stamp.test.mjs`. Its cases are now in the `stamp*.test.mjs` files, and no file of that name is left, so a command that still names it fails rather than run part of the tests.
 - Change the test command to run `stamp*.test.mjs` in the skill's folder, in place of `stamp.test.mjs`. A command whose glob already takes in the folder's `*.test.mjs` files and leaves out `trace.property.test.mjs` needs no change.
-- Copy `stamp.helpers.mjs` and `count-steps.mjs` with the tests. The tests import them.
+- Copy `stamp.helpers.mjs` with the tests. The tests import it.
 - Two tests of how long a trace takes to read now count steps in place of timing them, so they no longer fail by chance on a busy machine: "the steps to read a trace keep step with its length where many processes rename", and the property test's case of 8,000 renames. Each passes where four times the trace takes under 4.4 times the steps. The first used to pass where twice the trace took under three times as long.
 
 ## Updating a copy made before format 11
@@ -135,6 +135,18 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
 
 ## Changes
+
+### 2026-12-12: the trace reader and the `untraceable` key are gone
+
+**What changed.** The strace trace reader, which `run` stopped calling once it enforced each task's globs, is deleted with its tests. The `untraceable` task key goes with it: a config that has the key exits 2, names the task, and says that a task that cannot run enforced is not a stamped task. A stamp no longer has an `untraceable` field, and `check` no longer prints `UNTRACEABLE`.
+
+**What a copy does.**
+
+1. Delete `stamp.parser.test.mjs`, `count-steps.mjs` and `trace.property.test.mjs` from the copy, where they are still there.
+2. Drop any test command or stamped task that names one of those files.
+3. Delete the `untraceable` key from each task in `stamp.config.json` that has it, and move each such task out of `stamp.config.json` to an ordinary CI step.
+
+**What to expect.** No stamp goes stale: the format version did not rise. While a task in `stamp.config.json` still has the `untraceable` key, every command exits 2.
 
 ### 2026-12-12: run enforces each task's globs (format 12)
 
