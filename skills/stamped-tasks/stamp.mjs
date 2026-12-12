@@ -1936,10 +1936,11 @@ export function verdict(task, st, { runner, requireTraced, requireRunner }) {
 // ---------- running a task, and what run makes of it ----------
 //
 // After `plan` says to run a task, gatherRun runs it and finds the facts, judgeRun decides the
-// outcome from them, and render gives the lines `run` prints. After a run, the first of these
-// that applies decides the outcome: BLOCKED, UNLISTED, FAILED, UNTRACED, refused (UNFOLLOWED or
-// CHANGED), UNSTABLE, CHANGED (differs), UNCOVERED, DIFFERS (only when confirming), NO OUTPUT,
-// else STAMPED. Neither judgeRun nor render reads a file, the process or the env.
+// outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
+// runs. After a run, the first of these that applies decides the outcome: UNLISTED, FAILED,
+// UNTRACED, refused (UNFOLLOWED or CHANGED), UNSTABLE, CHANGED (differs), UNCOVERED, DIFFERS
+// (only when confirming), NO OUTPUT, else STAMPED. Neither judgeRun nor render reads a file,
+// the process or the env.
 
 function execute(root, task, { trace }) {
   const started = Date.now();
@@ -2419,11 +2420,15 @@ function cli(root, argv, { runner }) {
       }
       const today = new Date().toISOString().slice(0, 10);
       const result = judgeRun(facts, { name, task, strict, confirm, runner, today, before });
+      // The coverage lists print before the stamp is written, and the outcome's line after it.
+      const lines = render(result);
+      const shown = result.coverage.flatMap(listLines).length;
+      for (const line of lines.slice(0, shown)) console.log(line);
       if (result.stamp) {
         fs.mkdirSync(stampsDir, { recursive: true });
         fs.writeFileSync(stampPath(name), `${JSON.stringify(result.stamp, null, 2)}\n`);
       }
-      for (const line of render(result)) console.log(line);
+      for (const line of lines.slice(shown)) console.log(line);
       return result.code === 'STAMPED';
     };
 

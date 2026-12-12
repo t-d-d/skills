@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { lib } from './stamp.helpers.mjs';
 
 // judgeRun and render: what run makes of a task it ran, and the lines it prints. Each case
-// builds the facts of a run by hand: what gathering the run found. After a run, the first of
-// these that applies decides the outcome: BLOCKED, UNLISTED, FAILED, UNTRACED, refused
-// (UNFOLLOWED or CHANGED), UNSTABLE, CHANGED (differs), UNCOVERED, DIFFERS (only when
-// confirming), NO OUTPUT, else STAMPED.
+// builds the facts of a run by hand: what gathering the run found. BLOCKED stops the task
+// before it runs, and wins over any other. After a run, the first of these that applies
+// decides the outcome: UNLISTED, FAILED, UNTRACED, refused (UNFOLLOWED or CHANGED), UNSTABLE,
+// CHANGED (differs), UNCOVERED, DIFFERS (only when confirming), NO OUTPUT, else STAMPED.
 
 const { judgeRun, render, buildTask, FORMAT } = await lib();
 

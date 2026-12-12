@@ -291,7 +291,7 @@ export function readDiscovery(lines, root) {
   return sorted(files);
 }
 
-/** A list as stamp.mjs's printList prints it: at most `max` items, then how many more. */
+/** A list as stamp.mjs's listLines gives it: at most `max` items, then how many more. */
 const list = (label, items, max = 15) => (items.length === 0 ? [] : [
   `    ${label} (${items.length}):`,
   ...items.slice(0, max).map((i) => `      ${i}`),
