@@ -49,13 +49,13 @@ Coverage is re-verified on every full run, and a full run happens when the input
 ```
 
 - `inputs`: globs of repo files that are hashed. `!` excludes. Only tracked or untracked-not-ignored files count, so a git-ignored file can never be an input. A file is hashed by its bytes and by its executable bit, so a `chmod -x` makes the stamp stale. Where `core.fileMode` is false, as git sets it on Windows, the bit is the one git records. A file whose name holds a newline, or is not UTF-8, is hashed as any other. A submodule is an input by its folder's name, as `"lib"`, and is hashed by the commit it is at and by what `git status` shows changed in it. One not checked out is hashed by the commit git records, and one checked out at that commit with nothing changed hashes the same. A submodule inside it counts by its commit and its status line alone. A glob such as `lib/**` matches nothing to hash in it, so name its files in `covered`, as `"covered": ["lib/**"]`.
-- Globs in `inputs`, `covered`, `scratch` and `outputs`: only `*`, `**`, `?`, a trailing `/` and a leading `!` are special. `*` and `?` stay within one folder, `**` crosses folders, and a trailing `/` takes everything under the folder. Braces and brackets match themselves, so `src/{a,b}.js` names one file with braces in its name. `*` matches a name that starts with a dot.
+- Globs in `inputs`, `covered`, `scratch` and `outputs`: only `*`, `**`, `?`, a trailing `/` and a leading `!` are special, and `scratch` and `outputs` take only `P/**` and paths with no wildcard. `*` and `?` stay within one folder, `**` crosses folders, and a trailing `/` takes everything under the folder. Braces and brackets match themselves, so `src/{a,b}.js` names one file with braces in its name. `*` matches a name that starts with a dot.
 - `covered`: files the task may read without being hashed, because a hashed input already pins them. `node_modules/**` pinned by the lockfile is the standard case. Anything listed here without a pinning input is a hole, so say what pins it when you add one.
-- `scratch`: globs of files the task may make, rewrite, remove and rename, such as a report or a build folder. `run` empties them before the task runs, so name only what the task makes, and never a file git tracks. `!` excludes. Keep them out of `inputs`. See § What an enforced task may write.
+- `scratch`: globs of files the task may make, rewrite, remove and rename, such as a report or a build folder. `run` empties them before the task runs, so name only what the task makes, and never a file git tracks. Each is `P/**` or a file's name, as § Naming scratch and outputs says. Keep them out of `inputs`. See § What an enforced task may write.
 - `env`: variable names whose values affect the result. Values are hashed, never stored.
 - `tools`: commands whose output pins a version (`node --version`, `npx playwright --version`). The hash covers what each prints on stdout and on stderr, and its exit status, so `java -version`, which prints on stderr, pins too. A tool must print the same on each call: one whose stderr holds a process id or a first-run notice ends its task `UNSTABLE`. A tool that exits non-zero or cannot be found gives its task no stamp: `run` prints `TOOL` with the task, the tool and the first line of its error, does not run the task, and exits 1. `check` reads a stamp whose tool now fails as stale, and names the tool in the drift.
 - `result`: optional file the task writes (scores, counts). It is copied into the stamp so drift shows up in the git diff. Exclude it from `inputs`. `run` makes it empty before the task runs, so a result in the stamp is always one this run wrote. The task may write it, and read it back, without naming it in `scratch`. It may write it in place only: to have the task rename a file over it, put it under a scratch folder, as `"result": "out/result.json"` with `"scratch": ["out/**"]`.
-- `outputs`: globs of the files a build writes that the repo commits. See § Outputs.
+- `outputs`: globs of the files a build writes that the repo commits. Each is `P/**` or a file's name, as `scratch` is. See § Outputs.
 
 A stamp holds the input hash, whether the run was enforced (`enforced`), the date, the result, and a per-file hash manifest so `check` can say which file changed. § Where stamps live says where it is kept.
 
@@ -64,12 +64,25 @@ A stamp holds the input hash, whether the run was enforced (`enforced`), the dat
 `outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So outputs that differ by machine, such as screenshots, cannot be stamped. A task that reads another task's outputs lists them as inputs and comes after it in the config.
 
 - `run --write` stamps a task with `outputs` only where each file they match is the one the last commit holds: none changed, none added, none missing. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
-
-- A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale. `!` excludes.
+- A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale.
 - Keep them out of `.gitignore`. A task whose `outputs` match no file git sees gets no stamp.
 - Two tasks' `outputs` may not match one file: `run` and `check` exit 2 and name both tasks and the file.
 - The task may write them as it may its `scratch`, and `run` never removes or moves one.
 - `stamp outputs` prints the paths the `outputs` of each task fresh in `.stamps` match, one a line, or ending in a NUL with `--nul`. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task not fresh there prints nothing, so a failed build's files are not committed.
+
+## Stamping an eval
+
+An eval's verdict is stamped. Its scores are recorded, not compared. The command exits 0 only when the scores clear its pass mark, so set the mark where the eval clears it every time. It writes its scores to the `result` file, and `stamp` copies them into the stamp: the scores and the pass are one file in one commit, and a change in them shows in the diff. Do not list a report under `outputs`, since its bytes differ on each run. The model's API key reaches the task from the environment and is never listed in `env`. List there what picks the model. `audit` reruns the eval nightly, prints scores that differ from the stamped ones, and fails only if the eval fails.
+
+```json
+"eval-summaries": {
+  "run": "npm run eval:summaries",
+  "inputs": ["evals/summaries/**", "src/prompts/**", "!evals/summaries/result.json", "!evals/summaries/report/**"],
+  "scratch": ["evals/summaries/report/**"],
+  "result": "evals/summaries/result.json",
+  "env": ["EVAL_MODEL"]
+}
+```
 
 ## Commands
 
@@ -92,7 +105,7 @@ stamp outputs --nul                      # the paths the outputs of the tasks fr
 
 `discover` runs one task with no Landlock under strace and writes no stamp. It empties the task's scratch first, as `run` does, then lists the files the task read that its globs do not declare, and those they declare that it never read. It exits with the task's exit status. It takes exactly one task name and no flag, and exits 2 otherwise, or where strace is missing.
 
-A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools` or `outputs` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `result` that is absolute, leads out of the repo or lies under `.git` or `.stamps`, a `scratch` or `outputs` glob that names a path under `.git` or `.stamps`, a `scratch` glob that matches a file git tracks, a task that is not an object, a task that still has the `untraceable` key, which is gone, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2.
+A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools` or `outputs` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `result` that is absolute, leads out of the repo or lies under `.git` or `.stamps`, a `scratch` or `outputs` glob that names a path under `.git` or `.stamps`, or that is not `P/**` or a path with no wildcard, a `scratch` glob that matches a file git tracks, a task that is not an object, a task that still has the `untraceable` key, which is gone, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2.
 
 What is gone exits 2 and says so: the task keys `ci` and `local`, `check --require-runner` and `--require-author`, and the enforcement flags `--require-enforced`, `--no-enforce`, `--require-traced`, `--strict` and `--no-trace`. `STAMP_RUNNER` is ignored, and a stamp's `runner` field is read as if it were not there.
 
@@ -124,7 +137,7 @@ The script carries a format version that is part of every input hash. It rises o
 
 An enforced task may read the files its `inputs` and `covered` globs match, and its `scratch`, `outputs` and `result`. It may write only these:
 
-- Files its `scratch` and `outputs` globs match. Under a folder a `P/**` glob names, it may make, rewrite, remove and rename files and folders. A file a glob names with no wildcard it may write in place.
+- Files its `scratch` and `outputs` globs match. Under a folder a `P/**` glob names, it may make, rewrite, remove and rename files and folders. A file named with no wildcard it may write in place.
 - Its `result` file, in place.
 - Anything outside the repo, but a new entry directly in a folder above the repo.
 
@@ -134,7 +147,7 @@ The kernel refuses any other write. A refused write alone does not stop a stamp:
 
 Before the task runs, `run` sets up what it may write:
 
-- It empties the task's scratch: it removes every file a `scratch` glob matches, links as links, and every folder under a `P/**` folder this leaves empty. `P` itself stays, or is made. A file a `!` pattern leaves out stays. So a read under scratch is a read of what this run wrote, and needs no `covered` glob. `discover`, `audit` and an unenforced run do the same, so a task behaves alike in each.
+- It empties the task's scratch: it removes every file a `scratch` glob matches, links as links, and every folder under a `P/**` folder this leaves empty. `P` itself stays, or is made. So a read under scratch is a read of what this run wrote, and needs no `covered` glob. `discover`, `audit` and an unenforced run do the same, so a task behaves alike in each.
 - It makes the `result` file empty, and makes empty each missing file a `scratch` or `outputs` glob names with no wildcard. After the run it removes each it made that the task left empty.
 - It leaves outputs alone. `run` never removes or moves a file under `outputs`, before or after a task.
 
@@ -146,8 +159,7 @@ The kernel enforces what a task reads and writes. `run` also compares the tree a
 
 ### Naming scratch and outputs
 
-- Name a folder as `P/**`, or each file by its name. The kernel grants a whole folder only for a `P/**` glob. For a glob with a wildcard of another form, such as `logs/*.log` or `docs/*.html`, it grants only the files there when the run starts. So a scratch glob of that form matches nothing once `run` has emptied it, and an `outputs` glob of that form lets a build rewrite its outputs but not make a new one.
-- A `!` pattern that could name a path under `P` takes the whole-folder grant from `P`, in `scratch` and `outputs` alike, so the task may write only the files there when the run starts. Keep `!` patterns out of a folder the task makes files in.
+- Name a folder as `P/**`, or a file by its name. Any other glob, and any `!` pattern, exits 2: the kernel grants a folder whole or not at all. Generated files that share a folder with files you write by hand go in a folder of their own.
 - A task may empty a scratch or output folder, and may not remove it. Where it tries, `run` prints `<task>: the task tried to remove or rename the folder dist, which its "outputs" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf dist" to "find dist -mindepth 1 -delete".` So a build that clears its output folder first does it as `find dist -mindepth 1 -delete`.
 - A file a glob names with no wildcard, and the `result` file, may be written or emptied in place, and not removed, or replaced by a rename. Where the task tries, `run` names the file and says to put it in a folder the task owns. Where such a file is missing, `run` makes it empty, dated long ago so a make-style build still builds it, and removes it after where the task left it empty. A tool that will not write over a file, as one that makes it with `O_EXCL` or `ln -s` does, fails on it, and an output meant to be empty is removed. Name such a file's folder as `P/**` instead.
 - A task may make a folder or a file outside the repo, but not directly in a folder above the repo. Where it tries, `run` names the path. For a folder it prints the `mkdir -p` line to run before `stamp run`.

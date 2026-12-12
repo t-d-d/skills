@@ -146,9 +146,12 @@ export function buildTask(name, t) {
     die(`task "${name}": "result" must be a path to a file in the repo, outside .git and .stamps, not ${JSON.stringify(t.result)}`);
   }
   const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
-  // An enforced task may not write under .git or .stamps, so no glob may say it does.
   for (const key of ['scratch', 'outputs']) {
-    const bad = globs[key].find((g) => !g.startsWith('!') && ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
+    // The kernel grants a folder whole or not at all, so an entry names one as P/**, or a file.
+    const odd = globs[key].findIndex((g) => g.startsWith('!') || (hasWildcard(g) && !(g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))));
+    if (odd !== -1) die(`task "${name}": "${key}" entry ${JSON.stringify(t[key][odd])}: scratch and outputs name a whole folder as P/** or a file by its name, since the kernel grants a folder whole or not at all`);
+    // An enforced task may not write under .git or .stamps, so no glob may say it does.
+    const bad = globs[key].find((g) => ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
     if (bad !== undefined) die(`task "${name}": "${key}" may not name a path under .git or .stamps, as ${JSON.stringify(bad)} does`);
   }
   return {
@@ -713,8 +716,8 @@ function refuseTrackedScratch(root, tasks) {
 
 /**
  * Removes every file the task's "scratch" globs match, links as links, then every folder under
- * a `P/**` folder that this leaves empty. P itself stays, or is made. A file a "!" pattern
- * leaves out stays. Nothing under .git or .stamps is touched, and no link is followed.
+ * a `P/**` folder that this leaves empty. P itself stays, or is made. Nothing under .git or
+ * .stamps is touched, and no link is followed.
  */
 export function emptyScratch(root, task) {
   if (!task.scratch.length) return;
@@ -737,7 +740,7 @@ export function emptyScratch(root, task) {
       }
       for (const name of names) {
         const child = rel ? `${rel}/${name}` : name;
-        // A nested repo's git folder is never scratch, whatever a glob such as **/logs/** matches.
+        // A nested repo's git folder is never scratch, though a glob such as vendor/** matches it.
         if (!ALWAYS_IGNORED(child) && name !== '.git') remove(child);
       }
     } else if (task.isScratch(rel)) {
