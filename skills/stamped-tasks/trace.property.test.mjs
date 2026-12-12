@@ -80,6 +80,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { countSteps } from './count-steps.mjs';
+import { SWAP, canSwap, findTrue, git, initRepo, step } from './stamp.helpers.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const HERE = path.dirname(SELF);
@@ -93,19 +94,7 @@ const FILES = ['a.txt', 'b) = -1.txt', 'src/c.txt', 'src/d) = -2/d.txt', 'shared
 // so only the exec shows the read. It holds no token: a run that ends well ran the file its
 // inode names.
 const TOOL = 'bin/tool';
-const TRUE = ['/bin/true', '/usr/bin/true'].find((f) => {
-  if (!fs.existsSync(f)) return false;
-  // It has to run under another name, which a multi-call binary such as busybox does not.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-tool-'));
-  try {
-    fs.copyFileSync(f, path.join(dir, 'tool'));
-    return spawnSync(path.join(dir, 'tool')).status === 0;
-  } catch {
-    return false;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+const TRUE = findTrue();
 // The task's scratch: a folder git ignores, which the config names under "scratch".
 const SCRATCH = 'tmp';
 const under = (rel) => rel === SCRATCH || rel.startsWith(`${SCRATCH}/`);
@@ -130,10 +119,12 @@ const STORE = { h1: 'b) = -1.txt', h2: 'tmp/t1' };
 // The one input. No step touches it, nor `.gitignore` or the config.
 const INPUT = 'keep.txt';
 
-const git = (cwd, args, env = {}) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }).trim();
-
-/** Makes the scratch repo in `base`/repo, and the folder outside it, `base`/out, on the same filesystem. */
+/**
+ * Makes the scratch repo in `base`/repo, and the folder outside it, `base`/out, on the same
+ * filesystem. It is not the helpers' makeRepo: this repo sits at a given place beside a folder
+ * outside it, and holds tokens, links, second names and a second branch that makeRepo has no
+ * part in. Both start the repo with initRepo.
+ */
 function makeRepo(base, script) {
   const repo = path.join(base, 'repo');
   fs.mkdirSync(path.join(base, 'out'), { recursive: true });
@@ -152,27 +143,24 @@ function makeRepo(base, script) {
   for (const [name, file] of Object.entries(STORE)) fs.linkSync(path.join(repo, file), path.join(base, 'out', name));
   const run = `${JSON.stringify(process.execPath)} ${JSON.stringify(SELF)} --driver ${JSON.stringify(script)}`;
   put('stamp.config.json', `${JSON.stringify({ tasks: { t: { run, inputs: [INPUT], scratch: [`${SCRATCH}/**`] } } }, null, 2)}\n`);
-  git(repo, ['init', '-q', '-b', 'main']);
-  git(repo, ['config', 'commit.gpgsign', 'false']);
-  git(repo, ['config', 'user.name', 'someone']);
-  git(repo, ['config', 'user.email', 'someone@example.com']);
-  git(repo, ['add', '-A']);
-  git(repo, ['commit', '-q', '-m', 'start']);
+  initRepo(repo);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'start');
   // A branch `other` where a.txt holds bytes of its own, made without touching the work tree.
   const index = path.join(base, 'other.index');
   const env = { GIT_INDEX_FILE: index };
-  git(repo, ['read-tree', 'HEAD'], env);
-  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: '@@OTHER:a.txt@@\n', encoding: 'utf8' }).trim();
-  git(repo, ['update-index', '--cacheinfo', `100644,${blob},a.txt`], env);
-  const tree = git(repo, ['write-tree'], env);
-  const commit = git(repo, ['commit-tree', tree, '-p', 'HEAD', '-m', 'other']);
-  git(repo, ['update-ref', 'refs/heads/other', commit]);
+  git(repo, 'read-tree', 'HEAD', { env });
+  const blob = git(repo, 'hash-object', '-w', '--stdin', { input: '@@OTHER:a.txt@@\n' });
+  git(repo, 'update-index', '--cacheinfo', `100644,${blob},a.txt`, { env });
+  const tree = git(repo, 'write-tree', { env });
+  const commit = git(repo, 'commit-tree', tree, '-p', 'HEAD', '-m', 'other');
+  git(repo, 'update-ref', 'refs/heads/other', commit);
   // Every file's times go back an hour, and the index is refreshed after, so git finds the
   // tree clean by its times alone and reads no file it need not read.
   const past = new Date(Date.now() - 3600_000);
   for (const f of [...FILES, TOOL, INPUT, '.gitignore', 'stamp.config.json']) fs.utimesSync(path.join(repo, f), past, past);
   for (const l of Object.keys(LINKS)) fs.lutimesSync(path.join(repo, l), past, past);
-  git(repo, ['update-index', '-q', '--refresh']);
+  git(repo, 'update-index', '-q', '--refresh');
   return repo;
 }
 
@@ -363,27 +351,6 @@ export const show = (s) => {
 };
 
 // ---------- the driver, which runs as the task ----------
-
-// Swaps two names in one step, as no Node call can. It needs python3 with ctypes, and a libc
-// with renameat2. 2 is RENAME_EXCHANGE.
-const SWAP = 'import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)';
-
-/** Whether SWAP swaps two names here: it swaps two files in a scratch folder and reads them back. */
-function canSwap() {
-  let dir;
-  try {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-property-swap-'));
-    const [a, b] = ['a', 'b'].map((n) => path.join(dir, n));
-    fs.writeFileSync(a, 'a');
-    fs.writeFileSync(b, 'b');
-    if (spawnSync('python3', ['-I', '-c', SWAP, a, b], { stdio: 'ignore', timeout: 10000 }).status !== 0) return false;
-    return fs.readFileSync(a, 'utf8') === 'b' && fs.readFileSync(b, 'utf8') === 'a';
-  } catch {
-    return false;
-  } finally {
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 function driver(scriptFile) {
   const { steps, repo, out, originals, result } = JSON.parse(fs.readFileSync(scriptFile, 'utf8'));
@@ -811,9 +778,9 @@ function copyRepo(base, tasks) {
   fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
   const configure = (t) => fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks: t }, null, 2));
   configure(tasks);
-  git(repo, ['init', '-q', '-b', 'main']);
-  git(repo, ['add', '-A']);
-  git(repo, ['-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start']);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start');
   return { repo, skill, configure };
 }
 
@@ -827,28 +794,6 @@ function toolDir(base, names) {
     if (found) fs.symlinkSync(found, path.join(bin, n));
   }
   return bin;
-}
-
-/** The script of the workflow step with this name, `run: <command>` or `run: |`, read without a YAML parser. */
-function workflowStep(text, name) {
-  const lines = text.split('\n');
-  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
-  if (at < 0) throw new Error(`the workflow has no step named "${name}"`);
-  const indent = lines[at].indexOf('-') + 2;
-  let runAt = -1;
-  for (let i = at + 1; i < lines.length && runAt < 0; i++) {
-    if (lines[i].trim().startsWith('- ')) break;
-    const one = lines[i].slice(indent).match(/^run: (?!\|$)(.+)$/);
-    if (one) return one[1];
-    if (lines[i].slice(indent) === 'run: |') runAt = i;
-  }
-  if (runAt < 0) throw new Error(`the step "${name}" has no run: script`);
-  const body = [];
-  for (const l of lines.slice(runAt + 1)) {
-    if (l.trim() && l.search(/\S/) <= indent) break;
-    body.push(l.slice(indent + 2));
-  }
-  return body.join('\n');
 }
 
 /** Runs `steps` as a task in a new scratch repo. Returns what was wrong, or null, and the run's output. */
@@ -866,7 +811,7 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
       originals[fs.statSync(path.join(repo, f)).ino] = f;
     }
     fs.writeFileSync(scriptFile, JSON.stringify({ steps, repo, out: path.join(base, 'out'), originals, result }));
-    const seen = () => git(repo, ['ls-files', '-co', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+    const seen = () => git(repo, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean);
     const seenBefore = new Set(seen());
     // The run's standard input is the file a step reads it from, where one does.
     const input = steps.find((s) => s.op === 'stdin')?.p;
@@ -1318,16 +1263,16 @@ async function cases() {
           configure(tasks);
           const output = path.join(base, 'github-output');
           const workflow = fs.readFileSync(path.join(skill, 'assets/github-workflow.yml'), 'utf8');
-          const step = (stepName) =>
-            exec('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', workflowStep(workflow, stepName)], {
+          const runWorkflowStep = (stepName) =>
+            exec('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step(stepName, workflow)], {
               cwd: repo,
               env: { ...env, STAMP: '.claude/skills/stamped-tasks/stamp.mjs', STAMP_RUNNER: 'ci', GITHUB_OUTPUT: output },
             });
-          const run = await step('Run stale tasks');
+          const run = await runWorkflowStep('Run stale tasks');
           assert.equal(run.status, 0, run.out);
           assert.equal(fs.readFileSync(output, 'utf8'), 'status=0\n', run.out);
           assert.match(run.out, /STAMPED .*untraced, as its config says it cannot be traced/);
-          const check = await step('Verify');
+          const check = await runWorkflowStep('Verify');
           assert.equal(check.status, 0, check.out);
           assert.match(check.out, /UNTRACEABLE/);
         } finally {

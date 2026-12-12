@@ -1,4 +1,3 @@
-import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -18,25 +17,39 @@ export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'stamp.mjs')
 // Loaded lazily so a missing script fails each case with its own message.
 export const lib = () => import(SCRIPT);
 
-// Every temporary folder a case makes, removed when the run ends.
+// Every temporary folder a case makes, removed when the process exits. The cleanup is set up
+// by the first call, not as this file loads: trace.property.test.mjs imports this file and
+// also runs as a plain script, the task's driver, and a hook from node:test registered at
+// load would turn that script into a test run that prints a report. An after() hook would
+// also belong to whichever test made the first folder, so the cleanup waits for the exit.
 export const temps = [];
 export const tempDir = (prefix) => {
+  if (!temps.length) process.once('exit', () => {
+    for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+  });
   const dir = mkdtempSync(join(tmpdir(), prefix));
   temps.push(dir);
   return dir;
 };
-after(() => {
-  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
-});
 
 // The machine's git config can turn on commit signing, and a signer that is
 // missing or refuses would fail every commit. Each repo here turns it off.
 export const NO_SIGN = ['-c', 'commit.gpgsign=false'];
 
+/** Runs git in `cwd` and gives its output. A last argument that is an object sets `env`, added to this process's, and `input`. */
 export const git = (cwd, ...args) => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf-8' });
+  const { env, input } = typeof args.at(-1) === 'object' ? args.pop() : {};
+  const r = spawnSync('git', args, { cwd, encoding: 'utf-8', input, env: env && { ...process.env, ...env } });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
+};
+
+/** Makes `repo` a git repo on main, with commit signing off and a committer named. */
+export const initRepo = (repo) => {
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  git(repo, 'config', 'user.name', 'someone');
+  git(repo, 'config', 'user.email', 'someone@example.com');
 };
 
 export const write = (repo, path, text) => {
@@ -49,10 +62,7 @@ export const config = (repo, tasks) => write(repo, 'stamp.config.json', JSON.str
 /** A repo with two source files and the given tasks, committed. */
 export function makeRepo(tasks, files = {}) {
   const repo = tempDir('stamped-');
-  git(repo, 'init', '-q', '-b', 'main');
-  git(repo, 'config', 'commit.gpgsign', 'false');
-  git(repo, 'config', 'user.name', 'someone');
-  git(repo, 'config', 'user.email', 'someone@example.com');
+  initRepo(repo);
   for (const [path, text] of Object.entries({ 'src/a.txt': 'a\n', 'src/b.txt': 'b\n', ...files })) write(repo, path, text);
   config(repo, tasks);
   git(repo, 'add', '-A');
@@ -100,18 +110,20 @@ export const BUILD = { run: 'mkdir -p out && tr a-z A-Z < src/a.txt > out/a.txt'
 export const WORKFLOW = join(dirname(SCRIPT), 'assets', 'github-workflow.yml');
 export const workflowText = () => readFileSync(WORKFLOW, 'utf-8');
 
-/** The `run: |` script of the step with this name, read without a YAML parser. */
-export const step = (name) => {
-  const lines = workflowText().split('\n');
+/** The script of the workflow step with this name, `run: <command>` or `run: |`, read without a YAML parser. */
+export const step = (name, text = workflowText()) => {
+  const lines = text.split('\n');
   const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
   assert.ok(at >= 0, `the workflow has no step named "${name}"`);
   const indent = lines[at].indexOf('-') + 2;
   let runAt = -1;
   for (let i = at + 1; i < lines.length && runAt < 0; i++) {
     if (lines[i].trim().startsWith('- ')) break;
+    const one = lines[i].slice(indent).match(/^run: (?!\|$)(.+)$/);
+    if (one) return one[1];
     if (lines[i].slice(indent) === 'run: |') runAt = i;
   }
-  assert.ok(runAt >= 0, `the step "${name}" has no run: | script`);
+  assert.ok(runAt >= 0, `the step "${name}" has no run: script`);
   const body = [];
   for (const l of lines.slice(runAt + 1)) {
     if (l.trim() && l.search(/\S/) <= indent) break;
@@ -153,38 +165,52 @@ export const undeclared = (out) => (out.match(/READ BUT NOT DECLARED[^\n]*\n((?:
 export async function traceNeeds() {
   const { straceAvailable } = await lib().catch(() => ({ straceAvailable: () => false }));
   const skip = existsSync(SCRIPT) && !straceAvailable() ? 'strace is absent or cannot trace here' : false;
-  // A program to copy into a repo: run by its copy's name, only the exec shows a read of it.
-  // It has to run under another name, which a multi-call binary such as busybox does not.
-  const TRUE = ['/bin/true', '/usr/bin/true'].find((f) => {
-    if (!existsSync(f)) return false;
-    const tool = join(tempDir('tool-'), 'tool');
-    copyFileSync(f, tool);
-    return spawnSync(tool).status === 0;
-  });
+  const TRUE = findTrue();
   const noTool = skip || (TRUE ? false : 'no `true` here runs under another name');
   const noPython = skip || (spawnSync('python3', ['-c', '']).status === 0 ? false : 'python3 is absent');
-  // The swap needs ctypes and a libc with renameat2 as well, so try one in a scratch folder.
-  const noSwap =
-    noPython ||
-    (() => {
-      let dir;
-      try {
-        dir = mkdtempSync(join(tmpdir(), 'stamp-swap-'));
-        writeFileSync(join(dir, 'a.txt'), 'a');
-        writeFileSync(join(dir, 'b.txt'), 'b');
-        const r = spawnSync('python3', ['-c', swap], { cwd: dir, stdio: 'ignore', timeout: 10000 });
-        if (r.status === 0 && readFileSync(join(dir, 'a.txt'), 'utf8') === 'b') return false;
-      } catch {
-      } finally {
-        if (dir) rmSync(dir, { recursive: true, force: true });
-      }
-      return 'python3 cannot swap two names here';
-    })();
+  const noSwap = noPython || (canSwap() ? false : 'python3 cannot swap two names here');
   return { skip, TRUE, noTool, noPython, noSwap };
 }
 
-// A python3 line that swaps two names, a.txt and b.txt, in the folder it runs in.
-export const swap = `import ctypes; l=ctypes.CDLL(None, use_errno=True); assert l.renameat2(-100, b'a.txt', -100, b'b.txt', 2) == 0`;
+/**
+ * A `true` to copy into a repo, or undefined: run by its copy's name, only the exec shows a read
+ * of it. It has to run under another name, which a multi-call binary such as busybox does not.
+ */
+export function findTrue() {
+  return ['/bin/true', '/usr/bin/true'].find((f) => {
+    if (!existsSync(f)) return false;
+    const dir = mkdtempSync(join(tmpdir(), 'stamp-tool-'));
+    try {
+      copyFileSync(f, join(dir, 'tool'));
+      return spawnSync(join(dir, 'tool')).status === 0;
+    } catch {
+      return false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+// A python3 program that swaps the two names it is given, in one step, as no Node call can.
+// It needs ctypes and a libc with renameat2, and fails where the swap fails. 2 is RENAME_EXCHANGE.
+export const SWAP = `import ctypes,os,sys;l=ctypes.CDLL(None,use_errno=True);assert l.renameat2(-100,os.fsencode(sys.argv[1]),-100,os.fsencode(sys.argv[2]),2)==0`;
+
+/** Whether SWAP swaps two names here: it swaps two files in a scratch folder and reads them back. */
+export function canSwap() {
+  let dir;
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'stamp-swap-'));
+    const [a, b] = ['a', 'b'].map((n) => join(dir, n));
+    writeFileSync(a, 'a');
+    writeFileSync(b, 'b');
+    if (spawnSync('python3', ['-I', '-c', SWAP, a, b], { stdio: 'ignore', timeout: 10000 }).status !== 0) return false;
+    return readFileSync(a, 'utf8') === 'b' && readFileSync(b, 'utf8') === 'a';
+  } catch {
+    return false;
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // What a run says the task did to something from before the run, such as "renamed config.json".
 export const changed = (out) => out.match(/^CHANGED\s+t: the task (.+), which was there before the run \(\w+\)\. No stamp written\.$/m)?.[1] ?? null;
