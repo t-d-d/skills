@@ -35,30 +35,96 @@ def kernel_abi():
     return abi if abi > 0 else 0
 
 
+report = None
+
+
+def refuse(reason):
+    """Writes the reason to the report, where there is one yet, and exits 125."""
+    if report is not None:
+        try:
+            with open(report, 'w') as f:
+                json.dump({'refused': reason}, f)
+        except OSError as e:
+            print(f'stamp landlock: cannot write the report {report}: {e.strerror}', file=sys.stderr)
+    print(f'stamp landlock: {reason}', file=sys.stderr)
+    sys.exit(125)
+
+
 def main(args):
+    global report
     if args == ['--abi']:
         print(kernel_abi())
         return 0
     max_abi = None
     if args and args[0].startswith('--max-abi='):
-        max_abi = int(args.pop(0)[len('--max-abi='):])
-    if len(args) < 3 or args[1] != '--':
-        print('usage: landlock.py [--max-abi=<n>] <policy.json> -- <argv...> | landlock.py --abi', file=sys.stderr)
-        return 2
-    with open(args[0]) as f:
-        policy = json.load(f)
-    argv = args[2:]
-    root = policy['root']
-
-    def refuse(reason):
         try:
-            with open(policy['report'], 'w') as f:
-                json.dump({'refused': reason}, f)
-        except OSError as e:
-            print(f'stamp landlock: cannot write the report {policy["report"]}: {e.strerror}', file=sys.stderr)
-        print(f'stamp landlock: {reason}', file=sys.stderr)
-        sys.exit(125)
+            max_abi = int(args.pop(0)[len('--max-abi='):])
+        except ValueError:
+            refuse('--max-abi takes a number')
+    if len(args) < 3 or args[1] != '--':
+        refuse('usage: landlock.py [--max-abi=<n>] <policy.json> -- <argv...> | landlock.py --abi')
+    try:
+        with open(args[0]) as f:
+            policy = json.load(f)
+        report = policy['report']
+        root = policy['root']
+        rules = [(r['path'], r['rights']) for r in policy['rules']]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        refuse(f'cannot read the policy {args[0]}: {e}')
+    argv = args[2:]
+    try:
+        apply(root, rules, max_abi)
+    except (OSError, KeyError) as e:
+        refuse(f'cannot apply the policy: {e}')
+    os.chdir(root)
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        print(f'stamp landlock: cannot run {argv[0]}: {e.strerror}', file=sys.stderr)
+        return 127
 
+
+def full(root, p):
+    return p if p.startswith('/') else os.path.normpath(os.path.join(root, p))
+
+
+def check_descriptors(root, rules):
+    """Refuses where descriptor 0, or 1 or 2 open for reading, is a repo file no rule lets the task read.
+
+    A descriptor opened before the ruleset keeps the rights it was opened with, so one of these
+    would read the file unseen. One open for writing alone gives no read, and Landlock refuses a
+    reopen through /proc/self/fd. The check comes before the ruleset is applied, so the report
+    can still be written wherever it is.
+    """
+    readable = [full(root, p) for p, rights in rules
+                if any(n in ('READ_FILE', 'ALL', 'ALL_FILE') for n in rights)]
+
+    def may_read(path):
+        return any(path == r or path.startswith(r.rstrip('/') + '/') for r in readable)
+
+    for fd in (0, 1, 2):
+        try:
+            link = os.readlink(f'/proc/self/fd/{fd}')
+            if not stat.S_ISREG(os.stat(f'/proc/self/fd/{fd}').st_mode):
+                continue
+        except OSError:
+            continue
+        if not link.startswith(root + '/'):
+            continue
+        rel = link[len(root) + 1:]
+        if rel.split('/')[0] in ('.git', '.stamps'):
+            continue
+        if fd != 0:
+            with open(f'/proc/self/fdinfo/{fd}') as f:
+                flags = next(int(line.split()[1], 8) for line in f if line.startswith('flags:'))
+            if flags & os.O_ACCMODE == os.O_WRONLY:
+                continue
+        if not may_read(link):
+            refuse(f'descriptor {fd} reads the undeclared repo file {rel}; run the task with it elsewhere')
+
+
+def apply(root, rules, max_abi):
+    """Restricts this process to the rules, and closes every descriptor from 3 up."""
     abi = kernel_abi()
     if max_abi is not None:
         abi = min(abi, max_abi)
@@ -109,9 +175,10 @@ def main(args):
                 add(os.path.join(cur, name), handled, False)
         cur = os.path.join(cur, part)
 
-    for rule in policy['rules']:
-        p = rule['path'] if rule['path'].startswith('/') else os.path.normpath(os.path.join(root, rule['path']))
-        add(p, rights_of(rule['rights']), True)
+    for p, rights in rules:
+        add(full(root, p), rights_of(rights), True)
+
+    check_descriptors(root, rules)
 
     if libc.prctl(PR_SET_NO_NEW_PRIVS, L(1), L(0), L(0), L(0)) != 0:
         refuse(f'PR_SET_NO_NEW_PRIVS failed: {os.strerror(ctypes.get_errno())}')
@@ -120,49 +187,14 @@ def main(args):
         refuse(f'landlock_restrict_self failed: {os.strerror(ctypes.get_errno())}')
     os.close(rs)
 
-    # A descriptor opened before the ruleset keeps the rights it was opened with. None from 3 up
-    # goes through. Of 0 to 2, one that reads an undeclared repo file stops the run.
+    # A descriptor opened before the ruleset keeps the rights it was opened with, so none from 3
+    # up goes through.
     for fd in sorted(int(n) for n in os.listdir('/proc/self/fd')):
         if fd >= 3:
             try:
                 os.close(fd)
             except OSError:
                 pass  # the listing's own descriptor, closed already
-    readable = [os.path.normpath(r['path'] if r['path'].startswith('/') else os.path.join(root, r['path']))
-                for r in policy['rules'] if rights_of(r['rights']) & B['READ_FILE']]
-
-    def may_read(path):
-        return any(path == r or path.startswith(r.rstrip('/') + '/') for r in readable)
-
-    for fd in (0, 1, 2):
-        try:
-            link = os.readlink(f'/proc/self/fd/{fd}')
-        except OSError:
-            continue
-        if not link.startswith(root + '/'):
-            continue
-        rel = link[len(root) + 1:]
-        if rel.split('/')[0] in ('.git', '.stamps'):
-            continue
-        try:
-            if not stat.S_ISREG(os.stat(f'/proc/self/fd/{fd}').st_mode):
-                continue
-        except OSError:
-            continue
-        if fd != 0:
-            with open(f'/proc/self/fdinfo/{fd}') as f:
-                flags = next(int(line.split()[1], 8) for line in f if line.startswith('flags:'))
-            if flags & os.O_ACCMODE == os.O_WRONLY:
-                continue
-        if not may_read(link):
-            refuse(f'descriptor {fd} reads the undeclared repo file {rel}; run the task with it elsewhere')
-
-    os.chdir(root)
-    try:
-        os.execvp(argv[0], argv)
-    except OSError as e:
-        print(f'stamp landlock: cannot run {argv[0]}: {e.strerror}', file=sys.stderr)
-        return 127
 
 
 if __name__ == '__main__':

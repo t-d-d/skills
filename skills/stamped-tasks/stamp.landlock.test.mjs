@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { git, initRepo, tempDir, temps, write } from './stamp.helpers.mjs';
-import { buildPolicy, enforced, landlockAbi } from './landlock.mjs';
+import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
 
 // The Landlock runner: landlock.py, which applies a ruleset and execs a command, and
 // landlock.mjs, which builds the ruleset from a task and the repo's files. Nothing in stamp.mjs
@@ -82,7 +82,7 @@ const printsSecret = (repo, r) => (r.stdout ?? '').includes(SECRET);
  * whether the command got through. The command must leak without Landlock, and must not under
  * it, failing with a refusal the kernel gave.
  */
-function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied = DENIED, control = true } = {}) {
+function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied = DENIED, control = true, task = TASK } = {}) {
   test(`refused: ${name}`, { skip }, (t) => {
     if (control) {
       const open = toyRepo();
@@ -91,7 +91,7 @@ function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied 
       assert.ok(leaked(open, r), `the command does not leak without Landlock either: ${r.stdout} ${r.stderr}`);
     }
     const repo = toyRepo();
-    const r = enforce(repo, cmd(repo));
+    const r = enforce(repo, cmd(repo), { task });
     assert.ok(!leaked(repo, r), `the command leaked under Landlock: ${r.stdout} ${r.stderr}`);
     assert.notEqual(r.status, 0, 'the command exits 0');
     assert.match(r.stderr, denied);
@@ -324,4 +324,56 @@ test('buildPolicy: linked lists an undeclared file with a second name', () => {
   linkSync(join(repo, '.git/HEAD'), join(side, 'head'));
   const { linked } = buildPolicy(repo, TASK, { report: '/nowhere' });
   assert.deepEqual(linked, ['secret/s.txt']);
+});
+
+test('buildPolicy: a result under a covered folder gets a write rule', () => {
+  const repo = toyRepo();
+  write(repo, 'node_modules/res.json', '{}\n');
+  const policy = buildPolicy(repo, { ...TASK, result: 'node_modules/res.json' }, { report: '/nowhere' });
+  assert.deepEqual(policy.rules.find((r) => r.path === 'node_modules/res.json')?.rights, ['ALL_FILE']);
+  assert.ok(policy.rules.some((r) => r.path === 'node_modules'), 'the covered folder keeps its one rule');
+});
+
+test('buildPolicy: a folder glob through a link in the repo gives no folder rule', () => {
+  const repo = toyRepo();
+  write(repo, 'secret/sub/k', 'k\n');
+  symlinkSync('secret', join(repo, 'vendor'));
+  const policy = buildPolicy(repo, { ...TASK, covered: ['vendor/sub/**'], scratch: ['vendor/new/**'] }, { report: '/nowhere' });
+  const paths = pathsOf(policy);
+  assert.ok(!paths.some((p) => p.startsWith('vendor')), JSON.stringify(paths));
+  assert.ok(!existsSync(join(repo, 'secret/new')), 'made a folder through the link');
+});
+
+refused('a read through a link in the repo that a covered folder glob passes', (repo) => {
+  write(repo, 'secret/sub/k', `${SECRET}\n`);
+  symlinkSync('secret', join(repo, 'vendor'));
+  return 'cat vendor/sub/k';
+}, printsSecret, { task: { ...TASK, covered: ['vendor/sub/**'] } });
+
+test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);
+  temps.push(report);
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report })));
+  const fd = openSync(join(repo, 'secret/s.txt'), 'r');
+  try {
+    const [file, ...args] = enforced(policyPath, ['cat']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'], env: env(side) });
+    assert.equal(r.status, 125, r.stderr);
+    assert.match(JSON.parse(readFileSync(report, 'utf8')).refused, /descriptor 0/);
+  } finally {
+    closeSync(fd);
+  }
+});
+
+test('refused to start: a bad --max-abi or a missing policy exits 125 with no traceback', { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+  const side = beside();
+  for (const args of [['--max-abi=x', join(side, 'p.json'), '--', 'true'], [join(side, 'missing.json'), '--', 'true']]) {
+    const r = spawnSync('python3', ['-I', HELPER, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 125, `${args}: ${r.stderr}`);
+    assert.match(r.stderr, /^stamp landlock: /);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+  }
 });

@@ -77,13 +77,26 @@ export function buildPolicy(root0, task, { report }) {
   const isWritableGlob = matcher(writable);
   const isWritable = (f) => isWritableGlob(f) || f === task.result;
 
-  const coveredDirs = wholeFolders(covered).filter((p) => isFolder(path.join(root, p)));
+  // A folder rule lands on the folder a path names, so none goes through a link in the repo,
+  // where it would grant the link's target.
+  const real = (abs) => fs.realpathSync(abs) === abs;
+  const coveredDirs = wholeFolders(covered).filter((p) => isFolder(path.join(root, p)) && real(path.join(root, p)));
   const writableDirs = [];
   for (const p of wholeFolders(writable)) {
     const abs = path.join(root, p);
-    if (!fs.existsSync(abs)) fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
-    if (isFolder(abs)) writableDirs.push(p);
+    let have = abs;
+    while (!fs.lstatSync(have, { throwIfNoEntry: false })) have = path.dirname(have);
+    if (!isFolder(have) || !real(have)) continue;
+    fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
+    writableDirs.push(p);
   }
+  // A covered folder whose one rule only reads, but where a writable glob or the result may name
+  // a file. Its files are walked for those.
+  const prefix = (g) => g.slice(0, g.search(/[*?[]|$/));
+  const mayWrite = (d) => d === task.result || (task.result ?? '').startsWith(`${d}/`)
+    || writable.some((g) => !g.startsWith('!') && (prefix(g).startsWith(`${d}/`) || `${d}/`.startsWith(prefix(g))));
+  const readDirs = coveredDirs.filter((d) => !mayWrite(d));
+  const writeInRead = coveredDirs.filter(mayWrite);
 
   const rules = [{ path: '/', rights: ['READ_DIR'] }];
   for (const d of coveredDirs) rules.push({ path: d, rights: [...READ, 'READ_DIR'] });
@@ -92,12 +105,13 @@ export function buildPolicy(root0, task, { report }) {
   if (fs.existsSync(path.join(root, '.stamps'))) rules.push({ path: '.stamps', rights: ['ALL'] });
 
   const skipped = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/')
-    || under(f, coveredDirs) || under(f, writableDirs);
+    || under(f, readDirs) || under(f, writableDirs);
   const ruled = new Set();
   const grant = (f, ignored) => {
+    const readable = under(f, writeInRead) || (ignored ? isCovered(f) : isDeclared(f) || isCovered(f));
     if (isWritable(f)) rules.push({ path: f, rights: ['ALL_FILE'] });
-    else if (ignored ? isCovered(f) : isDeclared(f) || isCovered(f)) rules.push({ path: f, rights: READ });
-    else return;
+    else if (!readable) return;
+    else if (!under(f, writeInRead)) rules.push({ path: f, rights: READ }); // there, its folder's rule reads it
     ruled.add(f);
   };
 
