@@ -171,7 +171,7 @@ A named runner skips a fresh stamp it wrote itself. A fresh stamp another runner
 - **An untraced stamp.** A run that can trace still reruns a fresh untraced stamp. Where a named runner does that to another runner's stamp, `rebuild` keeps the rerun's outputs, and `trust` and `confirm` are held to `confirm`. So is `--force`.
 - **The key is not part of the hash**, so changing it leaves every stamp fresh. With no runner named it changes nothing. A value other than the three exits 2.
 
-The effect is that a locally written stamp is confirmed or replaced by a CI one the first time the branch goes through the `stamp` job, unless its task says `trust`, and the main gate only accepts stamps whose last commit came from the bot. A `trust` stamp stays as its author committed it, so a repo with a `trust` task drops `--require-author` from the gate on main.
+The effect is that a locally written stamp is confirmed or replaced by a CI one the first time the branch goes through the `stamp` job, unless its task says `trust`, and the main gate only accepts stamps whose last commit came from the bot. A `trust` stamp stays as its author committed it, so a repo with a `trust` task drops `--require-author` from the gate on main. That takes the author check off every task, so make the `stamp` job a required check on pull requests instead, as a repo that squashes does. And since the key is not in the hash, a pull request that sets a task to `trust` keeps its stamp fresh with nothing rerun: review that change as you would a hand-written stamp.
 
 Things to tell the user when wiring this up:
 

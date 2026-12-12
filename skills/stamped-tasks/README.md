@@ -20,7 +20,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## What it needs
 
 - Node 18 or later and git, for the script. It has no other dependency.
-- `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
+- `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run in CI runs the task again. Where the task's outputs come out different there, it fails unless the task says `"ci": "rebuild"`.
 - bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
 - `strace`, python3 with `ctypes` on a libc with `renameat2`, and a `true` at `/bin` or `/usr/bin` that runs under another name, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
@@ -53,9 +53,9 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp another runner wrote, and commits whatever the rerun built. After updating such a copy:
 
 - CI no longer replaces a build's outputs unless the task says `"ci": "rebuild"`. With no key a task is held to `confirm`: CI runs it again, and where an output differs from the stamped one, `run` prints `DIFFERS`, writes no stamp and exits 1. Give a task whose outputs differ between machines, such as screenshots and rendered assets, `"ci": "rebuild"`.
-- A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author committed it. Drop `--require-author` from the workflow's gate job where a task says `trust`.
+- A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author committed it. Drop `--require-author` from the workflow's gate job where a task says `trust`, and make the `stamp` job a required check on pull requests instead.
 - `run` no longer runs a task whose inputs hold outputs of a task that got no stamp in the same run, such as one that failed. It prints `BLOCKED` and exits 1. Before, the later task built on outputs no stamp vouched for and was stamped.
-- No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
+- No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing else changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
 
 ## Updating a copy made before the `scratch` key
 

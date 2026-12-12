@@ -859,6 +859,35 @@ describe('stamp.mjs: what a named runner does with a stamp another runner wrote'
     assert.ok(!existsSync(join(repo, 'gen')));
   });
 
+  test('a task blocked by one that then gets a stamp later in the run is run again', () => {
+    // t needs mid/a.txt, which s writes after it, so t fails in the first round and passes in
+    // the second, writing out/a.txt as it did when it failed. u reads out/a.txt.
+    const repo = makeRepo({
+      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+      t: { run: 'mkdir -p out && echo X > out/a.txt && cat mid/a.txt > /dev/null', inputs: ['mid/**'], outputs: ['out/**'] },
+      s: { run: 'mkdir -p mid && cp src/a.txt mid/a.txt', inputs: ['src/**'], outputs: ['mid/**'] },
+    }, { 'out/a.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.equal(readFileSync(join(repo, 'gen/a.txt'), 'utf-8'), 'X\n');
+  });
+
+  test('a task whose stamp names outputs that a failed task removed is not run', () => {
+    const repo = makeRepo({
+      t: { run: 'rm -rf out && mkdir out && test -e src/go && echo A > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
+      u: { run: 'mkdir -p gen && ls out > gen/list.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    }, { 'src/go': '' });
+    assert.equal(stamp(repo, ['run', '--no-trace']).status, 0);
+    rmSync(join(repo, 'src/go'));
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.equal(readFileSync(join(repo, 'gen/list.txt'), 'utf-8'), 'a.txt\n', 'u did not run');
+  });
+
   test("changing a task's ci value leaves its stamp fresh", () => {
     const repo = stampedLocally('confirm');
     for (const value of ['trust', 'rebuild', undefined]) {

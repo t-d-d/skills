@@ -1814,15 +1814,18 @@ function cli(root, argv) {
         console.log(`fresh    ${name}  (skipped${foreign ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
         return true;
       }
-      // A task that got no stamp in this run may have left outputs no stamp vouches for. A task
-      // whose inputs hold one would build on them, so it does not run.
+      // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
+      // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
+      // does not run. It runs again once the other task gets a stamp.
+      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {})]);
       const left = [...failed].flatMap((other) => {
         const isOutput = matcher(outputGlobs(byName.get(other)));
-        return Object.keys(before.snap.files).filter(isOutput).map((f) => [other, f]);
+        return [...inputs].filter(isOutput).sort().map((f) => [other, f]);
       });
       if (left.length) {
-        const from = [...new Set(left.map(([other]) => other))].join(', ');
-        console.log(`BLOCKED  ${name}: its inputs hold outputs of ${from}, which got no stamp in this run. Not run, and no stamp written.`);
+        const from = [...new Set(left.map(([other]) => other))];
+        blockedBy.set(name, from);
+        console.log(`BLOCKED  ${name}: its inputs hold outputs of ${from.join(', ')}, which got no stamp in this run. Not run, and no stamp written.`);
         printList('inputs', left.map(([, f]) => f));
         return false;
       }
@@ -1911,7 +1914,7 @@ function cli(root, argv) {
         printList('outputs', fileDrift(before.stamp.outputs, after.outputs));
         console.log('    The stamp is as it was and the rerun\'s outputs are in the working tree, so `git diff` shows how they');
         console.log('    differ. Make the build give the same bytes everywhere, or set the task\'s "ci" to "rebuild" where');
-        console.log('    CI should build the outputs that ship.');
+        console.log('    CI should build the outputs that ship. To have CI build them once, remove the stamp from the branch.');
         return false;
       }
       if (after.outputHash !== null && Object.keys(after.outputs).length === 0) {
@@ -1948,6 +1951,7 @@ function cli(root, argv) {
     // call ends its task UNSTABLE in its own run, and is no reason to run it again.
     const byName = new Map(tasks);
     const failed = new Set();
+    const blockedBy = new Map(); // a task that did not run -> the tasks whose outputs it reads
     const ended = new Map(); // a task that ran -> a hash of its input files when it ended
     const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));
     const unsettled = ([name, task]) => ended.has(name) && ended.get(name) !== filesHash(task);
@@ -1966,10 +1970,13 @@ function cli(root, argv) {
       }
       for (const [name, task] of todo) {
         failed.delete(name);
+        blockedBy.delete(name);
         if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.add(name);
         ended.set(name, filesHash(task));
       }
-      todo = tasks.filter(unsettled);
+      // A blocked task runs again once every task it was blocked by has a stamp.
+      const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
+      todo = tasks.filter((t) => unsettled(t) || unblocked(t));
     }
     return failed.size ? 1 : 0;
   };
