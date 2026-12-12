@@ -696,6 +696,7 @@ describe('stamp.mjs: the forms "scratch" and "outputs" take', async () => {
   for (const [key, list, entry] of [
     ['scratch', ['build/**', '!build/vendor/**'], '!build/vendor/**'],
     ['outputs', ['docs/*.html'], 'docs/*.html'],
+    ['outputs', ['./docs/*.html'], './docs/*.html'],
     ['outputs', ['**'], '**'],
     ['scratch', ['*/cache/**'], '*/cache/**'],
   ]) {
