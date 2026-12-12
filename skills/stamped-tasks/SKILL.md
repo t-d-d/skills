@@ -101,7 +101,7 @@ The script carries a format version that is part of every input hash. It rises o
 
    Tasks run in the order `stamp.config.json` lists them. A task that reads what another writes lists those files in its `inputs` and sits after it. Where it sits first, `run` runs it again once the other has written its inputs, and says so. Two tasks that keep changing each other's inputs end `UNSTABLE`, and `run` exits 1. A task that got no stamp in the run may have left outputs that no stamp vouches for, so `run` does not run a task whose inputs hold one. It prints `BLOCKED` with the files, and exits 1.
 
-4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
+4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.ci.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
    - `stamp` on PRs and manual dispatch: runs stale tasks under a trace, commits the stamps onto the same branch with the outputs `stamp outputs` lists, then verifies. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets a traced, trusted run.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check --require-traced`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check --require-traced --require-author=stamp-bot`.
@@ -256,14 +256,14 @@ State these limits to the user when setting the tier up, because they decide wha
 
 ## Changing the script
 
-`stamp.test.mjs`, beside the script, tests it and the example workflow's steps. It needs Node, git and bash, builds its repos in temporary folders, and reaches no network. Run it with `node --test` and the file's path. Write the failing case first, then change the script.
+The `stamp*.test.mjs` files, beside the script, test it and the example workflow's steps. Each file's first lines say which part it tests, and `stamp.helpers.mjs` holds what they share. They need Node, git and bash, build their repos in temporary folders, and reach no network. Run them with `node --test` and their paths. Write the failing case first, then change the script.
 
-`trace.property.test.mjs`, beside it too, makes scripts of file steps from seeds, runs each as a task under a real trace, and checks four things: a task that changed what was there before the run gets no stamp, every file a task read is reported, and nothing else is, and every file it made that git sees is reported, and nothing else is. A fault it finds prints its seed and its steps cut down: copy them into `stamp.test.mjs` as a case. No case in it is marked as expected to fail, so a fault it finds is new. The skill's README says how a repo runs it behind a stamp.
+`trace.property.test.mjs`, beside it too, makes scripts of file steps from seeds, runs each as a task under a real trace, and checks four things: a task that changed what was there before the run gets no stamp, every file a task read is reported, and nothing else is, and every file it made that git sees is reported, and nothing else is. A fault it finds prints its seed and its steps cut down: copy them into `stamp.traced-2.test.mjs` as a case. No case in it is marked as expected to fail, so a fault it finds is new. The skill's README says how a repo runs it behind a stamp.
 
 ## Running it here
 
 Replace each line with this repo's own.
 
 - **Script:** where the repo keeps `stamp.mjs`, such as `.claude/skills/stamped-tasks/stamp.mjs`. The workflow's `STAMP` names the same path.
-- **Test:** the command that runs `stamp.test.mjs`, and whether the repo's own test command includes it.
+- **Test:** the command that runs the `stamp*.test.mjs` files, and whether the repo's own test command includes them.
 - **Workflow:** the file the gates run from, such as `.github/workflows/stamp.yml`, and whether the repo squashes its merges, which decides the gate on main.
