@@ -49,6 +49,7 @@ Coverage is re-verified on every full run, and a full run happens when the input
 ```
 
 - `inputs`: globs of repo files that are hashed. `!` excludes. Only tracked or untracked-not-ignored files count, so a git-ignored file can never be an input.
+- Globs in `inputs`, `covered`, `scratch` and `outputs`: only `*`, `**`, `?`, a trailing `/` and a leading `!` are special. `*` and `?` stay within one folder, `**` crosses folders, and a trailing `/` takes everything under the folder. Braces and brackets match themselves, so `src/{a,b}.js` names one file with braces in its name. `*` matches a name that starts with a dot.
 - `covered`: files the task may read without being hashed, because a hashed input already pins them. `node_modules/**` pinned by the lockfile is the standard case. Anything listed here without a pinning input is a hole, so say what pins it when you add one.
 - `scratch`: globs of files and folders the task may remove, rename and rewrite, such as a report or a build folder left by an earlier run. `!` excludes. Keep them out of `inputs`. See § What a traced task may not change.
 - `env`: variable names whose values affect the result. Values are hashed, never stored.
@@ -283,6 +284,12 @@ State these limits to the user when setting the tier up, because they decide wha
 - **io_uring.** strace does not show a file opened through io_uring. So under the trace a task cannot set one up: the call fails as it does on a kernel without io_uring, and a program falls back to plain calls, as Node and libuv do. A task that cannot do without it fails under the trace. Mark it `untraceable`.
 - **A call that fails at a dangling link outside the repo, where the task then removes the link.** The repo path the link pointed at is not listed as probed.
 - **A file opened read-write**, as SQLite opens a database, is a read where the file was there before the run, and the task's own output where it was not. Name such a file in `scratch`, and in `covered` too, as a read under scratch needs.
+- **Content read through git.** Reads under `.git` are dropped from the trace, so a task that reads a file through git, as `git show HEAD:file`, `git cat-file` and `git archive` do, reads nothing the stamp records. Where the file is not also in `inputs`, a commit that changes it leaves the task fresh. Read the file from the working tree, or give the task an input that changes whenever the content does.
+- **The index refresh.** A task that runs `git diff` in a fresh clone can make git read every tracked file whose index entry it cannot trust, and the run then lists those files as read and ends `UNCOVERED`. Whether it happens depends on how close in time the checkout was to the run. Run `git update-index -q --refresh` before `stamp run`, at least a second after the checkout wrote the files: a refresh in the same second can leave the entries for the task's `git diff` to read again.
+- **A warm cache outside the repo.** A tool that answers from its own cache does not read the files it would have read. `go test` that prints `(cached)` only stats the data files its tests would open, so `run --force` stamps the task with none of them read and no warning. Turn the cache off for the task, as `go test -count=1` does.
+- **A daemon started before the run.** Gradle, nx and turbo can hand work to a daemon that was already running, and the daemon's reads are not traced. Turn the daemon off for the task, with `--no-daemon` or the tool's own switch.
+- **A process the task leaves running.** A traced run waits for every process the task starts, even one it detaches, so `setsid sleep 3 &` makes `run` take 3 seconds. Do not leave a process running past the end of the task.
+- **`.stamps`** is never an input, so a task that reads stamps, for example to summarise them, stays fresh whatever the stamps say. Give it the inputs of the tasks whose stamps it reads, so it runs again when they do.
 - **Untraced runs** are held to none of this: nothing checks what the task changed or what it read.
 - **Nondeterminism.** A flaky pass gets frozen. Only `audit` finds this.
 
