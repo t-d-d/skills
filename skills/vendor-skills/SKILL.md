@@ -36,15 +36,20 @@ A change that only this repo wants goes in the repo's own sections. A change any
 ## Update a copy
 
 1. **Find the copies.** Each `SKILL.md` under `.claude/skills/` with a `credits` block is one.
-2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. A change to the skill's `README.md` may ask for another change in the repo. Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, first take what changed up to its last commit in the old one. Then pin the copy to the commit that added it there, and update from that.
+2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. How to read the skill's `README.md` depends on its change log:
+   - Where the upstream skill's `README.md` has a `## Changes` section, `git diff <commit> HEAD -- <folder>/README.md` shows the entries added since the pin. Apply each entry's "What a copy does", oldest first.
+   - Where that diff adds the `## Changes` heading itself, the copy was pinned before the skill kept a log, and the diff shows every entry. Take only the entries dated on or after the pinned commit's date (`git show -s --format=%cs <commit>`). Of those dated that same day, skip any whose change the copy already holds, judged from its "What changed".
+   - Where the upstream skill has no `## Changes`, read the README's diff for anything it asks of the repo. Skills from other repos may keep no log.
+
+   Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, first take what changed up to its last commit in the old one. Then pin the copy to the commit that added it there, and update from that.
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
-7. **Open a pull request** that lists each copy, the changes it took, and any it left out and why.
+7. **Open a pull request** that lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
 
 ## Send a change upstream
 
 1. **See it work in this repo first.**
-2. **Raise an issue on the repo the first credit names.** Say what the change fixes, and give the diff of the copy against upstream at its pin, without the repo's own sections. Open a pull request there instead only where this repo's rules let a session push to another repo.
+2. **Raise an issue on the repo the first credit names.** Say what the change fixes, and give the diff of the copy against upstream at its pin, without the repo's own sections. Where the upstream skill keeps a `## Changes` section and a copy would notice the change, give the entry's three parts, so the pull request upstream can add it. Open a pull request there instead only where this repo's rules let a session push to another repo.
 3. **When it has merged upstream, update the copy.** The pin moves, and the local difference goes.
