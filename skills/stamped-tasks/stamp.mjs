@@ -200,31 +200,35 @@ function gitRecords(root, args) {
  * where it is, so a name that is not UTF-8 is read where it is. `path` is the text the bytes
  * decode to, as scanTree keys the same name, so a traced read of it matches.
  */
-const repoFiles = (root) =>
-  gitRecords(root, ['ls-files', '-co', '--exclude-standard', '-z']).map((raw) => ({
-    path: raw.toString('utf8'),
-    raw,
-    abs: Buffer.concat([Buffer.from(`${root}/`), raw]),
-  }));
+const repoFiles = (root) => {
+  // git lists a path in conflict once for each stage of it.
+  const seen = new Set();
+  return gitRecords(root, ['ls-files', '-co', '--exclude-standard', '-z'])
+    .filter((raw) => !seen.has(raw.toString('latin1')) && seen.add(raw.toString('latin1')))
+    .map((raw) => ({ path: raw.toString('utf8'), raw, abs: Buffer.concat([Buffer.from(`${root}/`), raw]) }));
+};
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
-/** The submodules git records, as a Map from each one's path to the commit recorded for it. */
-function gitlinks(root) {
+/** What git's index records for each path, as a Map from the path to { mode, object }. */
+function indexEntries(root) {
   const out = new Map();
   for (const rec of gitRecords(root, ['ls-files', '-s', '-z'])) {
     const tab = rec.indexOf(9);
-    const [mode, commit] = rec.subarray(0, tab).toString('utf8').split(' ');
-    if (mode === '160000') out.set(rec.subarray(tab + 1).toString('utf8'), commit);
+    const [mode, object] = rec.subarray(0, tab).toString('utf8').split(' ');
+    out.set(rec.subarray(tab + 1).toString('utf8'), { mode, object });
   }
   return out;
 }
 
-// A file is hashed by its bytes and by whether its owner may run it, as git records it. A file
-// that cannot be run keeps the hash of its bytes alone.
-function hashFile(abs, st) {
+/** Whether git reads a file's executable bit from the disk, as it does unless core.fileMode is false. */
+const fileModeOn = (root) => spawnSync('git', ['config', '--bool', 'core.fileMode'], { cwd: root, encoding: 'utf8' }).stdout.trim() !== 'false';
+
+// A file is hashed by its bytes and by whether its owner may run it. A file that cannot be run
+// keeps the hash of its bytes alone.
+function hashFile(abs, executable) {
   const h = createHash('sha256');
-  if (st.mode & 0o100) h.update('executable\0');
+  if (executable) h.update('executable\0');
   return h.update(fs.readFileSync(abs)).digest('hex');
 }
 
@@ -234,12 +238,13 @@ function hashFile(abs, st) {
  * is not checked out is hashed by the commit git records for it.
  */
 function hashSubmodule(root, rel, abs, recorded) {
-  const h = createHash('sha256').update('submodule\0');
   if (!abs.equals(Buffer.from(path.join(root, rel)))) die(`the submodule at ${rel} has a path that is not UTF-8, so git cannot be run in it`);
   const dir = path.join(root, rel);
-  if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`recorded ${recorded}\0`).digest('hex');
+  // A checkout at the recorded commit with nothing changed hashes as one not checked out does.
+  const h = createHash('sha256').update('submodule\0');
+  if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
   const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
-  h.update(`head ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
+  h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
   const listed = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
   for (let i = 0; i < listed.length; i++) {
     const rec = listed[i];
@@ -248,7 +253,7 @@ function hashSubmodule(root, rel, abs, recorded) {
     if (/[RC]/.test(rec.subarray(0, 2).toString('latin1'))) h.update(listed[++i] ?? '').update('\0');
     const at = Buffer.concat([Buffer.from(`${dir}/`), rec.subarray(3)]);
     const st = fs.lstatSync(at, { throwIfNoEntry: false });
-    if (st?.isFile()) h.update(hashFile(at, st));
+    if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
     else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
     h.update('\0');
   }
@@ -294,20 +299,28 @@ function hashLink(abs) {
 export function snapshot(root, task, env = process.env) {
   const files = {};
   const outputs = {};
-  let links;
+  let index;
+  const recorded = (f) => (index ??= indexEntries(root)).get(f);
+  let modeOn;
   for (const { path: f, abs } of repoFiles(root).sort(byPath)) {
     if (ALWAYS_IGNORED(f)) continue;
     const into = task.isOutput(f) ? outputs : task.isInput(f) ? files : null;
     if (!into) continue;
     const st = fs.lstatSync(abs, { throwIfNoEntry: false });
-    if (st?.isFile()) into[f] = hashFile(abs, st);
-    else if (st?.isSymbolicLink()) into[f] = hashLink(abs);
-    else if (into === files) {
+    let hash = null;
+    if (st?.isFile()) {
+      // Where git does not read the bit from the disk, it is the one git records.
+      modeOn ??= fileModeOn(root);
+      hash = hashFile(abs, modeOn ? st.mode & 0o100 : recorded(f)?.mode === '100755');
+    } else if (st?.isSymbolicLink()) hash = hashLink(abs);
+    else if (into === files && recorded(f)?.mode === '160000') {
       // A submodule is listed as its folder. One that is not checked out may have none.
-      links ??= gitlinks(root);
-      if (links.has(f)) into[f] = hashSubmodule(root, f, abs, links.get(f));
+      hash = hashSubmodule(root, f, abs, recorded(f).object);
     }
     // Otherwise tracked, and deleted in the working tree.
+    if (hash === null) continue;
+    // Two names that are not UTF-8 can read as the same text. Each is in the hash, in git's order.
+    into[f] = Object.hasOwn(into, f) ? sha(`${into[f]}\0${hash}`) : hash;
   }
   const envHashes = {};
   for (const name of task.env) envHashes[name] = env[name] === undefined ? null : sha(env[name]);

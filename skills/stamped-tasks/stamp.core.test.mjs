@@ -360,6 +360,16 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
 // exits, a file whose name holds a newline or is not UTF-8, and a submodule's commit.
 describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async () => {
   const { skip: noTrace } = await traceNeeds();
+  // Some file systems, such as APFS, refuse a name that is not UTF-8.
+  const noOddName = (() => {
+    const dir = tempDir('stamped-name-');
+    try {
+      writeFileSync(Buffer.concat([Buffer.from(`${dir}/b`), Buffer.from([0xff])]), '');
+      return false;
+    } catch {
+      return 'this file system refuses a name that is not UTF-8';
+    }
+  })();
   // A stamped repo whose stamp is committed, so check reads it as it stands.
   const stamped = (repo) => {
     const r = stamp(repo, ['run', '--no-trace']);
@@ -427,7 +437,7 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo);
   });
 
-  test('a change to a file whose name is not UTF-8 makes the stamp stale', () => {
+  test('a change to a file whose name is not UTF-8 makes the stamp stale', { skip: noOddName }, () => {
     const repo = makeRepo({ t: PASS });
     const name = Buffer.concat([Buffer.from(`${repo}/src/b`), Buffer.from([0xff])]);
     writeFileSync(name, 'x\n');
@@ -439,7 +449,7 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo);
   });
 
-  test('a file whose name is not UTF-8 that the task reads is declared by the glob that names it', { skip: noTrace }, () => {
+  test('a file whose name is not UTF-8 that the task reads is declared by the glob that names it', { skip: noTrace || noOddName }, () => {
     const repo = makeRepo({ t: { run: `cat src/b$(printf '\\377')`, inputs: ['src/**'] } });
     writeFileSync(Buffer.concat([Buffer.from(`${repo}/src/b`), Buffer.from([0xff])]), 'x\n');
     const r = stamp(repo, ['run']);
@@ -448,11 +458,38 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.match(r.out, /STAMPED\s+t\s+\(3 files/);
   });
 
-  test('a repo whose own path is not UTF-8 exits 2 and says so', () => {
+  test('a repo whose own path is not UTF-8 exits 2 and says so', { skip: noOddName }, () => {
     const dir = tempDir('stamped-path-');
     const r = spawnSync('sh', ['-c', 'mkdir "$(printf "r\\377")" && cd "$(printf "r\\377")" && git init -q && "$0" "$1" check', process.execPath, SCRIPT], { cwd: dir, encoding: 'utf-8', env: { PATH: process.env.PATH ?? '', HOME: dir } });
     assert.equal(r.status, 2, `${r.stdout}${r.stderr}`);
     assert.match(r.stderr, /^stamp: the repo's path .* is not UTF-8/m);
+  });
+
+  test('two names that are not UTF-8 and read as the same text are both hashed', { skip: noOddName }, () => {
+    const repo = makeRepo({ t: PASS });
+    const names = [0xfe, 0xff].map((byte) => Buffer.concat([Buffer.from(`${repo}/src/b`), Buffer.from([byte])]));
+    for (const name of names) writeFileSync(name, 'x\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'odd names');
+    stamped(repo);
+    for (const name of names) {
+      writeFileSync(name, 'y\n');
+      stale(repo);
+      writeFileSync(name, 'x\n');
+      assert.equal(stamp(repo, ['check']).status, 0);
+    }
+  });
+
+  test('with core.fileMode false, the executable bit is the one git records, not the one on disk', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['t.sh'] } }, { 't.sh': '#!/bin/sh\n' });
+    git(repo, 'update-index', '--chmod=+x', 't.sh');
+    git(repo, 'commit', '-q', '-m', 'executable');
+    git(repo, 'config', 'core.fileMode', 'false');
+    stamped(repo);
+    chmodSync(join(repo, 't.sh'), 0o755);
+    assert.equal(stamp(repo, ['check']).status, 0);
+    git(repo, 'update-index', '--chmod=-x', 't.sh');
+    stale(repo, /changed\s+t\.sh/);
   });
 
   // A repo with a submodule at lib that holds l.txt, and the commit lib moves to next.
@@ -502,6 +539,15 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.equal(r.status, 0, r.out);
     assert.ok(Object.hasOwn(stampOf(c, 't').files, 'lib'), r.out);
     assert.equal(stamp(c, ['check']).status, 0);
+  });
+
+  test('a stamp written with the submodule checked out is fresh where it is not', () => {
+    const repo = withSubmodule({ run: 'true', inputs: ['lib'] });
+    stamped(repo);
+    const copy = tempDir('stamped-clone-');
+    git(copy, 'clone', '-q', repo, 'c');
+    const r = stamp(join(copy, 'c'), ['check']);
+    assert.equal(r.status, 0, r.out);
   });
 
   test('a submodule named in "inputs" with its files in "covered" stamps a traced run', { skip: noTrace }, () => {
