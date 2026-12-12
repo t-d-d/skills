@@ -56,6 +56,7 @@ Coverage is re-verified on every full run, and a full run happens when the input
 - `result`: optional file the task writes (scores, counts). It is copied into the stamp so drift shows up in the git diff. Exclude it from `inputs`. The task may rewrite it without naming it in `scratch`. A task that reads it back names it in `covered`, as a read under scratch needs.
 - `outputs`: globs of the files a build writes that the repo commits. `!` excludes. The stamp holds a hash of each file git sees that they match, and `check` fails on one edited, added or removed after the run. A file they match is never one of the same task's inputs, so a build does not make itself stale. The task may remove, rename and rewrite them, as it may its `scratch`. Keep them out of `.gitignore`: an ignored file cannot be an output, and a task whose `outputs` match no file git sees gets no stamp.
 - `ci`: what a named runner, such as CI, does with a fresh stamp another runner wrote: `trust`, `confirm` (the default) or `rebuild`. See § Local stamps versus CI stamps. It is not part of the hash, so changing it leaves the stamp fresh.
+- `local`: whether the check where no runner is named needs the task's stamp: `require` (the default) or `defer`, which leaves a missing or stale stamp to a named runner. See § Leaving a task to CI. It is not part of the hash either.
 - `untraceable`: `true` for a task that cannot run under a trace: one that runs strace or a debugger itself, since Linux gives a process one tracer, one that cannot do without io_uring, or one that mounts. See § A task that cannot be traced.
 
 Stamps live in `.stamps/<task>.json` and are committed. Each holds the input hash, whether the run was traced, the date, the result, and a per-file hash manifest so `check` can say which file changed. A build's stamp also holds a hash of its outputs and a manifest of them.
@@ -78,7 +79,7 @@ stamp list
 stamp outputs --nul                      # the paths the fresh tasks' outputs match, for a commit step
 ```
 
-`check` prints each task as `fresh`, `STALE` (the inputs changed), `MISSING` (no stamp), or `ALTERED`: the inputs match the stamp and an output does not, so it was edited, added or removed after the run. It lists the files under each. `run` runs a task that is stale, missing or altered.
+`check` prints each task as `fresh`, `STALE` (the inputs changed), `MISSING` (no stamp), or `ALTERED`: the inputs match the stamp and an output does not, so it was edited, added or removed after the run. It lists the files under each. `run` runs a task that is stale, missing or altered. Where no runner is named, a task whose `local` is `defer` prints `DEFERRED` in place of `STALE` or `MISSING`, and `check` does not fail for it. `run` with no task named skips it, and `list` shows it as `deferred`. See § Leaving a task to CI.
 
 `outputs` prints the paths the `outputs` of each task with a fresh stamp match, among the files git sees, one a line, or ending in a NUL with `--nul`. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task whose stamp is not fresh prints nothing, so a failed build's files are not committed.
 
@@ -180,6 +181,42 @@ Things to tell the user when wiring this up:
 - **The author check stops accidents, not forgery.** A git author name can be set to anything. If stamps need to resist a deliberate liar, make the bot the only identity allowed to push to `.stamps/` (a ruleset or CODEOWNERS on that path), or have CI create the commit through the GitHub API so it is signed.
 - **Cost moves to CI.** A locally stamped task runs once more in CI, unless it says `trust`. For an expensive eval, skip the local full run and dispatch the workflow instead.
 - **Self-hosted runners** need ptrace permitted in the container for `strace` to work. Verify with a one-task run before relying on it.
+
+## Leaving a task to CI
+
+A machine that cannot run a task cannot write its stamp: it lacks the toolchain, a key the task needs, or Linux. Where `check` runs in a pre-commit hook or before a push, such a machine is blocked on every change to the task's inputs, though the `stamp` job would run the task and commit the stamp. A task with `"local": "defer"` lets it through.
+
+`local` is read only where no runner is named, which is where `STAMP_RUNNER` is unset:
+
+| `local` | What the script does where no runner is named |
+|---|---|
+| `require` | `check` fails on a missing or a stale stamp, and `run` runs the task. This is the default. |
+| `defer` | `check` prints a missing or a stale stamp as `DEFERRED`, says a named runner will run the task, and does not fail for it. `run` with no task named skips the task and says so. |
+
+- **A deferred task can still be run by hand.** `run` with the task named runs it and stamps it as any other.
+- **A skipped deferred task blocks nothing.** Its outputs in the tree are the committed ones, so a task that reads them stays fresh, or runs as it would with no deferred task. It reads stale once a named runner rebuilds them, and runs again there.
+- **`ALTERED` still fails.** A deferred task whose inputs match its stamp and whose outputs do not was edited by hand or half committed.
+- **A named runner ignores the key.** The `stamp` job runs a deferred task and commits its stamp and outputs, and the `fork` and `gate` jobs fail where the stamp is still missing or stale.
+- **A pull request from a fork cannot leave a task to CI,** because its job cannot push a stamp. Its author runs the task, or a maintainer pushes the branch to the repo.
+- **The key is not part of the hash,** so changing it leaves every stamp fresh. A value other than the two exits 2.
+
+Defer a task that some authors cannot run where they work. Keep `require` where every author can run it, so a stale stamp is caught before the push.
+
+`local` and `ci` are independent, and every pair is valid:
+
+| `local` | `ci` | Who builds |
+|---|---|---|
+| `require` | `trust` | The author. CI checks only the hashes. |
+| `require` | `confirm` | The author, and CI must get the same outputs. |
+| `require` | `rebuild` | The author builds and looks at the result before pushing. CI builds the outputs that ship. |
+| `defer` | `trust` | Whoever runs the task first. |
+| `defer` | `confirm` | Either. Where the author built, CI must get the same outputs. |
+| `defer` | `rebuild` | CI. A local build is a preview. |
+
+Two things follow from `require` with `rebuild`:
+
+- The outputs that ship are the ones CI built, after the author last looked, so the last look at them is on the pull request.
+- Each change commits the outputs twice on the branch, once from the author and once from CI.
 
 ## Concurrent PRs
 
