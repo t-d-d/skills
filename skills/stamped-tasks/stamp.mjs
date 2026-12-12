@@ -2067,7 +2067,9 @@ function cli(root, argv) {
         const mark = untraceable ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
       } else if (state === 'unreadable') {
-        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so fix or delete it, or run "stamp run ${name}")`);
+        // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
+        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run ${name}"`;
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
         bad++;
       } else if (state === 'altered') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
@@ -2119,15 +2121,16 @@ function cli(root, argv) {
         console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. Name the task to run it here.)`);
         return SKIPPED;
       };
+      // No stamp could be written over a stamp that cannot be read at all, so no runner can fix it.
+      if (before.stuck) {
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written.`);
+        return false;
+      }
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
       if (!named && deferred(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before)) {
         return skip(before.state === 'unreadable' ? `${unreadableLine(name, before.why)}, so fix or delete it` : before.state);
       }
       if (before.state === 'unreadable') {
-        if (before.stuck) {
-          console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written.`);
-          return false;
-        }
         console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had no stamp.`);
       }
       // A tool that fails says nothing a stamp could hold, so the task is not run.

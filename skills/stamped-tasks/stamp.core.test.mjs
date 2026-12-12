@@ -602,7 +602,20 @@ describe('stamp.mjs: a failure that is reported, not hidden', () => {
     write(repo, '.stamps/t.json', '<<<<<<< HEAD\n{}\n');
     const r = stamp(repo, ['check']);
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it/);
+    assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json.*fix or delete it, or run "stamp run t"/);
+  });
+
+  test('a stamp that is a folder gets only "fix or delete it", and fails run for a deferred task too', () => {
+    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'], local: 'defer' } });
+    write(repo, '.stamps/t.json/x', 'x\n');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /UNREADABLE\s+t\b.*fix or delete it\)/);
+    assert.doesNotMatch(c.out, /stamp run t/);
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /UNREADABLE\s+t\b.*Not run/);
+    assert.doesNotMatch(r.out, /DEFERRED/);
   });
 
   test('a stamp that is a folder is UNREADABLE with the reason, and run does not run the task over it', () => {
