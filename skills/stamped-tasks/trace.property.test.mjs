@@ -24,11 +24,24 @@
 // - `bin/tool` is a copy of `true`. A step runs it from a child process that first changes
 //   folder, so the trace gives no descriptor for it and the script has to know which folder
 //   the child was in. Some paths wind through scratch and back out, by a `..` or a link there.
+// - Some names hold ") = -1" or ") = -2", as the end of a call does in the trace.
+// - The folder outside the repo holds second names, made before the run, for a tracked file
+//   and a file under scratch. A read of the first is a read of the tracked file, by its inode.
+//   The second is as a package manager's store is to a scratch folder it links into, and a read
+//   of it is a read outside the repo.
+// - A step may read the run's standard input, a file from before the run that the run was
+//   started with. No open shows it, and its inode says which file it is.
+// - A step may open a name with no O_DIRECTORY and sync it, as a program that syncs a folder
+//   does. A folder opened so is not read.
+// - A step may chmod a name. The trace's reader does not read a chmod, so the tree after the
+//   run is what shows it.
 //
 // Four properties, on every case:
 // - The rule: a task that changed anything from before the run, outside its scratch, gets no
 //   stamp, and the script names a path the first such step changed. So does one that took
-//   something out of its scratch. A task that did neither is not refused.
+//   something out of its scratch. A task that did neither is not refused. A chmod is held
+//   apart: where only chmods changed anything, the script lists each name they changed, as
+//   differing after the run, and nothing else.
 // - Sound: where the task changed nothing, each file from before the run that it read, and
 //   each tracked link a read went through, is listed as read but not declared, so the task
 //   gets no stamp.
@@ -47,7 +60,8 @@
 // set. A shorter case that cannot be run is not kept, and the report counts such cases and
 // prints what the first said. A case that cannot be run at all is reported as it is.
 //
-// Run plainly, it takes a fixed list of seeds, so a pass means the same each time. Set
+// Run plainly, it takes a fixed list of seeds, and five fixed scripts that an older stamp.mjs
+// read wrongly, so a pass means the same each time. Set
 // STAMP_PROPERTY_CASES, STAMP_PROPERTY_SEED or both to run that many seeds from that one in
 // its place, and STAMP_PROPERTY_SCRIPT to test another copy of stamp.mjs. It needs Node, git
 // and strace, and skips where strace cannot trace. A step that swaps two names needs python3
@@ -73,7 +87,7 @@ const HERE = path.dirname(SELF);
 
 // Files in the repo before the run. Each holds a token naming it, so a read that gives the
 // token back read that file. `.gitignore` puts `tmp/` out of git's sight.
-const FILES = ['a.txt', 'b.txt', 'src/c.txt', 'src/deep/d.txt', 'shared/x', 'tmp/t1', 'tmp/sub/t2'];
+const FILES = ['a.txt', 'b) = -1.txt', 'src/c.txt', 'src/d) = -2/d.txt', 'shared/x', 'tmp/t1', 'tmp/sub/t2'];
 // A program in the repo before the run: a copy of `true`, which the kernel runs with no open,
 // so only the exec shows the read. It holds no token: a run that ends well ran the file its
 // inode names.
@@ -103,11 +117,15 @@ const LINKS = {
   'tmp/td': './././././././././././././././././././../src',
 };
 const LINK_MIN = Math.min(...Object.values(LINKS).map((t) => t.length));
-const TRACKED = ['a.txt', 'b.txt', 'src', 'src/c.txt', 'src/deep', 'src/deep/d.txt', 'shared', 'shared/x', 'lnk', 'web', 'bin', TOOL];
+const TRACKED = ['a.txt', 'b) = -1.txt', 'src', 'src/c.txt', 'src/d) = -2', 'src/d) = -2/d.txt', 'shared', 'shared/x', 'lnk', 'web', 'bin', TOOL];
 // Every name in the repo before the run: the files, the links and the folders above them.
 const FOLDERS_BEFORE = [...new Set([...FILES, TOOL].flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))))];
 const token = (name) => `@@ORIG:${name}@@`;
 const TOKENS = /@@ORIG:([^@]+)@@/g;
+// Second names, made before the run in the folder outside the repo, for a tracked file and a
+// file under scratch. A read of the first is a read of the file in the repo, and of the second
+// a read outside it.
+const STORE = { h1: 'b) = -1.txt', h2: 'tmp/t1' };
 // The one input. No step touches it, nor `.gitignore` or the config.
 const INPUT = 'keep.txt';
 
@@ -130,6 +148,7 @@ function makeRepo(base, script) {
   put(INPUT, `${token(INPUT)}\n`);
   put('.gitignore', `# ${token('.gitignore')}\ntmp/\n`);
   for (const [name, text] of Object.entries(LINKS)) fs.symlinkSync(text, path.join(repo, name));
+  for (const [name, file] of Object.entries(STORE)) fs.linkSync(path.join(repo, file), path.join(base, 'out', name));
   const run = `${JSON.stringify(process.execPath)} ${JSON.stringify(SELF)} --driver ${JSON.stringify(script)}`;
   put('stamp.config.json', `${JSON.stringify({ tasks: { t: { run, inputs: [INPUT], scratch: [`${SCRATCH}/**`] } } }, null, 2)}\n`);
   git(repo, ['init', '-q', '-b', 'main']);
@@ -170,12 +189,13 @@ function prng(seed) {
   };
 }
 
-const FRESH = ['n1', 'n2', 'd1', 'd2', 'src/n3', 'd1/n4', 'tmp/n5', 'shared/n6', 'src/deep/n7', 'd1/d3', 'tmp/sub/n8'];
+const FRESH = ['n1', 'n2', 'd1', 'd2', 'src/n3', 'd1/n4', 'tmp/n5', 'shared/n6', 'src/d) = -2/n7', 'd1/d3', 'tmp/sub/n8'];
 // Paths that go into scratch and come back out, by `..` or by a link there.
-const WINDING = ['tmp/../a.txt', 'tmp/sub/../../src/c.txt', 'tmp/td/c.txt', 'tmp/td/../b.txt', 'src/../tmp/t1', 'tmp/../bin/tool', 'tmp/td/../bin/tool', 'tmp/../src', 'tmp/td/deep'];
+const WINDING = ['tmp/../a.txt', 'tmp/sub/../../src/c.txt', 'tmp/td/c.txt', 'tmp/td/../b) = -1.txt', 'src/../tmp/t1', 'tmp/../bin/tool', 'tmp/td/../bin/tool', 'tmp/../src', 'tmp/td/d) = -2'];
 const OPS = [
   ['read', 4], ['write', 1], ['append', 1], ['mkfile', 1], ['mkdir', 1], ['rm', 1], ['rename', 3],
   ['out', 1], ['in', 1], ['swap', 1], ['symlink', 2], ['hardlink', 1], ['cd', 1], ['restore', 1], ['run', 2],
+  ['stdin', 1], ['chmod', 1], ['sync', 1], ['readout', 1],
 ];
 
 /**
@@ -233,6 +253,8 @@ export function generate(seed) {
   };
   const total = OPS.reduce((s, [, w]) => s + w, 0);
   const steps = [];
+  // The file the run's standard input comes from: one per script.
+  let input;
   const length = 1 + Math.floor(rnd() * 8);
   while (steps.length < length) {
     let r = rnd() * total;
@@ -295,6 +317,16 @@ export function generate(seed) {
       // that changes folder first.
       const p = rnd() < 0.8 ? pick([TOOL, TOOL, ...WINDING.filter((w) => w.endsWith(TOOL)), ...names('l')]) : anyName();
       steps.push({ op, p, from: rnd() < 0.5 ? pick(names('d', 'l')) : '' });
+    } else if (op === 'stdin') {
+      input ??= pick(FILES);
+      steps.push({ op, p: input });
+    } else if (op === 'chmod') {
+      steps.push({ op, p: anyName() });
+    } else if (op === 'sync') {
+      // Mostly a folder, often one an earlier step removed and made again.
+      steps.push({ op, p: used.length && rnd() < 0.5 ? near() : rnd() < 0.8 ? pick(FOLDERS) : anyName() });
+    } else if (op === 'readout') {
+      steps.push({ op, p: pick([...Object.keys(STORE), ...slots.keys()]) });
     }
     const s = steps.at(-1);
     if (s) for (const n of [s.p, s.from, s.to, s.a, s.b]) if (n && !used.includes(n)) used.push(n);
@@ -314,6 +346,9 @@ export const show = (s) => {
     out: () => `rename ${s.p} out of the repo, to ${s.k}`,
     in: () => `rename ${s.k} from outside the repo to ${s.p}`,
     readout: () => `read ${s.p} outside the repo`,
+    stdin: () => `read the run's standard input, which is ${s.p}`,
+    chmod: () => `set the mode of ${s.p} to 700`,
+    sync: () => `open ${s.p} with no O_DIRECTORY, and sync it`,
     swap: () => `swap ${s.a} and ${s.b}`,
     symlink: () => `link ${s.p} to ${s.text}`,
     hardlink: () => `hard link ${s.from} as ${s.to}`,
@@ -452,11 +487,11 @@ function driver(scriptFile) {
   };
   // What lstat says of each name from before the run: its inode, and for a file or a link its
   // change time and link count. A folder's times change when a name is added to it, so a folder
-  // is held to its inode alone. A step that leaves a name saying something else changed it.
+  // is held to its inode and mode alone. A step that leaves a name saying something else changed it.
   const look = (name) => {
     try {
       const st = fs.lstatSync(path.join(repo, name), { bigint: true });
-      return st.isDirectory() ? `folder ${st.ino}` : `${st.ino} ${st.ctimeNs} ${st.nlink}`;
+      return st.isDirectory() ? `folder ${st.ino} ${st.mode}` : `${st.ino} ${st.ctimeNs} ${st.nlink}`;
     } catch {
       return null;
     }
@@ -467,8 +502,22 @@ function driver(scriptFile) {
   // The first step that broke the rule: what it changed, and whether it took a name out of scratch.
   let first = null;
   let brokeBy = false;
+  // A chmod is no call the trace's reader reads, so what one changes is found from the tree
+  // after the run. It is kept apart, and the names it changed are held to how it left them.
+  let quietStep = false;
+  const modeChanged = new Set();
   const settle = () => {
     const now = [...unchanged].filter(([n, was]) => look(n) !== was).map(([n]) => n);
+    if (quietStep) {
+      quietStep = false;
+      for (const n of now) {
+        unchanged.set(n, look(n));
+        modeChanged.add(n);
+      }
+      if (viaScratch) scratchRead = true;
+      viaScratch = false;
+      return;
+    }
     for (const n of now) unchanged.delete(n);
     changed.push(...now);
     if (now.length || tookOut) first ??= { changed: now, tookOut };
@@ -525,7 +574,10 @@ function driver(scriptFile) {
     escaped = false;
     if (s.op === 'read' || s.op === 'readout') {
       const p = s.op === 'readout' ? path.join(out, s.p) : spell(s.p);
-      if (s.op === 'readout' && fled.has(s.p.split('/')[0])) scratchRead = true;
+      const fledRead = s.op === 'readout' && fled.has(s.p.split('/')[0]);
+      if (fledRead) scratchRead = true;
+      // Outside the repo, a second name for a file under scratch that left no scratch is no read.
+      const counts = (name) => s.op !== 'readout' || fledRead || !under(name);
       const via = new Set();
       const to = walk(p, true, via);
       if (escaped) continue;
@@ -536,9 +588,11 @@ function driver(scriptFile) {
       quiet(() => {
         if (to && fs.statSync(to).isDirectory()) return;
         const bytes = fs.readFileSync(p, 'latin1');
-        for (const [, name] of bytes.matchAll(TOKENS)) reads.add(name);
-        // The program holds no token, so its inode says a read of it.
-        if (to && inodes.get(fs.statSync(to).ino) === TOOL) reads.add(TOOL);
+        for (const [, name] of bytes.matchAll(TOKENS)) if (counts(name)) reads.add(name);
+        // The program holds no token, so its inode says a read of it. Outside the repo, a
+        // second name for a file from before the run is a read of that file, whatever it holds.
+        const name = to && inodes.get(fs.statSync(to).ino);
+        if (name === TOOL || (name && s.op === 'readout' && counts(name))) reads.add(name);
         for (const l of via) throughRead.add(l);
       });
     } else if (s.op === 'write' || s.op === 'append' || s.op === 'mkfile') {
@@ -604,6 +658,41 @@ function driver(scriptFile) {
         if (name) reads.add(name);
         for (const l of via) throughRead.add(l);
       });
+    } else if (s.op === 'stdin') {
+      // The file was opened before the run, so no open shows it. Its inode says which it is.
+      quiet(() => {
+        const bytes = fs.readFileSync(0, 'latin1');
+        for (const [, name] of bytes.matchAll(TOKENS)) reads.add(name);
+        const name = inodes.get(fs.fstatSync(0).ino);
+        if (name) reads.add(name);
+      });
+    } else if (s.op === 'chmod') {
+      const to = walk(spell(s.p), true, crossed);
+      if (escaped) continue;
+      if (to) touch(to);
+      quietStep = true;
+      quiet(() => fs.chmodSync(spell(s.p), 0o700));
+    } else if (s.op === 'sync') {
+      // Opened with no O_DIRECTORY, as a program that syncs a folder opens it. A folder is
+      // synced and not read. A file is read.
+      const p = spell(s.p);
+      const via = new Set();
+      const to = walk(p, true, via);
+      if (escaped) continue;
+      for (const l of via) crossed.add(l);
+      quiet(() => {
+        const fd = fs.openSync(p, 'r');
+        try {
+          if (fs.fstatSync(fd).isDirectory()) return fs.fsyncSync(fd);
+          if (to && under(relOf(to) ?? '')) scratchRead = true;
+          const bytes = fs.readFileSync(fd, 'latin1');
+          for (const [, name] of bytes.matchAll(TOKENS)) reads.add(name);
+          if (inodes.get(fs.fstatSync(fd).ino) === TOOL) reads.add(TOOL);
+          for (const l of via) throughRead.add(l);
+        } finally {
+          fs.closeSync(fd);
+        }
+      });
     } else if (s.op === 'cd') {
       walk(spell(s.p), true, crossed);
       if (escaped) continue;
@@ -653,6 +742,7 @@ function driver(scriptFile) {
       changed: list(changed),
       tookOut: brokeBy,
       first: first && { changed: list(first.changed), tookOut: first.tookOut },
+      modeChanged: list(modeChanged),
       scratchRead,
       reads: list(reads),
       throughRead: list(throughRead),
@@ -777,7 +867,11 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     fs.writeFileSync(scriptFile, JSON.stringify({ steps, repo, out: path.join(base, 'out'), originals, result }));
     const seen = () => git(repo, ['ls-files', '-co', '--exclude-standard', '-z']).split('\0').filter(Boolean);
     const seenBefore = new Set(seen());
-    const { out } = await exec(process.execPath, [script, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: base } });
+    // The run's standard input is the file a step reads it from, where one does.
+    const input = steps.find((s) => s.op === 'stdin')?.p;
+    const stdin = input === undefined ? 'pipe' : fs.openSync(path.join(repo, input), 'r');
+    if (stdin !== 'pipe') handles.push(stdin);
+    const { out } = await exec(process.execPath, [script, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: base }, stdio: [stdin, 'pipe', 'pipe'] });
     if (!fs.existsSync(result) || /^(?:FAILED|UNSTABLE)\b/m.test(out)) throw new Error(`the driver did not finish:\n${out}`);
     const truth = JSON.parse(fs.readFileSync(result, 'utf8'));
     const undeclared = listed(out, /^ {4}READ BUT NOT DECLARED/);
@@ -797,6 +891,21 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
       else if (!refusal) faults.push(`rule: no line says the task ${did}`);
       else if (named ? !truth.first.changed.includes(named) : !(took && under(took) && truth.first.tookOut)) {
         faults.push(`rule: the first step to break the rule changed ${truth.first.changed.join(', ') || 'nothing'}${truth.first.tookOut ? ' and took a name out of scratch' : ''}, and the script says: ${refusal}`);
+      }
+      return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
+    }
+    if (truth.modeChanged.length) {
+      // Only a chmod changed what was there, and the tree after the run shows it: the script
+      // lists each name it changed, and nothing else.
+      const did = `set the mode of ${truth.modeChanged.join(', ')}`;
+      const differs = listed(out, /^ {4}differs \(/).map((l) => l.replace(/^\S+\s+/, ''));
+      if (stamped) faults.push(`rule: stamped, and the task ${did}`);
+      else if (!/^what was there before the run differs after it\./.test(refusal ?? '')) faults.push(`rule: the task ${did}, and the script says: ${refusal ?? 'nothing'}`);
+      else {
+        const missed = truth.modeChanged.filter((n) => !differs.includes(n));
+        const extra = differs.filter((n) => !truth.modeChanged.includes(n));
+        if (missed.length) faults.push(`rule: the task ${did}, and the script does not list ${missed.join(', ')}`);
+        if (extra.length) faults.push(`rule: the script lists ${extra.join(', ')} as differing, and the task changed nothing there`);
       }
       return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
     }
@@ -988,8 +1097,8 @@ export const KNOWN = [
     name: 'a read of a file the task then renames a link onto',
     names: 'web',
     steps: [
-      { op: 'read', p: 'b.txt' },
-      { op: 'rename', from: 'web', to: 'b.txt' },
+      { op: 'read', p: 'b) = -1.txt' },
+      { op: 'rename', from: 'web', to: 'b) = -1.txt' },
     ],
   },
   {
@@ -998,7 +1107,37 @@ export const KNOWN = [
     steps: [
       { op: 'read', p: 'a.txt' },
       { op: 'rm', p: 'a.txt' },
-      { op: 'symlink', text: 'b.txt', p: 'a.txt' },
+      { op: 'symlink', text: 'b) = -1.txt', p: 'a.txt' },
+    ],
+  },
+];
+
+// Five scripts an older stamp.mjs read wrongly, held to the same four properties as a seed's
+// on every run, since a seed makes each only now and then. Three of them it stamped.
+export const FIXED = [
+  { name: "a scratch file the run's standard input comes from", steps: [{ op: 'stdin', p: 'tmp/t1' }] },
+  {
+    name: 'paths that hold ") = -1"',
+    steps: [
+      { op: 'read', p: 'b) = -1.txt' },
+      { op: 'cd', p: 'src/d) = -2' },
+      { op: 'read', p: 'src/d) = -2/d.txt' },
+    ],
+  },
+  { name: 'a new mode on a folder from before the run', steps: [{ op: 'chmod', p: 'src' }] },
+  {
+    name: 'a scratch folder removed, made again, and opened with no O_DIRECTORY',
+    steps: [
+      { op: 'rm', p: 'tmp' },
+      { op: 'mkdir', p: 'tmp' },
+      { op: 'sync', p: 'tmp' },
+    ],
+  },
+  {
+    name: 'second names outside the repo, made before the run: one for a tracked file is read, and one for a scratch file is not',
+    steps: [
+      { op: 'readout', p: 'h1' },
+      { op: 'readout', p: 'h2' },
     ],
   },
 ];
@@ -1058,6 +1197,13 @@ async function cases() {
       for (const { seed, steps } of runs) {
         test(`seed ${seed}: ${steps.length} steps`, { skip: tracer ? 'traced' : skipFor(steps) }, async () => {
           const failure = await check(seed, steps);
+          if (failure) assert.fail(failure);
+        });
+      }
+
+      for (const f of FIXED) {
+        test(`fixed: ${f.name}`, { skip: tracer ? 'traced' : skipFor(f.steps) }, async () => {
+          const failure = await check('fixed', f.steps);
           if (failure) assert.fail(failure);
         });
       }
@@ -1198,7 +1344,7 @@ async function cases() {
           { op: 'mkdir', p: 'a.txt' },
           { op: 'cd', p: 'a.txt' },
           { op: 'restore', p: 'a.txt' },
-          { op: 'read', p: 'b.txt' },
+          { op: 'read', p: 'b) = -1.txt' },
         ];
         const r = await runCase(steps);
         assert.equal(r.fault, null, r.fault && report('none', steps, r.fault));
@@ -1225,11 +1371,11 @@ async function cases() {
           );
           const steps = [
             { op: 'read', p: 'a.txt' },
-            { op: 'read', p: 'b.txt' },
+            { op: 'read', p: 'b) = -1.txt' },
           ];
           const failure = await check('planted', steps, planted);
           assert.ok(failure, 'the planted fault is found');
-          const kept = [{ op: 'read', p: 'b.txt' }];
+          const kept = [{ op: 'read', p: 'b) = -1.txt' }];
           assert.match(failure, /^seed planted: sound: /);
           assert.ok(failure.includes(`cut down to:\n  1. ${show(kept[0])}\n`), failure);
           assert.ok(failure.includes('1 shorter case could not be run, so it was not kept. The first said:\n    the driver did not finish:\n    FAILED  t (planted)'), failure);
