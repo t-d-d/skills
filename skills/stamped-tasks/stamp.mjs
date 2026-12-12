@@ -81,6 +81,9 @@ export function matcher(patterns = []) {
 
 // ---------- config, snapshot, stamps ----------
 
+// A task's "outputs" globs, with a leading ./ taken off, as a path never starts with one.
+const outputGlobs = (task) => (task.outputs ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'));
+
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function loadTasks(root) {
@@ -139,7 +142,7 @@ function hashLink(abs) {
  */
 export function snapshot(root, task, env = process.env) {
   const match = matcher(task.inputs);
-  const isOutput = matcher(task.outputs ?? []);
+  const isOutput = matcher(outputGlobs(task));
   const files = {};
   const outputs = {};
   for (const f of repoFiles(root).sort()) {
@@ -1607,9 +1610,8 @@ export function parseTrace(text, root, before, options = {}) {
 export function checkCoverage(task, files, trace, { made = [] } = {}) {
   const isInput = matcher(task.inputs);
   const isCovered = matcher(task.covered ?? []);
-  const globs = (key) => matcher((task[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1')));
-  const isOutput = globs('outputs');
-  const isScratch = globs('scratch');
+  const isOutput = matcher(outputGlobs(task));
+  const isScratch = matcher((task.scratch ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1')));
   const result = task.result ? path.posix.normalize(task.result) : null;
   const isResult = (f) => result !== null && (f === result || f.startsWith(`${result}/`));
   return {
@@ -1906,20 +1908,20 @@ function cli(root, argv) {
     };
 
     // Tasks run in the order the config lists them. A task that ran before another wrote its
-    // inputs reads stale after it, so it is run again. So is one that failed with inputs that
-    // have changed since. Each such round settles at least one task where the tasks form no
-    // loop, so more rounds than tasks means two keep changing each other's inputs.
-    const failed = new Map(); // a task that got no stamp -> its input hash when its run ended
-    const unsettled = ([name, task]) => {
-      const { state, snap } = stateOf(name, task);
-      return failed.has(name) ? failed.get(name) !== snap.inputHash : state !== 'fresh';
-    };
+    // input files is run again, whether it got a stamp or not. Each such round settles at
+    // least one task where the tasks form no loop, so more rounds than tasks means two keep
+    // changing each other's inputs. Only the files count: a tool whose output differs on each
+    // call ends its task UNSTABLE in its own run, and is no reason to run it again.
+    const failed = new Set();
+    const ended = new Map(); // a task that ran -> a hash of its input files when it ended
+    const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));
+    const unsettled = ([name, task]) => ended.has(name) && ended.get(name) !== filesHash(task);
     let todo = tasks;
     for (let round = 0; todo.length > 0; round++) {
       if (round > tasks.length) {
         for (const [name] of todo) {
           console.log(`UNSTABLE ${name}: another task changes its inputs each time it runs. Its stamp does not match them.`);
-          failed.set(name, null);
+          failed.add(name);
         }
         break;
       }
@@ -1929,7 +1931,8 @@ function cli(root, argv) {
       }
       for (const [name, task] of todo) {
         failed.delete(name);
-        if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.set(name, snapshot(root, task).inputHash);
+        if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.add(name);
+        ended.set(name, filesHash(task));
       }
       todo = tasks.filter(unsettled);
     }
@@ -1985,7 +1988,7 @@ function cli(root, argv) {
   // the run removed is printed too, so `git add -A` on the list stages the removal. A task
   // whose stamp is not fresh prints none: no stamp vouches for what a failed build left.
   const outputs = (tasks, flags) => {
-    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => matcher(task.outputs ?? []));
+    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => matcher(outputGlobs(task)));
     const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f) && isOutput.some((m) => m(f)));
     const end = flags.has('--nul') ? '\0' : '\n';
     process.stdout.write([...new Set(paths)].sort().map((f) => `${f}${end}`).join(''));

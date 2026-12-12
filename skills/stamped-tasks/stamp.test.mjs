@@ -345,6 +345,14 @@ describe('stamp.mjs: outputs a task writes and the repo commits', () => {
     assert.equal(stamp(repo, ['outputs', 'plain']).out, '');
   });
 
+  test('an outputs glob that starts with ./ matches as it would without it', () => {
+    const repo = makeRepo({ t: { ...BUILD, outputs: ['./out/**'] } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').outputs), ['out/a.txt']);
+    assert.equal(stamp(repo, ['outputs']).out, 'out/a.txt\n');
+  });
+
   test('`outputs` prints nothing for a task whose stamp is not fresh, so a failed build is not committed', () => {
     const repo = makeRepo({ t: { ...BUILD, run: `${BUILD.run} && test ! -e broken` } });
     stamp(repo, ['run', '--no-trace']);
@@ -394,6 +402,14 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
     const r = stamp(repo, ['run', '--no-trace']);
     assert.equal(r.status, 1, r.out);
     assert.equal(runs(repo), 1);
+  });
+
+  test('a task whose tools give new output on each call runs once', () => {
+    const repo = makeRepo({ t: { run: 'echo ran >> log.txt', inputs: ['src/**'], tools: ['date +%s%N'] }, other: PASS });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(runs(repo), 1);
+    assert.doesNotMatch(r.out, /another task changes its inputs/);
   });
 
   test('--force reruns each task once', () => {
@@ -3566,6 +3582,21 @@ describe('the example workflow', () => {
       assert.equal(r.status, 0, r.stderr);
       assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json\nout/a.txt\nout/old.txt');
       assert.equal(git(origin, 'log', '-1', '--format=%an', 'main'), 'stamp-bot');
+    });
+
+    test('commits nothing, and passes, when no stamp changed and another file is staged', () => {
+      const { origin, work } = cloneWithStamp();
+      commit(work);
+      const head = git(origin, 'rev-parse', 'main');
+      write(work, 'notes.txt', 'staged by a setup step\n');
+      git(work, 'add', 'notes.txt');
+      const again = commit(work);
+      assert.equal(again.status, 0, again.stderr);
+      assert.equal(git(origin, 'rev-parse', 'main'), head);
+    });
+
+    test('the default STAMP names the folder the skill is named for', () => {
+      assert.match(text(), /^  STAMP: \.claude\/skills\/stamped-tasks\/stamp\.mjs /m);
     });
 
     test('does nothing in a repo with no stamps yet', () => {

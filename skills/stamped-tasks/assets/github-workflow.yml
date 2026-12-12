@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  STAMP: .claude/skills/stamped-tests/stamp.mjs   # ADJUST: where the repo keeps the script
+  STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
   # A named runner reruns a stamp another runner wrote, so a stamp from a
   # laptop is replaced by a traced one the first time its branch gets here.
   STAMP_RUNNER: ci
@@ -98,7 +98,7 @@ jobs:
           printf '.stamps\0' > "$paths"
           node "$STAMP" outputs --nul >> "$paths"
           git --literal-pathspecs add -A --pathspec-from-file="$paths" --pathspec-file-nul
-          if git diff --cached --quiet; then
+          if xargs -0 git --literal-pathspecs diff --cached --quiet -- < "$paths"; then
             echo "No stamp changed."
             exit 0
           fi

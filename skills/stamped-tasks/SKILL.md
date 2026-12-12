@@ -19,7 +19,7 @@ Everything rests on two checks. The script `stamp.mjs`, beside this file, implem
 
 The trace is read against the tree as it stood before the run. That only works while the tree stays as it was, so a traced task may not change what was there before it ran. § What a traced task may not change gives the rule.
 
-Coverage is re-verified on every full run, and a full run happens exactly when the inputs change. A deterministic task whose inputs are unchanged reads the same files again, so a trace from the last run stays valid until the next one replaces it.
+Coverage is re-verified on every full run, and a full run happens when the inputs change, or when an output no longer matches the stamp. A deterministic task whose inputs are unchanged reads the same files again, so a trace from the last run stays valid until the next one replaces it.
 
 ## Config and stamps
 
