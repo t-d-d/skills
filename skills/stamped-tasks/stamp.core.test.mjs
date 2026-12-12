@@ -187,34 +187,22 @@ describe('stamp.mjs: outputs a task writes and the repo commits', () => {
     assert.ok(!('outputs' in stampOf(repo, 't')));
   });
 
-  test('an output changed, added or removed after the stamp is ALTERED, and check names the file', () => {
-    const repo = makeRepo({ t: { ...BUILD, run: `${BUILD.run} && cp out/a.txt out/b.txt` } });
-    stamp(repo, ['run', '--no-trace']);
-    assert.equal(stamp(repo, ['check']).status, 0);
-    write(repo, 'out/a.txt', 'edited by hand\n');
-    rmSync(join(repo, 'out/b.txt'));
-    write(repo, 'out/extra.txt', 'x\n');
-    const r = stamp(repo, ['check']);
-    assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /ALTERED\s+t/);
-    assert.match(r.out, /changed\s+out\/a\.txt/);
-    assert.match(r.out, /removed\s+out\/b\.txt/);
-    assert.match(r.out, /added\s+out\/extra\.txt/);
-    assert.match(stamp(repo, ['list']).out, /altered\s+t/);
-  });
-
-  for (const [what, change] of [
-    ['edited', (repo) => write(repo, 'out/a.txt', 'edited by hand\n')],
-    ['added', (repo) => write(repo, 'out/extra.txt', 'x\n')],
-    ['removed', (repo) => rmSync(join(repo, 'out/a.txt'))],
+  for (const [what, change, named] of [
+    ['changed', (repo) => write(repo, 'out/a.txt', 'edited by hand\n'), /^\s+changed\s+out\/a\.txt$/m],
+    ['added', (repo) => write(repo, 'out/extra.txt', 'x\n'), /^\s+added\s+out\/extra\.txt$/m],
+    ['removed', (repo) => rmSync(join(repo, 'out/b.txt')), /^\s+removed\s+out\/b\.txt$/m],
   ]) {
-    test(`an output ${what} after the run makes check print ALTERED`, () => {
-      const repo = makeRepo({ t: BUILD });
+    test(`an output ${what} after the stamp is ALTERED, check names the file, and list shows altered`, () => {
+      // Two outputs, so a removal leaves one behind.
+      const repo = makeRepo({ t: { ...BUILD, run: `${BUILD.run} && cp out/a.txt out/b.txt` } });
       stamp(repo, ['run', '--no-trace']);
+      assert.equal(stamp(repo, ['check']).status, 0);
       change(repo);
       const r = stamp(repo, ['check']);
       assert.equal(r.status, 1, r.out);
       assert.match(r.out, /^ALTERED\s+t/m);
+      assert.match(r.out, named);
+      assert.match(stamp(repo, ['list']).out, /altered\s+t/);
     });
   }
 

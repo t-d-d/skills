@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, undeclared, traceNeeds, swap, refusedFor } from './stamp.helpers.mjs';
+import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, undeclared, traceNeeds, SWAP, refusedFor } from './stamp.helpers.mjs';
 
 // stamp.mjs: tasks run under a real trace, end to end, first half. The cases
 // skip where strace cannot trace. stamp.helpers.mjs holds what the files share.
@@ -292,7 +292,7 @@ describe('stamp.mjs: a traced run, end to end', async () => {
   });
 
   test('a rename that swaps two files gets no stamp', { skip: noSwap }, () => {
-    const run = `python3 -c "${swap}" && cat a.txt keep.txt`;
+    const run = `python3 -c "${SWAP}" a.txt b.txt && cat a.txt keep.txt`;
     const repo = makeRepo({ t: { run, inputs: ['keep.txt'] } }, { 'keep.txt': 'k\n', 'a.txt': 'a\n', 'b.txt': 'b\n' });
     assert.equal(refusedFor(repo), 'renamed a.txt');
   });
