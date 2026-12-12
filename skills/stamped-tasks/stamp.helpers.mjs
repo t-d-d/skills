@@ -38,7 +38,9 @@ export const NO_SIGN = ['-c', 'commit.gpgsign=false'];
 
 /** Runs git in `cwd` and gives its output. A last argument that is an object sets `env`, added to this process's, and `input`. */
 export const git = (cwd, ...args) => {
-  const { env, input } = typeof args.at(-1) === 'object' ? args.pop() : {};
+  const last = args.at(-1);
+  const { env, input } = last && typeof last === 'object' && !Array.isArray(last) ? args.pop() : {};
+  assert.ok(args.every((a) => typeof a === 'string'), `git takes its arguments one by one: ${JSON.stringify(args)}`);
   const r = spawnSync('git', args, { cwd, encoding: 'utf-8', input, env: env && { ...process.env, ...env } });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
@@ -119,7 +121,7 @@ export const step = (name, text = workflowText()) => {
   let runAt = -1;
   for (let i = at + 1; i < lines.length && runAt < 0; i++) {
     if (lines[i].trim().startsWith('- ')) break;
-    const one = lines[i].slice(indent).match(/^run: (?!\|$)(.+)$/);
+    const one = lines[i].slice(indent).match(/^run: (?![|>][-+0-9]*$)(.+)$/);
     if (one) return one[1];
     if (lines[i].slice(indent) === 'run: |') runAt = i;
   }

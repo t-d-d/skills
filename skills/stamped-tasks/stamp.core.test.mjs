@@ -190,10 +190,11 @@ describe('stamp.mjs: outputs a task writes and the repo commits', () => {
   for (const [what, change, named] of [
     ['changed', (repo) => write(repo, 'out/a.txt', 'edited by hand\n'), /^\s+changed\s+out\/a\.txt$/m],
     ['added', (repo) => write(repo, 'out/extra.txt', 'x\n'), /^\s+added\s+out\/extra\.txt$/m],
-    ['removed', (repo) => rmSync(join(repo, 'out/a.txt')), /^\s+removed\s+out\/a\.txt$/m],
+    ['removed', (repo) => rmSync(join(repo, 'out/b.txt')), /^\s+removed\s+out\/b\.txt$/m],
   ]) {
     test(`an output ${what} after the stamp is ALTERED, check names the file, and list shows altered`, () => {
-      const repo = makeRepo({ t: BUILD });
+      // Two outputs, so a removal leaves one behind.
+      const repo = makeRepo({ t: { ...BUILD, run: `${BUILD.run} && cp out/a.txt out/b.txt` } });
       stamp(repo, ['run', '--no-trace']);
       assert.equal(stamp(repo, ['check']).status, 0);
       change(repo);

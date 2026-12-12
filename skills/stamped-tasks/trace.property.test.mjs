@@ -778,6 +778,8 @@ function copyRepo(base, tasks) {
   fs.copyFileSync(SCRIPT, path.join(skill, 'stamp.mjs'));
   const configure = (t) => fs.writeFileSync(path.join(repo, 'stamp.config.json'), JSON.stringify({ tasks: t }, null, 2));
   configure(tasks);
+  // Not initRepo: the workflow's steps run in this repo, and a committer in its config would
+  // hide one the workflow fails to set. The first commit names one for itself alone.
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'add', '-A');
   git(repo, '-c', 'commit.gpgsign=false', '-c', 'user.name=someone', '-c', 'user.email=someone@example.com', 'commit', '-q', '-m', 'start');
