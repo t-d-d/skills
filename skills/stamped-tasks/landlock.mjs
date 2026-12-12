@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matcher } from './stamp.mjs';
+import { matcher, wholeFolders as writableFolders } from './stamp.mjs';
 
 /** The absolute path of landlock.py beside this file. */
 export const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'landlock.py');
@@ -63,10 +63,10 @@ const literal = (g) => !/[*?[]/.test(g);
 const under = (f, dirs) => dirs.some((d) => f === d || f.startsWith(`${d}/`));
 
 /**
- * The folders the globs name whole: each `P/**` (or `P/`) with a literal P, where no `!`
- * pattern could name a path under P. One rule on such a folder stands for every file in it.
+ * The folders the "covered" globs name whole: each `P/**` (or `P/`) with a literal P, where no
+ * `!` pattern could name a path under P. One rule on such a folder stands for every file in it.
  */
-function wholeFolders(globs) {
+function coveredFolders(globs) {
   const excl = globs.filter((g) => g.startsWith('!')).map((g) => g.slice(1));
   const out = [];
   for (const g0 of globs) {
@@ -89,8 +89,9 @@ const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirect
 
 /**
  * The policy landlock.py applies for `task` in the repo at `root`. `task` holds the globs as
- * the config writes them, with a leading ./ taken off, and `result`, a path or null. Makes each
- * scratch or output folder its globs name whole, so it can be granted.
+ * the config writes them, with a leading ./ taken off, and `result`, a path or null. A
+ * "scratch" or "outputs" entry is `P/**`, `P/` or a path with no wildcard, as buildTask
+ * checks. Makes each such folder P, so it can be granted whole.
  *
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
  * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
@@ -104,8 +105,9 @@ export function buildPolicy(root0, task, { report }) {
   const writable = [...(task.scratch ?? []), ...(task.outputs ?? [])];
   const isDeclared = matcher(inputs);
   const isCovered = matcher(covered);
-  const isWritableGlob = matcher(writable);
-  const isWritable = (f) => isWritableGlob(f) || f === task.result;
+  // The files named with no wildcard. Under a folder P/** names, the folder's rule writes them.
+  const named = new Set(writable.filter((g) => !g.endsWith('/') && !/[*?]/.test(g)));
+  const isWritable = (f) => named.has(f) || f === task.result;
 
   // A folder rule lands on the folder a path names, so none goes through a link in the repo,
   // where it would grant the link's target.
@@ -115,9 +117,9 @@ export function buildPolicy(root0, task, { report }) {
   };
   // Where a repo path, as `escaped` gives it, is on disk.
   const at = (f) => Buffer.concat([Buffer.from(`${root}/`), unescaped(f)]);
-  const coveredDirs = wholeFolders(covered).filter((p) => isFolder(path.join(root, p)) && real(path.join(root, p)));
+  const coveredDirs = coveredFolders(covered).filter((p) => isFolder(path.join(root, p)) && real(path.join(root, p)));
   const writableDirs = [];
-  for (const p of wholeFolders(writable)) {
+  for (const p of writableFolders(writable)) {
     const abs = path.join(root, p);
     let have = abs;
     while (!fs.lstatSync(have, { throwIfNoEntry: false })) have = path.dirname(have);
@@ -129,7 +131,7 @@ export function buildPolicy(root0, task, { report }) {
   // a file. Its files are walked for those.
   const prefix = (g) => g.slice(0, g.search(/[*?[]|$/));
   const mayWrite = (d) => d === task.result || (task.result ?? '').startsWith(`${d}/`)
-    || writable.some((g) => !g.startsWith('!') && (prefix(g).startsWith(`${d}/`) || `${d}/`.startsWith(prefix(g))));
+    || writable.some((g) => prefix(g).startsWith(`${d}/`) || `${d}/`.startsWith(prefix(g)));
   const readDirs = coveredDirs.filter((d) => !mayWrite(d));
   const writeInRead = coveredDirs.filter(mayWrite);
 

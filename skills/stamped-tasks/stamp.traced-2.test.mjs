@@ -41,15 +41,6 @@ describe('stamp.mjs: scratch is emptied before the task runs', () => {
     assert.deepEqual(seen(repo), ['cache']);
   });
 
-  test('a file a "!" pattern leaves out is still there', { skip }, () => {
-    const repo = repoWith(['cache/**', '!cache/keep/**']);
-    write(repo, 'cache/old.txt', 'old\n');
-    write(repo, 'cache/keep/k.txt', 'k\n');
-    const r = stamp(repo, ['run']);
-    assert.equal(r.status, 0, r.out);
-    assert.deepEqual(seen(repo), ['cache', 'cache/keep', 'cache/keep/k.txt']);
-  });
-
   test('a link under scratch that points outside the repo is removed as a link, and its target is untouched', { skip }, () => {
     const out = realpathSync(tempDir('outside-'));
     writeFileSync(join(out, 'target.txt'), 'keep me\n');

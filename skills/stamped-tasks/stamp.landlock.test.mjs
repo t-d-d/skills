@@ -315,15 +315,14 @@ test('buildPolicy: a covered folder glob with an exclusion under it gives file r
   assert.ok(!paths.includes('node_modules/a/y.js'));
 });
 
-test('buildPolicy: an exclusion under one folder leaves the folder rules for the others', () => {
+test('buildPolicy: each scratch and output folder P/** names gets one rule, and a file named gets its own', () => {
   const repo = toyRepo();
-  const policy = buildPolicy(repo, { ...TASK, scratch: ['cache/**', '!cache/keep/**', 'seen/**', '!*.tmp'] }, { report: '/nowhere' });
-  const paths = pathsOf(policy);
-  assert.ok(!paths.includes('cache'), JSON.stringify(paths));
-  assert.ok(!paths.includes('seen'), 'an exclusion with no literal prefix may name a path under any folder');
-  const policy2 = buildPolicy(repo, { ...TASK, scratch: ['cache/**', '!cache/keep/**', 'seen/**'] }, { report: '/nowhere' });
-  assert.deepEqual(policy2.rules.find((r) => r.path === 'seen')?.rights, ['ALL']);
-  assert.ok(!pathsOf(policy2).includes('cache'));
+  write(repo, 'cache/old.txt', 'old\n');
+  write(repo, 'one.txt', '');
+  const policy = buildPolicy(repo, { ...TASK, scratch: ['cache/**', 'seen/'], outputs: ['docs/**', 'one.txt'] }, { report: '/nowhere' });
+  for (const p of ['cache', 'seen', 'docs']) assert.deepEqual(policy.rules.find((r) => r.path === p)?.rights, ['ALL'], p);
+  assert.ok(!pathsOf(policy).includes('cache/old.txt'), 'the folder rule writes it');
+  assert.deepEqual(policy.rules.find((r) => r.path === 'one.txt')?.rights, ['ALL_FILE']);
 });
 
 test('buildPolicy: a scratch folder glob makes the folder', () => {

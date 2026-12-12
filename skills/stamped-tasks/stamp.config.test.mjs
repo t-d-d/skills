@@ -365,7 +365,7 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     assert.equal(stamp(repo, ['run', '--no-enforce', 't']).status, 0);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'stamp');
-    config(repo, { t: { ...DEFER, outputs: ['out/**', '!out/tmp/**'] } });
+    config(repo, { t: { ...DEFER, outputs: ['out/a.txt'] } });
     const c = stamp(repo, ['check']);
     assert.equal(c.status, 0, c.out);
     assert.match(c.out, /DEFERRED\s+t\b/);
@@ -583,17 +583,18 @@ describe('stamp.mjs: each task built once from its config', async () => {
 
   test('buildTask fills the defaults and takes ./ off every glob', async () => {
     const { buildTask } = await lib();
-    const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['!./out/x', './out/**'], result: './r/./x.json' });
+    const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['./out/**', './o/x'], result: './r/./x.json' });
     assert.deepEqual(
       { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, env: t.env, tools: t.tools, result: t.result, ci: t.ci, local: t.local },
-      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['!out/x', 'out/**'], env: [], tools: [], result: 'r/x.json', ci: 'confirm', local: 'require' },
+      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['out/**', 'o/x'], env: [], tools: [], result: 'r/x.json', ci: 'confirm', local: 'require' },
     );
     assert.equal(t.isInput('src/a.txt'), true);
     assert.equal(t.isInput('src/b.txt'), false);
     assert.equal(t.isCovered('c'), true);
     assert.equal(t.isScratch('tmp/x'), true);
     assert.equal(t.isOutput('out/a'), true);
-    assert.equal(t.isOutput('out/x'), false);
+    assert.equal(t.isOutput('o/x'), true);
+    assert.equal(t.isOutput('o/y'), false);
     assert.deepEqual(t.definition.inputs, ['./src/**', '!./src/b.txt'], 'the hash reads the globs as the config writes them');
   });
 });
@@ -676,12 +677,56 @@ describe('stamp.mjs: what run sets up before a task, enforced or not', () => {
   });
 
   test('emptying scratch leaves a nested repo\'s .git alone, whatever the glob matches', () => {
-    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], scratch: ['**/logs/**'] } }, { '.gitignore': 'vendor/\nlogs/\n' });
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], scratch: ['vendor/**'] } }, { '.gitignore': 'vendor/\n' });
     write(repo, 'vendor/lib/.git/logs/HEAD', 'reflog\n');
-    write(repo, 'logs/old.txt', 'old\n');
+    write(repo, 'vendor/old.txt', 'old\n');
     const r = stamp(repo, ['run', '--no-enforce']);
     assert.equal(r.status, 0, r.out);
     assert.equal(readFileSync(join(repo, 'vendor/lib/.git/logs/HEAD'), 'utf-8'), 'reflog\n');
-    assert.ok(!existsSync(join(repo, 'logs/old.txt')));
+    assert.ok(!existsSync(join(repo, 'vendor/old.txt')));
+  });
+});
+
+// The kernel grants a folder whole or not at all, so "scratch" and "outputs" name a folder as
+// P/** or a file by its name, and any other entry exits 2 before a task runs.
+describe('stamp.mjs: the forms "scratch" and "outputs" take', async () => {
+  const { skip } = await enforceNeeds();
+  const WHY = 'scratch and outputs name a whole folder as P/\\*\\* or a file by its name, since the kernel grants a folder whole or not at all';
+
+  for (const [key, list, entry] of [
+    ['scratch', ['build/**', '!build/vendor/**'], '!build/vendor/**'],
+    ['outputs', ['docs/*.html'], 'docs/*.html'],
+    ['outputs', ['./docs/*.html'], './docs/*.html'],
+    ['outputs', ['**'], '**'],
+    ['scratch', ['*/cache/**'], '*/cache/**'],
+  ]) {
+    test(`${key} ${JSON.stringify(list)} exits 2 before any task runs, naming the task, the key and ${entry}`, () => {
+      const repo = makeRepo({ a: { run: 'echo ran > ran.txt', inputs: ['src/**'] }, t: { ...PASS, [key]: list } });
+      const r = stamp(repo, ['run', '--no-enforce']);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, new RegExp(`task "t": "${key}" entry ${JSON.stringify(entry).replace(/[*!]/g, '\\$&')}: ${WHY}`));
+      assert.ok(!existsSync(join(repo, 'ran.txt')));
+    });
+  }
+
+  test('scratch build/** lets an enforced task make a file in a folder under build', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'mkdir -p build/sub && echo x > build/sub/out.txt && cat src/a.txt', inputs: ['src/**'], scratch: ['build/**'] } }, { '.gitignore': 'build/\n' });
+    const r = stamp(repo, ['run', '--require-enforced']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(readFileSync(join(repo, 'build/sub/out.txt'), 'utf-8'), 'x\n');
+  });
+
+  test('outputs docs/** lets an enforced task make a new file under docs', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'tr a-z A-Z < src/a.txt > docs/new.html', inputs: ['src/**'], outputs: ['docs/**'] } }, { 'docs/old.html': 'old\n' });
+    const r = stamp(repo, ['run', '--require-enforced']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(existsSync(join(repo, 'docs/new.html')));
+    assert.ok(Object.keys(stampOf(repo, 't').outputs).includes('docs/new.html'));
+  });
+
+  test('outputs docs/index.html and inputs with a ! pattern are accepted', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt > docs/index.html', inputs: ['src/**', '!src/gen/**'], outputs: ['docs/index.html'] } });
+    const r = stamp(repo, ['run', '--no-enforce']);
+    assert.equal(r.status, 0, r.out);
   });
 });

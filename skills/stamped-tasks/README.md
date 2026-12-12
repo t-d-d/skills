@@ -50,6 +50,16 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section already holds them: skip them.
 
+### 2026-12-12: scratch and outputs name a folder or a file
+
+**What changed.** An entry of `scratch` or `outputs` is now `P/**`, where `P` has no wildcard, or a path with no wildcard. Any other entry exits 2 before any task runs and names the task, the key and the entry: a `!` pattern, or a wildcard elsewhere, such as `docs/*.html`, `logs/*.log` or `**`. Before, such an entry was accepted, and an enforced task could not make a new file where it pointed. `inputs` and `covered` still take any glob and `!` patterns.
+
+**What a copy does.**
+
+1. Change each `scratch` or `outputs` entry of another form to `P/**` or a file's name. Move generated files that share a folder with files written by hand into a folder of their own.
+
+**What to expect.** Nothing else. The format version did not rise, so no stamp goes stale unless its `scratch` or `outputs` changed.
+
 ### 2026-12-12: the trace reader and the `untraceable` key are gone
 
 **What changed.** The strace trace reader, which `run` stopped calling once it enforced each task's globs, is deleted with the tests only it used. The `untraceable` task key goes with it: a config that has the key exits 2, names the task, and says that a task that cannot run enforced is not a stamped task. A stamp no longer has an `untraceable` field, and `check` no longer prints `UNTRACEABLE`.
@@ -186,7 +196,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.**
 
-1. A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**", "**/__pycache__/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
+1. A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
 2. Where a task then shows scratch files as read but not declared read, under a scratch glob that held files before the run, add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
 3. A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
 4. A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there. A rename from scratch to outside the repo is fine, as pip makes when it removes a package from a `.venv` that is scratch, but the name may not come back into the repo outside scratch.
