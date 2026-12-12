@@ -730,3 +730,23 @@ describe('stamp.mjs: a run that cannot enforce, and the names that changed', () 
     }
   });
 });
+
+describe('stamp.mjs: what run sets up before a task, enforced or not', () => {
+  test('a missing output file named with no wildcard is made older than any input, so a make-style build still builds it', () => {
+    const run = '[ docs/api.md -nt src/a.txt ] || cp src/a.txt docs/api.md';
+    const repo = makeRepo({ t: { run, inputs: ['src/**'], outputs: ['docs/api.md'] } });
+    const r = stamp(repo, ['run', '--no-enforce']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').outputs), ['docs/api.md']);
+  });
+
+  test('emptying scratch leaves a nested repo\'s .git alone, whatever the glob matches', () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], scratch: ['**/logs/**'] } }, { '.gitignore': 'vendor/\nlogs/\n' });
+    write(repo, 'vendor/lib/.git/logs/HEAD', 'reflog\n');
+    write(repo, 'logs/old.txt', 'old\n');
+    const r = stamp(repo, ['run', '--no-enforce']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(readFileSync(join(repo, 'vendor/lib/.git/logs/HEAD'), 'utf-8'), 'reflog\n');
+    assert.ok(!existsSync(join(repo, 'logs/old.txt')));
+  });
+});

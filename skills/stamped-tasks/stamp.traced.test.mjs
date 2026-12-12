@@ -117,6 +117,15 @@ describe('stamp.mjs: an enforced run', () => {
     const failing = makeRepo({ t: { run: 'cat src/a.txt; exit 3', inputs: ['src/**'] } });
     assert.equal(stamp(failing, ['discover', 't']).status, 3, 'discover exits with the task\'s status');
   });
+
+  test('"stamp discover" of a Python task twice writes no __pycache__ in the repo, and lists none', { skip: skip || (!python && 'python3 is absent') }, () => {
+    const repo = makeRepo({ t: { run: 'python3 -c "import mod"', inputs: ['mod.py'] } }, { 'mod.py': 'x = 1\n' });
+    stamp(repo, ['discover', 't']);
+    const r = stamp(repo, ['discover', 't']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(!existsSync(join(repo, '__pycache__')));
+    assert.doesNotMatch(r.out, /\.pyc/);
+  });
 });
 
 describe('stamp.mjs: how run counts what the kernel refused', () => {
@@ -126,6 +135,18 @@ describe('stamp.mjs: how run counts what the kernel refused', () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /^note: t: the kernel refused these writes, and the task went on\. A "scratch" glob that names them would allow them\.\n\s+refused writes \(1\):\n\s+junk\.txt\nSTAMPED  t /m);
     assert.equal(stampOf(repo, 't').enforced, true);
+  });
+
+  test('a task that removes the record of what was refused ends REFUSED with a line, and the tasks after it run', { skip }, () => {
+    const repo = makeRepo({
+      t: { run: 'cat src/a.txt; rm -f "$TMPDIR/../refused.log"', inputs: ['src/**'] },
+      u: { run: 'cat src/b.txt', inputs: ['src/**'] },
+    });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^REFUSED  t: the record of what the kernel refused is gone, .* No stamp written\.$/m);
+    assert.ok(!hasStamp(repo, 't'));
+    assert.match(r.out, /^STAMPED  u /m);
   });
 
   test('a declared file whose mode refuses the read is no refused read of the globs', { skip: skip || (process.getuid?.() === 0 && 'root reads a file whatever its mode') }, () => {

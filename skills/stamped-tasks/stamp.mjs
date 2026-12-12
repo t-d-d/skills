@@ -859,9 +859,16 @@ export function emptyScratch(root, task) {
     if (!st) return;
     if (st.isDirectory()) {
       if (abs !== root && !realFolder(abs)) return;
-      for (const name of fs.readdirSync(abs)) {
+      let names;
+      try {
+        names = fs.readdirSync(abs);
+      } catch {
+        return; // a folder that cannot be listed holds nothing this can remove
+      }
+      for (const name of names) {
         const child = rel ? `${rel}/${name}` : name;
-        if (!ALWAYS_IGNORED(child)) remove(child);
+        // A nested repo's git folder is never scratch, whatever a glob such as **/logs/** matches.
+        if (!ALWAYS_IGNORED(child) && name !== '.git') remove(child);
       }
     } else if (task.isScratch(rel)) {
       fs.unlinkSync(abs);
@@ -871,8 +878,14 @@ export function emptyScratch(root, task) {
   for (const p of wholeFolders(task.scratch)) {
     const abs = path.join(root, p);
     const prune = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
+      let ents;
+      try {
+        ents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of ents) {
+        if (!e.isDirectory() || e.name === '.git') continue;
         const sub = path.join(dir, e.name);
         prune(sub);
         if (fs.readdirSync(sub).length === 0) fs.rmdirSync(sub);
@@ -918,6 +931,8 @@ function prepare(root, task) {
     if (dirs === null) return;
     folders.push(...dirs);
     fs.closeSync(fs.openSync(abs, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644));
+    // Older than any input, so a make-style build does not take the empty file for a fresh one.
+    fs.utimesSync(abs, 0, 0);
     made.push(rel);
   };
   if (task.result) ready(task.result, true);
@@ -2329,6 +2344,9 @@ function execute(root, task, { enforce }) {
         for (let p = rel; p !== '.'; p = path.posix.dirname(p)) if (readable.has(p)) return true;
         return false;
       };
+      // The log sits outside the repo, where the task may write. A task that removed it, as one
+      // that clears the temporary folder does, leaves no record of what the kernel refused.
+      if (!fs.existsSync(log)) return { ...done, unread: true };
       const refusals = readRefusals(linesOf(log), root, canRead);
       // What the run itself may change: the result file, the run's own folder where the temp
       // folder is in the repo, and a file in the repo that this command's own output goes to.
@@ -2385,7 +2403,8 @@ function readResult(root, task) {
 /**
  * Runs a task and finds the facts judgeRun reads: `unlisted` where the tree could not be read,
  * `linked` where an undeclared file has a second name, else `exit` and `seconds`, and then
- * `refusedToStart` where the helper would not start the task, and `refusals` from an enforced
+ * `refusedToStart` where the helper would not start the task, `unread` where the task removed
+ * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
  * task's snapshot, `differs`, `enforced`, and the "result" the run wrote as `result` and `lost`.
  */
@@ -2397,6 +2416,7 @@ function gatherRun(tree, task, name, { enforce }) {
   if (res.linked) return { linked: res.linked };
   const { exit, seconds } = res;
   if (res.refusedToStart) return { exit, seconds, refusedToStart: res.refusedToStart };
+  if (res.unread) return { exit, seconds, unread: true };
   const refusals = res.refusals ? judgeRefusals(name, task, res.policy, res.refusals) : null;
   if (exit !== 0 || refusals?.reads.length || refusals?.unplaced.length) return { exit, seconds, refusals };
   const after = snapshot(root, task, process.env, tree);
@@ -2437,6 +2457,7 @@ export function judgeRun(facts, { name, task, confirm, runner, today, before }) 
   if (facts.unlisted) return out('UNLISTED', { lists: [{ label: 'folders', items: facts.unlisted }] });
   if (facts.linked) return out('LINKED', { lists: [{ label: 'files', items: facts.linked }] });
   if (facts.refusedToStart) return out('REFUSED', { why: facts.refusedToStart });
+  if (facts.unread) return out('REFUSED', { unread: true });
   const read = refusals && (refusals.reads.length > 0 || refusals.unplaced.length > 0);
   if (facts.exit !== 0) return out('FAILED', { exit: facts.exit, refusals: read ? refusals : null });
   if (read) return out('REFUSED', { refusals });
@@ -2484,6 +2505,8 @@ export function render(r) {
     lines.push(`LINKED   ${name}: these files have a second name, which the task could read unseen. Declare them, or remove the other name. Not run, and no stamp written.`, ...lists());
   } else if (code === 'FAILED') {
     lines.push(`FAILED   ${name}  (exit ${r.exit}). No stamp written.`, ...refused());
+  } else if (code === 'REFUSED' && r.unread) {
+    lines.push(`REFUSED  ${name}: the record of what the kernel refused is gone, as when the task removes files from the temporary folder it runs in, so what it read is not known. No stamp written.`);
   } else if (code === 'REFUSED' && r.why) {
     lines.push(`REFUSED  ${name}: ${r.why}. Not run, and no stamp written.`);
   } else if (code === 'REFUSED') {
@@ -2847,7 +2870,9 @@ function cli(root, argv, { runner }) {
     console.log(`RUN      ${name}: ${task.run}  (discover: unenforced, and no stamp written)`);
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
     try {
-      const env = { ...process.env, PWD: root, GIT_OPTIONAL_LOCKS: '0' };
+      // As an enforced run does: temporary files and Python's caches outside the repo.
+      fs.mkdirSync(path.join(tmp, 'tmp'));
+      const env = { ...process.env, PWD: root, GIT_OPTIONAL_LOCKS: '0', TMPDIR: path.join(tmp, 'tmp'), PYTHONPYCACHEPREFIX: path.join(tmp, 'pycache') };
       const prep = prepare(root, task);
       let r;
       try {

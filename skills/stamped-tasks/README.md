@@ -49,36 +49,6 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may write what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
 - Lists a task that reads another's outputs after it in `stamp.config.json`. `run` exits 2 where one is listed first, and names the order it needs.
 
-## Updating a copy made before enforcement
-
-A copy whose `stamp.mjs` says `FORMAT = 11` or lower follows what a task read with a trace, and has no `stamp discover`. This one has the kernel enforce each task's globs with Landlock. The sections below this one tell of earlier versions in their words: where they say traced, read enforced, and where they differ from this section, this one holds.
-
-The names changed, and no old one is kept as a second spelling. An old flag exits 2 and names the new one.
-
-| Old | New |
-|---|---|
-| the stamp's `traced` field | `enforced` |
-| `check --require-traced` | `check --require-enforced` |
-| `run --no-trace` | `run --no-enforce` |
-| `run --strict` | `run --require-enforced` |
-| `UNTRACED`, and "untraced" in a printed line | `UNENFORCED`, "unenforced" |
-
-After updating such a copy:
-
-- Change the workflow's flags as the table says, or take the jobs from `assets/github-workflow.yml`. Its "Install strace and python3" steps install python3 where a job runs in a container that lacks it.
-- Change any text of the repo's own that says "traced", such as a `CLAUDE.md` line or a runbook.
-- python3 is needed beside strace, and strace 5.15 or later. A self-hosted runner needs a kernel with Landlock ABI 2 or later as well as ptrace.
-- Every stamp reads stale once, since the format version rose. Run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request.
-- A task may write only what its `scratch`, `outputs` and `result` name. A task that wrote new git-ignored files outside scratch, such as a cache or `__pycache__`, now has those writes refused: name them in `scratch`. Python's `__pycache__` goes to a temporary folder already, since `run` sets `PYTHONPYCACHEPREFIX`.
-- `run` empties a task's scratch before the task runs, in `run`, `discover` and `audit`. A task that relied on what an earlier run left there, such as a warm cache, starts cold each time. A scratch glob that matches a file git tracks exits 2. Name a scratch folder as `P/**`: a glob such as `logs/*.log` matches nothing once emptied, and the task cannot make the files again.
-- A read under scratch is now a read of what this run wrote, so the `covered` globs added for reads under scratch can go.
-- No task may write under `.git`. A task that runs `git add`, `git commit` or `git config` fails. `.stamps` is like any undeclared file, so a task that reads stamps ends `REFUSED`.
-- No build script may remove its output or scratch folder whole. `rm -rf dist` fails: use `find dist -mindepth 1 -delete`.
-- The `result` file is made empty before each run, so a task that writes none gets a stamp with no result. A task may write its result in place only. One that renames a file over it puts the result under a scratch folder, as `"result": "out/result.json"` with `"scratch": ["out/**"]`.
-- A task may not make a new entry directly in a folder above the repo. `run` names the path, and for a folder, the `mkdir -p` line to run before `stamp run`.
-- `run --require-enforced` only refuses to stamp a run that was not enforced. Nothing is said about probes any more, and the lists of files made but not declared, of probes and of declared files not read are gone from `run`. `stamp discover <task>` lists what a task read.
-- Delete `trace.property.test.mjs`, and the stamped task that ran it, if the repo had one.
-
 ## Updating a copy made before the order was required
 
 `run` used to run a task again, in rounds, where it sat before a task that wrote its inputs, and said so in a note. It now exits 2 with `list <writer> before <reader>` and the file, before any task runs where the file is in the tree, and after the writer runs where the run made it. After updating such a copy:
@@ -163,3 +133,33 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 - **Flaky tasks.** One pass is recorded as a pass, and a build that does not give the same bytes twice is recorded as built. Only `audit` finds this, so schedule it.
 - **Forgery.** The runner check stops a stamp written outside CI by accident. Anyone can set `STAMP_RUNNER=ci`.
 - **Two pull requests that change one task's inputs.** Both rewrite the same stamp file, and a build's outputs with it, so the second to merge has a conflict and reruns the task.
+
+## Changes
+
+### 2026-12-12: run enforces each task's globs (format 12)
+
+**What changed.** `run` has the kernel, through Landlock, refuse a task any read its globs do not declare and any write outside its `scratch`, `outputs` and `result`, in place of reading a trace. `stamp discover <task>` lists what a task read, to write its globs from. The names below changed, and no old one is kept as a second spelling: an old flag exits 2 and names the new one.
+
+| Old | New |
+|---|---|
+| the stamp's `traced` field | `enforced` |
+| `check --require-traced` | `check --require-enforced` |
+| `run --no-trace` | `run --no-enforce` |
+| `run --strict` | `run --require-enforced` |
+| `UNTRACED`, and "untraced" in a printed line | `UNENFORCED`, "unenforced" |
+
+**What a copy does.**
+
+1. Change the workflow's flags as the table says, or take the jobs from `assets/github-workflow.yml`. Its "Install strace and python3" steps install python3 where a job runs in a container that lacks it.
+2. Change any text of the repo's own that says "traced", such as a `CLAUDE.md` line or a runbook. The sections above on earlier versions say traced: read enforced, and where they differ from this entry, this entry holds.
+3. Install python3 beside strace, and strace 5.15 or later. Give a self-hosted runner a kernel with Landlock ABI 2 or later, as well as ptrace.
+4. Name in `scratch` each new file a task writes outside its `scratch`, `outputs` and `result`, such as a cache. Python's `__pycache__` needs no entry: `run` sends it to a temporary folder.
+5. Check that no task writes under `.git` (`git add`, `git commit`, `git config`) or reads `.stamps`.
+6. Check that no task relies on what an earlier run left in its scratch: `run`, `discover` and `audit` empty scratch first. Name a scratch folder as `P/**`, and drop a `scratch` glob that matches a tracked file, which now exits 2.
+7. Check that no build script removes its output or scratch folder whole. Change `rm -rf dist` to `find dist -mindepth 1 -delete`.
+8. Put a `result` that a task renames into place under a scratch folder, as `"result": "out/result.json"` with `"scratch": ["out/**"]`.
+9. Make, before `stamp run`, any folder a task makes directly in a folder above the repo. `run` prints the `mkdir -p` line.
+10. Drop the `covered` globs added only for reads under scratch, which now read what this run wrote.
+11. Delete `trace.property.test.mjs`, and the stamped task that ran it, if the repo had one.
+
+**What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request. A refused read ends `REFUSED` with no stamp, and a refused write alone prints a note. `run --require-enforced` only refuses to stamp a run that was not enforced. `run` no longer lists probes, files made but not declared, or declared files not read: `stamp discover` lists the last.
