@@ -216,9 +216,9 @@ const repoFiles = (root) => {
  * With `order`, exit 2 too where a task's "outputs" match a file that the "inputs" of a task
  * listed before it match, since that task would read the file before it is written.
  */
-function refuseClashes(root, all, { order }) {
+function refuseClashes(tree, all, { order }) {
   const tasks = Object.entries(all);
-  const files = repoFiles(root)
+  const files = tree.files()
     .filter((f) => !ALWAYS_IGNORED(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
     .map((f) => f.path)
     .sort();
@@ -301,6 +301,68 @@ function runTool(cmd, root) {
   return { value: err ? `${out}\nstderr: ${err}` : out, failed: null };
 }
 
+/**
+ * The tree as one command reads it until a task runs: git's list of files, which of them differ
+ * from the last commit, what git's index records, whether git reads the executable bit from the
+ * disk, each file's hash and what each task's tools print, each found once and kept. A task's run changes the tree, so whatever runs a task
+ * calls `drop` after it, and the next read finds it all again.
+ */
+export class Tree {
+  constructor(root) {
+    this.root = root;
+    this.drop();
+  }
+
+  drop() {
+    this.listed = undefined;
+    this.changed = undefined;
+    this.index = undefined;
+    this.modeOn = undefined;
+    this.hashes = new Map();
+    this.tools = new Map();
+  }
+
+  /** The files git sees, as repoFiles gives them. */
+  files() {
+    return (this.listed ??= repoFiles(this.root));
+  }
+
+  /** What git's index records for `f`, as { mode, object }, or undefined. */
+  recorded(f) {
+    return (this.index ??= indexEntries(this.root)).get(f);
+  }
+
+  /** Whether git reads the executable bit from the disk. */
+  fileMode() {
+    return (this.modeOn ??= fileModeOn(this.root));
+  }
+
+  /**
+   * The hash `make` gives for `f`, kept while what lstat says of it, `st`, is the same. A link's
+   * hash holds what it points at, and a submodule's what is in it, and lstat shows neither, so
+   * for those only `drop` keeps the hash true.
+   */
+  hash(f, st, make) {
+    const key = [st.dev, st.ino, st.size, st.mode, st.mtimeMs, st.ctimeMs].join(':');
+    const had = this.hashes.get(f);
+    if (had?.key === key) return had.hash;
+    const hash = make();
+    this.hashes.set(f, { key, hash });
+    return hash;
+  }
+
+  /**
+   * What a task's tool says, as runTool gives it. Each task runs its own tools, so two that
+   * list one command each get what it printed when it ran for them.
+   */
+  tool(task, cmd) {
+    if (!this.tools.has(task)) this.tools.set(task, new Map());
+    const said = this.tools.get(task);
+    if (!said.has(cmd)) said.set(cmd, runTool(cmd, this.root));
+    return said.get(cmd);
+  }
+}
+
 // A symlink is hashed by where it points, whatever it points at, so repointing it is drift.
 // When it reaches a regular file, that file's bytes are in the hash too, as they were before
 // links were hashed this way.
@@ -320,13 +382,11 @@ function hashLink(abs) {
  * one hash over those, null for a task that declares none. A file "outputs" matches is never
  * one of the same task's inputs, so a build does not make itself stale.
  */
-export function snapshot(root, task, env = process.env) {
+export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
   const files = {};
   const outputs = {};
-  let index;
-  const recorded = (f) => (index ??= indexEntries(root)).get(f);
-  let modeOn;
-  for (const { path: f, abs } of repoFiles(root).sort(byPath)) {
+  const recorded = (f) => tree.recorded(f);
+  for (const { path: f, abs } of [...tree.files()].sort(byPath)) {
     if (ALWAYS_IGNORED(f)) continue;
     const into = task.isOutput(f) ? outputs : task.isInput(f) ? files : null;
     if (!into) continue;
@@ -334,12 +394,12 @@ export function snapshot(root, task, env = process.env) {
     let hash = null;
     if (st?.isFile()) {
       // Where git does not read the bit from the disk, it is the one git records.
-      modeOn ??= fileModeOn(root);
-      hash = hashFile(abs, modeOn ? st.mode & 0o100 : recorded(f)?.mode === '100755');
-    } else if (st?.isSymbolicLink()) hash = hashLink(abs);
+      hash = tree.hash(f, st, () => hashFile(abs, tree.fileMode() ? st.mode & 0o100 : recorded(f)?.mode === '100755'));
+    } else if (st?.isSymbolicLink()) hash = tree.hash(f, st, () => hashLink(abs));
     else if (into === files && recorded(f)?.mode === '160000') {
-      // A submodule is listed as its folder. One that is not checked out may have none.
-      hash = hashSubmodule(root, f, abs, recorded(f).object);
+      // A submodule is listed as its folder. One that is not checked out may have none. Its
+      // folder's lstat does not change with what is in it, so it is hashed once in a tree.
+      hash = tree.hash(f, st ?? {}, () => hashSubmodule(root, f, abs, recorded(f).object));
     }
     // Otherwise tracked, and deleted in the working tree.
     if (hash === null) continue;
@@ -351,7 +411,7 @@ export function snapshot(root, task, env = process.env) {
   const tools = {};
   const toolsFailed = [];
   for (const cmd of task.tools) {
-    const { value, failed } = runTool(cmd, root);
+    const { value, failed } = tree.tool(task, cmd);
     tools[cmd] = value;
     if (failed) toolsFailed.push([cmd, failed]);
   }
@@ -2043,17 +2103,19 @@ function readResult(root, task) {
  * as `made` and the outputs it left as they were as `unwritten`. `before` is the snapshot
  * from before the run.
  */
-function gatherRun(root, task, before, { trace }) {
+function gatherRun(tree, task, before, { trace }) {
+  const { root } = tree;
   const res = execute(root, task, { trace });
+  tree.drop();
   if (res.unlisted) return { unlisted: res.unlisted };
   const { exit, seconds } = res;
   if (exit !== 0 || res.untraced) return { exit, seconds, untraced: res.untraced };
   if (res.trace?.refused) return { exit, seconds, refused: res.trace.refused };
-  const after = snapshot(root, task);
+  const after = snapshot(root, task, process.env, tree);
   const facts = { exit, seconds, after, differs: res.differs ?? [], trace: res.trace, made: [], unwritten: [] };
   if (after.inputHash === before.inputHash && facts.differs.length === 0 && res.trace) {
     // The files git sees now that were not there before the run: what the run made.
-    facts.made = repoFiles(root)
+    facts.made = tree.files()
       .filter((f) => !ALWAYS_IGNORED(f.path) && !res.before.has(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
       .map((f) => f.path);
     // An output from before the run that is as it was: an earlier build may have left it.
@@ -2215,6 +2277,8 @@ export function render(r) {
 function cli(root, argv, { runner }) {
   const stampsDir = path.join(root, '.stamps');
   const stampPath = (name) => path.join(stampsDir, `${name}.json`);
+  // The tree as the command reads it. Whatever runs a task drops what it holds.
+  const tree = new Tree(root);
   // The stamp, or null where there is no file. A stamp that cannot be read, is not JSON or is
   // not an object, as one left with merge conflict markers, gives { unreadable: why }, and
   // `stuck` where the file itself cannot be read, so a new stamp could not be written over it.
@@ -2242,7 +2306,7 @@ function cli(root, argv, { runner }) {
   // stamp and its outputs do not: one was edited, added or removed after the run that wrote
   // the stamp. An unreadable stamp vouches for nothing, and no runner can leave it.
   const stateOf = (name, task) => {
-    const snap = snapshot(root, task);
+    const snap = snapshot(root, task, process.env, tree);
     const read = readStamp(name);
     if (!read) return { state: 'missing', snap, stamp: null };
     if (read.unreadable) return { state: 'unreadable', snap, stamp: null, why: read.unreadable, stuck: Boolean(read.stuck) };
@@ -2251,12 +2315,11 @@ function cli(root, argv, { runner }) {
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
-  // The files git sees that differ from the last commit, or null where there is none. One scan
-  // serves a command, and `run` forgets it before each task, since a task changes the tree.
-  // Any other git failure ends the command: it would change which tasks are left to a runner.
-  let changedFiles;
+  // The files git sees that differ from the last commit, or null where there is none. The tree
+  // keeps them until a task runs. Any other git failure ends the command: it would change which
+  // tasks are left to a runner.
   const uncommitted = () => {
-    if (changedFiles !== undefined) return changedFiles;
+    if (tree.changed !== undefined) return tree.changed;
     const git = (...args) => {
       const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
       return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
@@ -2268,12 +2331,12 @@ function cli(root, argv, { runner }) {
       const r = git(...args);
       if (!r.ok) {
         const head = git('rev-parse', '--verify', '-q', 'HEAD');
-        if (head.status === 1 && !head.out) return (changedFiles = null);
+        if (head.status === 1 && !head.out) return (tree.changed = null);
         die(`git ${args.join(' ')} failed: ${r.why}`);
       }
       found.push(...r.out.split('\0').filter(Boolean));
     }
-    return (changedFiles = found);
+    return (tree.changed = found);
   };
 
   // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
@@ -2365,7 +2428,6 @@ function cli(root, argv, { runner }) {
     // stamp in this run and left its outputs as its stamp or git holds them, so it blocks no
     // task that reads them.
     const runOne = (name, task, force) => {
-      changedFiles = undefined;
       const before = stateOf(name, task);
       const skip = (why, then = 'Name the task to run it here.') => {
         console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. ${then})`);
@@ -2416,7 +2478,7 @@ function cli(root, argv, { runner }) {
         const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
         console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
         executed = true;
-        facts = gatherRun(root, task, before.snap, { trace });
+        facts = gatherRun(tree, task, before.snap, { trace });
       }
       const today = new Date().toISOString().slice(0, 10);
       const result = judgeRun(facts, { name, task, strict, confirm, runner, today, before });
@@ -2446,7 +2508,7 @@ function cli(root, argv, { runner }) {
       if (!ok) failed.add(name);
       if (ok === STUCK) stuck.add(name);
       if (ok === true) passed.push([name, task]);
-      if (executed) refuseClashes(root, all, { order: true });
+      if (executed) refuseClashes(tree, all, { order: true });
     }
     // A later task may still have changed an earlier one's inputs through files its "outputs"
     // do not match, such as its scratch. The stamp then no longer holds, and the run fails.
@@ -2476,13 +2538,14 @@ function cli(root, argv, { runner }) {
       }
       console.log(`AUDIT    ${name}: ${task.run}`);
       const res = execute(root, task, { trace: false });
+      tree.drop();
       if (res.exit !== 0) {
         console.log(`DISAGREE ${name}: the stamp says pass, and the rerun exited ${res.exit}.`);
         lies++;
         continue;
       }
       // The rerun's outputs stay in the working tree, so `git diff` shows how they differ.
-      const rerun = snapshot(root, task);
+      const rerun = snapshot(root, task, process.env, tree);
       if (rerun.outputHash !== (stamp.outputHash ?? null)) {
         console.log(`DISAGREE ${name}: the rerun wrote outputs that differ from the stamped ones.`);
         printList('outputs', fileDrift(stamp.outputs, rerun.outputs));
@@ -2517,7 +2580,7 @@ function cli(root, argv, { runner }) {
   const outputs = (tasks, flags) => {
     const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => task.isOutput);
     // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
-    const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
+    const paths = tree.files().filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
     const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
     process.stdout.write(Buffer.concat(paths.sort(byPath).flatMap((f) => [f.raw, end])));
     return 0;
@@ -2553,7 +2616,7 @@ function cli(root, argv, { runner }) {
   for (const n of names) if (!Object.hasOwn(all, n)) die(`unknown task "${n}"`);
   // Named tasks run and are checked in the order the config lists them, each once.
   const selected = Object.entries(all).filter(([n]) => names.length === 0 || names.includes(n));
-  if (cmd === 'run' || cmd === 'check') refuseClashes(root, all, { order: cmd === 'run' });
+  if (cmd === 'run' || cmd === 'check') refuseClashes(tree, all, { order: cmd === 'run' });
   return commands[cmd](selected, flags, names.length > 0);
 }
 
