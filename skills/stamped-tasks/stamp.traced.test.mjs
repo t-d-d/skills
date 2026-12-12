@@ -149,8 +149,9 @@ describe('stamp.mjs: how run counts what the kernel refused', () => {
     assert.match(r.out, /^STAMPED  u /m);
   });
 
+  // In "covered", so the stamp need not hash the file, which run could not read either.
   test('a declared file whose mode refuses the read is no refused read of the globs', { skip: skip || (process.getuid?.() === 0 && 'root reads a file whatever its mode') }, () => {
-    const repo = makeRepo({ t: { run: 'cat src/a.txt; cat src/b.txt || true', inputs: ['src/**'] } });
+    const repo = makeRepo({ t: { run: 'cat src/a.txt; cat src/b.txt || true', inputs: ['src/a.txt'], covered: ['src/b.txt'] } });
     chmodSync(join(repo, 'src/b.txt'), 0);
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
