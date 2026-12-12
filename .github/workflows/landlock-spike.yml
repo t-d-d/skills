@@ -1,0 +1,39 @@
+# Spike, not for main: runs spike/landlock/checks.sh on GitHub's hosted runners
+# and inside a container, to see whether Landlock works there.
+name: Landlock spike
+
+on:
+  push:
+    branches: ['claude/upbeat-pasteur-9f3rxs']
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install strace
+        run: command -v strace || (sudo apt-get update -q && sudo apt-get install -yq strace)
+      - name: Checks
+        run: bash spike/landlock/checks.sh
+
+  container:
+    runs-on: ubuntu-latest
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install python3, git and strace
+        run: |
+          apt-get update -q
+          apt-get install -yq python3 git strace
+      - name: Checks
+        run: bash spike/landlock/checks.sh
