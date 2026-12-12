@@ -944,7 +944,6 @@ describe('stamp.mjs: the trace parser ends at the first call that changes what w
   test('a rename or a hard link from inside scratch to outside it is refused', async () => {
     const out = {
       'a rename out of scratch': mv('tmp/t1', 'n1'),
-      'a rename out of the repo': `100 rename("tmp/t1", "/elsewhere/t1") = 0`,
       'a swap with a name outside scratch': mv('n1', 'tmp/t1', 'RENAME_EXCHANGE'),
       'a hard link out of scratch': `100 link("tmp/t1", "n1") = 0`,
     };
@@ -1560,11 +1559,11 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
     unfollowed(await parse([exec('/proc/self/fd/3/tool')]), 'execve');
     unfollowed(await parse([exec('/dev/fd/3')]), 'execve');
     unfollowed(await parse(['100 rename("/proc/self/fd/3/a.txt", "/proc/self/fd/3/b.txt") = 0']), 'rename');
-    unfollowed(await parse([open('/proc/self/fd/3/a.txt', 'src/a.txt')]), 'openat');
     unfollowed(await parse([exec('/proc/77/cwd/tool')]), 'execve');
-    const reopened = await parse([open('/proc/self/fd/3', 'src/a.txt'), open('/dev/stdin', 'src/a.txt')]);
+    // An open returns a descriptor, and the path strace prints for it says which file it is.
+    const reopened = await parse([open('/proc/self/fd/3', 'src/a.txt'), open('/dev/stdin', 'src/a.txt'), open('/proc/self/fd/4/tool', 'bin/tool')]);
     assert.equal(reopened.refused, null);
-    assert.deepEqual([...reopened.reads], ['src/a.txt']);
+    assert.deepEqual([...reopened.reads].sort(), ['bin/tool', 'src/a.txt']);
     // The program a process is running was read when it was run.
     const again = await parse([exec('/proc/self/exe'), '100 readlink("/proc/self/exe", "/usr/bin/x", 4096) = 10']);
     assert.equal(again.refused, null);
@@ -1657,11 +1656,11 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
     unfollowed(await parse(['100 chdir("/o/n") = 0', '100 mkdir("/o/m", 0777) = 0', '100 rename("/o/m", "/o/n") = 0'], { look: now }), 'rename');
   });
 
-  test('a name under /proc, /sys or /dev is not looked at', async () => {
+  test('a name under /proc or /sys is not looked at, and one under /dev is', async () => {
     const asked = [];
-    const t = await parse([exec('/dev/shm/tool'), '100 unlink("/dev/shm/tool") = 0', `100 openat(AT_FDCWD<${ROOT}>, "/sys/x/y", O_RDONLY) = ${ENOENT}`], { look: (abs) => (asked.push(abs), null) });
+    const t = await parse([exec('/proc/9/x'), '100 unlink("/proc/9/x") = 0', `100 openat(AT_FDCWD<${ROOT}>, "/sys/x/y", O_RDONLY) = ${ENOENT}`, exec('/dev/shm/tool')], { look: (abs) => (asked.push(abs), abs === '/dev/shm/tool' ? { kind: 'f' } : { kind: 'd' }) });
     assert.equal(t.refused, null);
-    assert.deepEqual(asked, []);
+    assert.deepEqual(asked, ['/dev', '/dev/shm', '/dev/shm/tool']);
   });
 
   test('the two names RENAME_EXCHANGE swaps each carry what was at the other', async () => {
@@ -1809,6 +1808,297 @@ describe('stamp.mjs: the trace parser, on what a fourth review found', () => {
   });
 });
 
+describe('stamp.mjs: the trace parser, on what a fifth review found', () => {
+  const ROOT = '/repo';
+  const BEFORE = tree('src/a.txt', 'bin/tool', ['lnk', 'src/a.txt'], ['dir', 'bin'], ['src/l', 'a.txt'], 'tmp/t1', ['tmp/tl', 't1'], 'tmp/sub/t2', 'out/o1');
+  const parse = async (lines, options) => (await lib()).parseTrace(lines.join('\n'), ROOT, BEFORE, options);
+  const exec = (p, pid = 100) => `${pid} execve("${p}", ["x"], 0x7ffd1 /* 9 vars */) = 0`;
+  const open = (p, at = p, pid = 100) => `${pid} openat(AT_FDCWD<${ROOT}>, "${p}", O_RDONLY) = 3<${at.startsWith('/') ? at : `${ROOT}/${at}`}>`;
+  const fork = (child, pid = 100) => `${pid} clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|SIGCHLD, child_tidptr=0x7f) = ${child}`;
+  const thread = (child, pid = 100) => `${pid} clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_THREAD, exit_signal=0, stack=0x7f, stack_size=0x7f}, 88) = ${child}`;
+  const ENOENT = '-1 ENOENT (No such file or directory)';
+  const look = (now) => (abs) => (abs in now ? now[abs] : null);
+  const unfollowed = (t, call) => {
+    assert.equal(t.refused?.why, 'unfollowed', JSON.stringify(t.refused));
+    if (call) assert.equal(t.refused.call, call);
+  };
+
+  test('a call from the folder a process is in, while a thread of it changes folder, cannot be placed', async () => {
+    const moving = [thread(101), '101 chdir("/elsewhere" <unfinished ...>'];
+    const done = '101 <... chdir resumed>)              = 0';
+    unfollowed(await parse([...moving, '100 readlink("lnk", "src/a.txt", 256) = 9', done]), 'readlink');
+    // A call that says which folder it starts from is placed by that.
+    const said = await parse([...moving, open('src/a.txt'), done]);
+    assert.equal(said.refused, null);
+    assert.deepEqual([...said.reads], ['src/a.txt']);
+    // Once the move is over, the folder is known again.
+    const after = await parse([...moving, done, `100 chdir("${ROOT}") = 0`, exec('bin/tool')]);
+    assert.deepEqual([...after.reads], ['bin/tool']);
+    const fd = [thread(101), `101 fchdir(5</elsewhere> <unfinished ...>`, '100 readlink("lnk", "src/a.txt", 256) = 9', '101 <... fchdir resumed>)             = 0'];
+    unfollowed(await parse(fd), 'readlink');
+  });
+
+  test('a child forked while a thread of its parent changes folder is in no known folder', async () => {
+    const begun = '100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|SIGCHLD <unfinished ...>';
+    const born = '100 <... clone resumed>, child_tidptr=0x7f) = 200';
+    const during = [thread(101), '101 chdir("/elsewhere" <unfinished ...>', begun, '101 <... chdir resumed>)              = 0', born];
+    unfollowed(await parse([...during, exec('bin/tool', 200)]), 'execve');
+    const around = [thread(101), begun, '101 chdir("/elsewhere") = 0', born];
+    unfollowed(await parse([...around, exec('bin/tool', 200)]), 'execve');
+    // A call of the child's that says its folder places it.
+    const placed = await parse([...around, open('src/a.txt', 'src/a.txt', 200), exec('bin/tool', 200)]);
+    assert.equal(placed.refused, null);
+    assert.deepEqual([...placed.reads].sort(), ['bin/tool', 'src/a.txt']);
+    // A child that changed folder itself is where it went.
+    const moved = await parse([thread(101), begun, `200 chdir("${ROOT}/bin") = 0`, '101 chdir("/elsewhere") = 0', born, exec('./tool', 200)]);
+    assert.deepEqual([...moved.reads], ['bin/tool']);
+  });
+
+  test('a name a call rests on cannot be removed or replaced while the call is still open in the trace', async () => {
+    const begun = [fork(200), '200 execve("/o/prog", ["x"], 0x7ffd1 /* 9 vars */ <unfinished ...>'];
+    const done = '200 <... execve resumed>)             = 0';
+    unfollowed(await parse([...begun, '100 unlink("/o/prog") = 0', done], { look: look({ '/o': { kind: 'd' } }) }), 'unlink');
+    unfollowed(await parse([...begun, '100 rename("/o/plain", "/o/prog") = 0', done], { look: look({ '/o': { kind: 'd' }, '/o/prog': { kind: 'f' } }) }), 'rename');
+    const failing = [fork(200), `200 access("/o/d/x", F_OK <unfinished ...>`, '100 unlink("/o/d") = 0', `200 <... access resumed>)              = ${ENOENT}`];
+    unfollowed(await parse(failing, { look: look({ '/o': { kind: 'd' } }) }), 'unlink');
+    // An open says for itself which file it reached.
+    const opened = [fork(200), `200 openat(AT_FDCWD<${ROOT}>, "/o/f", O_RDONLY <unfinished ...>`, '100 unlink("/o/f") = 0', '200 <... openat resumed>)              = 3</o/f>'];
+    assert.equal((await parse(opened, { look: look({ '/o': { kind: 'd' } }) })).refused, null);
+  });
+
+  test('a thread that takes a folder of its own leaves the others where they were', async () => {
+    const t = await parse([thread(101), '101 unshare(CLONE_FS) = 0', '101 chdir("/elsewhere") = 0', exec('bin/tool')]);
+    assert.equal(t.refused, null);
+    assert.deepEqual([...t.reads], ['bin/tool']);
+    const ns = await parse([thread(101), '101 unshare(CLONE_NEWNS|CLONE_NEWUSER) = 0', '101 chdir("/elsewhere") = 0', exec('bin/tool')]);
+    assert.deepEqual([...ns.reads], ['bin/tool']);
+    const other = await parse([thread(101), '101 unshare(CLONE_FILES) = 0', `101 chdir("${ROOT}/bin") = 0`, exec('./tool')]);
+    assert.deepEqual([...other.reads], ['bin/tool']);
+    assert.ok((await lib()).STRACE.join(' ').includes(',unshare,'));
+  });
+
+  test('a name under /dev or /sys is a name like any outside the repo', async () => {
+    const made = await parse([`100 symlink("${ROOT}/bin", "/dev/shm/l") = 0`, exec('/dev/shm/l/tool')]);
+    assert.deepEqual([...made.reads], ['bin/tool']);
+    const there = { look: look({ '/dev': { kind: 'd' }, '/dev/shm': { kind: 'd' }, '/dev/shm/x': { kind: 'l', link: `${ROOT}/dir` } }) };
+    assert.deepEqual([...(await parse([exec('/dev/shm/x/tool')], there)).reads].sort(), ['bin/tool', 'dir']);
+    const { parseTrace } = await lib();
+    const inShm = parseTrace(['100 execve("./run", ["x"], 0x7ffd1 /* 9 vars */) = 0'].join('\n'), '/dev/shm/r', tree('bin/tool', ['run', 'bin/tool']));
+    assert.equal(inShm.refused, null);
+    assert.deepEqual([...inShm.reads].sort(), ['bin/tool', 'run']);
+  });
+
+  test('a call that passes and whose path strace could not read gets no stamp', async () => {
+    const cases = {
+      'an open': '100 openat(AT_FDCWD, 0x7fa28c112c90, O_RDONLY|O_CLOEXEC) = 3',
+      'an open from a folder with no path': '100 openat(3, "s.txt", O_RDONLY|O_CLOEXEC) = 4',
+      'an exec': '100 execve(0x7fa28c112c90, 0x7ffd1, 0x7ffd2) = 0',
+      'an exec of an open file with no path': '100 execveat(3, "", ["x"], 0x7ffd1 /* 9 vars */, AT_EMPTY_PATH) = 0',
+      'a removal': '100 unlink(0x7fa28c112c90) = 0',
+      'a rename': '100 rename(0x7fa28c112c90, 0x7fa28c112d00) = 0',
+      'a new folder': '100 mkdir(0x7fa28c112c90, 0777) = 0',
+      'a change of folder': '100 chdir(0x7fa28c112c90) = 0',
+    };
+    for (const [name, line] of Object.entries(cases)) assert.equal((await parse([line])).refused?.why, 'unfollowed', name);
+    // After a change to a folder strace gives no path for, the process is in no known folder.
+    unfollowed(await parse(['100 fchdir(3) = 0', exec('bin/tool')]), 'execve');
+    const fine = ['100 openat(AT_FDCWD, 0x7fa28c112c90, O_RDONLY) = -1 EACCES (Permission denied)', '100 newfstatat(AT_FDCWD, 0x7fa28c112c90, 0x7ffd, 0) = 0', '100 openat(3, "/etc/hosts", O_RDONLY) = 4</etc/hosts>'];
+    assert.equal((await parse(fine)).refused, null);
+  });
+
+  test('a child the task makes with no trace on it gets no stamp', async () => {
+    const t = await parse(['100 clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = 200']);
+    assert.deepEqual(t.refused, { why: 'unfollowed', path: '.', call: 'clone' });
+    assert.equal((await parse(['100 clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = -1 EPERM (Operation not permitted)'])).refused, null);
+  });
+
+  test('a folder the task made with " (deleted)" at the end of its name is that folder', async () => {
+    const t = await parse([
+      '100 mkdir("X (deleted)", 0777) = 0',
+      '100 mkdir("X", 0777) = 0',
+      '100 mkdir("X/l", 0777) = 0',
+      `100 symlink("../bin", "${ROOT}/X (deleted)/l") = 0`,
+      `100 chdir("${ROOT}/X (deleted)") = 0`,
+      `100 openat(AT_FDCWD<${ROOT}/X (deleted)>, ".", O_RDONLY|O_DIRECTORY) = 3<${ROOT}/X (deleted)>`,
+      exec('l/tool'),
+    ]);
+    assert.equal(t.refused, null);
+    assert.deepEqual([...t.reads], ['bin/tool']);
+  });
+
+  test('a file opened by its handle is a read, and a tree taken out of its place gets no stamp', async () => {
+    const handle = await parse([`100 open_by_handle_at(3</>, {handle_bytes=12, handle_type=1, f_handle=0x1234}, O_RDONLY) = 4<${ROOT}/src/a.txt>`]);
+    assert.deepEqual([...handle.reads], ['src/a.txt']);
+    const cloned = await parse([`100 open_tree(AT_FDCWD<${ROOT}>, "src", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC) = 3</>`]);
+    assert.deepEqual(cloned.refused, { why: 'remounted', path: '.', call: 'open_tree' });
+    const plain = await parse([`100 open_tree(AT_FDCWD<${ROOT}>, "src", OPEN_TREE_CLOEXEC) = 3<${ROOT}/src>`, `100 openat(3<${ROOT}/src>, "a.txt", O_RDONLY) = 4<${ROOT}/src/a.txt>`]);
+    assert.equal(plain.refused, null);
+    assert.deepEqual([...plain.reads], ['src/a.txt']);
+    for (const line of ['100 fsmount(3, FSMOUNT_CLOEXEC, 0) = 4', `100 move_mount(4, "", AT_FDCWD<${ROOT}>, "src", MOVE_MOUNT_F_EMPTY_PATH) = 0`, '100 pivot_root(".", ".") = 0', '100 umount2("/mnt", MNT_DETACH) = 0', '100 mount_setattr(-1, "/mnt", AT_RECURSIVE, {attr_set=MOUNT_ATTR_RDONLY}, 32) = 0']) {
+      assert.equal((await parse([line])).refused?.why, 'remounted', line);
+    }
+    const traced = (await lib()).STRACE.join(' ');
+    for (const call of ['setns', 'open_by_handle_at', 'fsmount', 'mount_setattr']) assert.ok(traced.includes(`,${call}`), call);
+  });
+
+  test('the root of a process that changed its root is not the root', async () => {
+    const t = await parse([fork(200), `200 chroot("${ROOT}/bin") = 0`, exec('/proc/200/root/tool')]);
+    unfollowed(t, 'execve');
+    const same = await parse([fork(200), exec('/proc/200/root/repo/bin/tool')]);
+    assert.deepEqual([...same.reads], ['bin/tool']);
+  });
+
+  test('a name that leaves scratch for outside the repo is still read as scratch, and cannot come back in outside it', async () => {
+    const scratch = ['tmp/**'];
+    const away = '100 rename("tmp/t1", "/o/t1") = 0';
+    const glob = ['tmp/sub/t2', 'tmp/t1', 'tmp/tl'];
+    assert.equal((await parse([away], { scratch })).refused, null);
+    assert.deepEqual([...(await parse([away, open('/o/t1')], { scratch })).reads].sort(), glob);
+    assert.deepEqual([...(await parse([away, exec('/o/t1')], { scratch })).reads].sort(), glob);
+    assert.equal((await parse([away, '100 rename("/o/t1", "tmp/back") = 0'], { scratch })).refused, null);
+    assert.deepEqual((await parse([away, '100 rename("/o/t1", "src/new") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/t1', call: 'rename' });
+    assert.deepEqual((await parse([away, '100 link("/o/t1", "src/new") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/t1', call: 'link' });
+    assert.deepEqual((await parse([away, '100 rename("/o/t1", "/o/t2") = 0', '100 rename("/o/t2", "src/new") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/t1', call: 'rename' });
+    // A folder that leaves takes what it holds with it.
+    const folder = '100 rename("tmp/sub", "/o/sub") = 0';
+    assert.deepEqual([...(await parse([folder, open('/o/sub/t2')], { scratch })).reads].sort(), glob);
+    assert.deepEqual((await parse([folder, '100 rename("/o/sub/t2", "src/x") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/sub', call: 'rename' });
+    assert.deepEqual((await parse([folder, '100 rename("/o/sub", "/o/s2") = 0', '100 link("/o/s2/t2", "n") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/sub', call: 'link' });
+    // A hard link out of scratch is held to the same.
+    const linked = '100 link("tmp/t1", "/o/h") = 0';
+    assert.deepEqual([...(await parse([linked, open('/o/h')], { scratch })).reads].sort(), glob);
+    assert.deepEqual((await parse([linked, '100 rename("/o/h", "n") = 0'], { scratch })).refused, { why: 'moved out', path: 'tmp/t1', call: 'rename' });
+    // A link under scratch that leaves is still followed.
+    const tl = await parse(['100 rename("tmp/tl", "/o/tl") = 0', '100 readlink("/o/tl", "t1", 256) = 2'], { scratch });
+    assert.deepEqual([...tl.reads].sort(), glob);
+  });
+
+  test('a process that ends in the middle of a call does not hold up the reading', async () => {
+    const { parseTrace } = await lib();
+    // strace says a process ended, or the process goes on to another call: either way the
+    // call it was in will not return.
+    for (const ended of ['101 +++ exited with 0 +++', `101 openat(AT_FDCWD<${ROOT}>, "/etc/f2", O_RDONLY) = 4</etc/f2>`, `101 newfstatat(AT_FDCWD<${ROOT}>, "f3", 0x7ffd, 0) = ${ENOENT}`]) {
+      let pulled = 0;
+      const lines = function* () {
+        const all = [thread(101), `101 openat(AT_FDCWD<${ROOT}>, "fifo", O_RDONLY <unfinished ...>`, ended, '100 unlink("src/a.txt") = 0', open('bin/tool'), open('bin/tool'), open('bin/tool')];
+        for (const line of all) {
+          pulled++;
+          yield line;
+        }
+      };
+      const t = parseTrace(lines(), ROOT, BEFORE);
+      assert.deepEqual(t.refused, { why: 'removed', path: 'src/a.txt', call: 'unlink' });
+      assert.equal(pulled, 4, ended);
+    }
+    assert.ok(!(await lib()).STRACE.includes('-qq'));
+  });
+
+  test('two calls that change names and overlap in the trace cannot be ordered', async () => {
+    const begun = [fork(200), '100 rename("/o/a", "/o/b" <unfinished ...>'];
+    const done = '100 <... rename resumed>)              = 0';
+    unfollowed(await parse([...begun, '200 unlink("/o/b") = 0', done]), 'unlink');
+    unfollowed(await parse([...begun, '200 mkdir("/o/b/x", 0777) = 0', done]), 'mkdir');
+    unfollowed(await parse([...begun, exec('/o/b', 200), done]), 'execve');
+    unfollowed(await parse([...begun, `200 chdir("/o/b") = 0`, done]), 'chdir');
+    // An open says where it led, and once the rename is over the name is as any other.
+    assert.equal((await parse([...begun, `200 openat(AT_FDCWD<${ROOT}>, "/o/b", O_RDONLY) = 3</o/b>`, done])).refused, null);
+    assert.equal((await parse([...begun, done, exec('/o/b', 200), '200 unlink("/o/b") = 0'], { look: look({ '/o': { kind: 'd' } }) })).refused?.call, 'unlink');
+    assert.equal((await parse([...begun, done, '200 mkdir("/o/b/x", 0777) = 0'])).refused, null);
+  });
+
+  test('a call still open when the folder it starts from is renamed is read from where the folder went', async () => {
+    const t = await parse([
+      '100 mkdir("d", 0777) = 0',
+      `100 symlink("../bin", "${ROOT}/d/l") = 0`,
+      `100 chdir("${ROOT}/d") = 0`,
+      fork(200),
+      `100 openat(AT_FDCWD<${ROOT}/d>, "l/tool", O_RDONLY <unfinished ...>`,
+      `200 rename("${ROOT}/d", "${ROOT}/e") = 0`,
+      `100 <... openat resumed>)              = 3<${ROOT}/bin/tool>`,
+    ]);
+    assert.equal(t.refused, null);
+    assert.deepEqual([...t.reads], ['bin/tool']);
+  });
+
+  test('a readlink is a read of the link, of the links on the way, and of scratch', async () => {
+    const through = await parse(['100 readlink("dir/../src/l", "a.txt", 256) = 5']);
+    assert.deepEqual([...through.reads].sort(), ['dir', 'src/l']);
+    const scratch = await parse(['100 readlink("tmp/tl", "t1", 256) = 2'], { scratch: ['tmp/**'] });
+    assert.deepEqual([...scratch.reads].sort(), ['tmp/sub/t2', 'tmp/t1', 'tmp/tl']);
+    // It rests on the outside names it passed.
+    const rests = await parse(['100 readlink("/o/d/l", "x", 256) = 1', '100 unlink("/o/d") = 0'], { look: look({ '/o': { kind: 'd' } }) });
+    unfollowed(rests, 'unlink');
+  });
+
+  test('an open of a folder through a link is a read of the link, and a file made through one is not', async () => {
+    const folder = await parse([`100 openat(AT_FDCWD<${ROOT}>, "dir", O_RDONLY|O_DIRECTORY) = 3<${ROOT}/bin>`]);
+    assert.deepEqual([...folder.reads], ['dir']);
+    const made = await parse([`100 openat(AT_FDCWD<${ROOT}>, "dir/new", O_RDWR|O_CREAT|O_EXCL, 0644) = 3<${ROOT}/bin/new>`]);
+    assert.deepEqual([...made.reads], []);
+    assert.deepEqual([...made.writes], ['bin/new']);
+  });
+
+  test('each half of a swap carries what a call rested on, what was written and what scratch it joins', async () => {
+    const swap = (a, b) => `100 renameat2(AT_FDCWD<${ROOT}>, "${a}", AT_FDCWD<${ROOT}>, "${b}", RENAME_EXCHANGE) = 0`;
+    const rested = await parse([exec('/o/b'), swap('/o/a', '/o/b')], { look: look({ '/o': { kind: 'd' }, '/o/a': { kind: 'l', link: 'x' }, '/o/b': { kind: 'f' } }) });
+    assert.deepEqual(rested.refused, { why: 'unfollowed', path: '/o/b', call: 'renameat2' });
+    const scratch = ['tmp/**', 'out/**'];
+    const swapped = await parse([swap('tmp/t1', 'out/o1'), open('tmp/t1')], { scratch });
+    assert.equal(swapped.refused, null);
+    assert.deepEqual([...swapped.writes].sort(), ['out/o1', 'tmp/t1']);
+    assert.deepEqual([...swapped.reads].sort(), ['out/o1', 'tmp/sub/t2', 'tmp/t1', 'tmp/tl']);
+  });
+
+  test('which outside names a call rests on', async () => {
+    const there = { look: look({ '/o': { kind: 'd' }, '/o/l': { kind: 'l', link: 'd' }, '/o/d': { kind: 'd' }, '/o/interp': { kind: 'f' } }) };
+    // A path through one of a process's open files that was not there cannot be placed.
+    unfollowed(await parse([`100 access("/proc/self/fd/3/x", F_OK) = ${ENOENT}`]), 'access');
+    // A call that found nothing rests on the names it passed, and not on the last.
+    unfollowed(await parse([`100 access("/o/gone/x", F_OK) = ${ENOENT}`, '100 unlink("/o/gone") = 0'], there), 'unlink');
+    const last = [`100 access("/o/f", F_OK) = ${ENOENT}`, `100 openat(AT_FDCWD<${ROOT}>, "/o/f", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</o/f>`, '100 unlink("/o/f") = 0'];
+    assert.equal((await parse(last, there)).refused, null);
+    // An open rests on the links it crossed, and not on the file it reached.
+    assert.equal((await parse([open('/o/l/f', '/o/d/f'), '100 unlink("/o/d/f") = 0'], there)).refused, null);
+    unfollowed(await parse([open('/o/l/f', '/o/d/f'), '100 unlink("/o/l") = 0'], there), 'unlink');
+    assert.equal((await parse([open('/o/d/f'), '100 unlink("/o/d/f") = 0'], there)).refused, null);
+    // A name a call makes is known from then on, whatever was looked for there before.
+    const remade = [`100 access("/o/n/x", F_OK) = ${ENOENT}`, '100 symlink("t", "/o/n") = 0', '100 unlink("/o/n") = 0'];
+    assert.equal((await parse(remade, there)).refused, null);
+    // An exec rests on the program the kernel ran the file with.
+    const runs = (abs) => (abs === '/o/script' ? '/o/interp' : null);
+    unfollowed(await parse([exec('/o/script'), '100 unlink("/o/interp") = 0'], { ...there, runs }), 'unlink');
+    // A process no fork made, looking for a name from the folder it is in, cannot be placed.
+    unfollowed(await parse([open('src/a.txt'), `300 access("x", F_OK) = ${ENOENT}`]), 'access');
+  });
+
+  test('a file the task made outside the repo with a plain open is known once it moves in', async () => {
+    const t = await parse([`100 openat(AT_FDCWD<${ROOT}>, "/o/new", O_WRONLY|O_CREAT|O_TRUNC, 0755) = 3</o/new>`, `100 rename("/o/new", "${ROOT}/in") = 0`, exec('in')]);
+    assert.equal(t.refused, null);
+  });
+
+  test('nothing under .git is a read or a write, and a path that ends there is not held to the descriptor', async () => {
+    const t = await parse([
+      `100 openat(AT_FDCWD<${ROOT}>, ".git/index.lock", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3<${ROOT}/.git/index.lock>`,
+      `100 openat(AT_FDCWD<${ROOT}>, ".git/HEAD", O_RDONLY) = 3<${ROOT}/.git/refs/x>`,
+    ]);
+    assert.equal(t.refused, null);
+    assert.deepEqual([...t.writes], []);
+    assert.deepEqual([...t.reads], []);
+  });
+
+  test('a rename onto the repo or a folder above it gets no stamp', async () => {
+    assert.deepEqual((await parse([`100 rename("/o/x", "${ROOT}") = 0`])).refused, { why: 'renamed', path: '.', call: 'rename' });
+  });
+
+  test('a file named as a property every object has is undeclared like any other', async () => {
+    const { checkCoverage } = await lib();
+    const trace = { reads: new Set(['constructor', 'valueOf', 'src/a.txt']), probes: new Set(['toString']) };
+    const c = checkCoverage({ inputs: ['src/a.txt'] }, { 'src/a.txt': 'h' }, trace);
+    assert.deepEqual(c.undeclared, ['constructor', 'valueOf']);
+    assert.deepEqual(c.probes, ['toString']);
+  });
+});
+
 describe('stamp.mjs: the tree before a run, and what differs after it', () => {
   const repoWith = () => {
     const root = realpathSync(makeRepo({ t: PASS }, { 'keep.txt': 'k\n', '.gitignore': 'tmp/\n', 'tmp/t1': 't\n' }));
@@ -1925,6 +2215,15 @@ describe('stamp.mjs: the tree before a run, and what differs after it', () => {
     mkdirSync(join(root, 'closed'));
     writeFileSync(join(root, 'closed/x'), 'x');
     chmodSync(join(root, 'closed'), 0o300);
+    try {
+      const unlisted = [];
+      scanTree(root, unlisted);
+      assert.deepEqual(unlisted, ['closed']);
+    } finally {
+      chmodSync(join(root, 'closed'), 0o700);
+    }
+    // A folder that can be listed and not searched hides what its names are.
+    chmodSync(join(root, 'closed'), 0o400);
     try {
       const unlisted = [];
       scanTree(root, unlisted);
@@ -2813,6 +3112,72 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     symlinkSync(repo, via);
     const r = stamp(via, ['run'], { PWD: via });
     assert.equal(r.status, 0, r.out);
+  });
+
+  const noCtypes = noTool || (can('python3', '-c', 'import ctypes') ? false : 'no python3 with ctypes here');
+
+  test('a file the run reads from its own standard input is a read', { skip }, () => {
+    const repo = fourthRepo('cat');
+    const input = openSync(join(repo, 'secret/s.txt'), 'r');
+    const r = spawnSync(process.execPath, [SCRIPT, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: repo }, stdio: [input, 'pipe', 'pipe'], encoding: 'utf-8' });
+    closeSync(input);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.deepEqual(undeclared(r.stdout), ['secret/s.txt']);
+  });
+
+  test('a file in the repo that only the run\'s errors go to is no change', { skip }, () => {
+    const repo = fourthRepo('cat src/a.txt; echo done >&2', {}, { 'err.log': '', '.gitignore': 'err.log\n' });
+    const log = openSync(join(repo, 'err.log'), 'w');
+    const r = spawnSync(process.execPath, [SCRIPT, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: repo }, stdio: ['ignore', 'pipe', log], encoding: 'utf-8' });
+    closeSync(log);
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /STAMPED\s+t /);
+  });
+
+  test('a program run after a thread took a folder of its own and left is a read', { skip: noCtypes }, () => {
+    const out = outside();
+    const py = [
+      'import ctypes, os, sys, threading',
+      'libc = ctypes.CDLL(None, use_errno=True)',
+      'def leave():',
+      '    assert libc.unshare(0x200) == 0',
+      '    os.chdir(sys.argv[1])',
+      't = threading.Thread(target=leave); t.start(); t.join()',
+      "os.execv('tools/elf', ['elf'])",
+    ].join('\n');
+    const repo = fourthRepo(`cat src/a.txt; python3 py/own.py ${out}`, { inputs: ['src/a.txt', 'py/**'] }, { 'py/own.py': `${py}\n` });
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 1, r.out);
+    assert.deepEqual(undeclared(r.out), ['tools/elf']);
+  });
+
+  test('a program run through a link under /dev/shm is a read', { skip: noTool || (can('sh', '-c', 'test -w /dev/shm') ? false : 'no /dev/shm to write in') }, () => {
+    const link = `/dev/shm/stamped-${process.pid}-${Date.now()}`;
+    const repo = fourthRepo(`${link}; cat src/a.txt`);
+    symlinkSync(join(repo, 'tools/elf'), link);
+    try {
+      const r = stamp(repo, ['run']);
+      assert.equal(r.status, 1, r.out);
+      assert.deepEqual(undeclared(r.out), ['tools/elf']);
+    } finally {
+      rmSync(link, { force: true });
+    }
+  });
+
+  test('a file an installer moves out of scratch to a temp folder, and removes there, is no change', { skip }, () => {
+    const out = outside();
+    const repo = fourthRepo(`mkdir ${out}/gone && mv .venv/bin/tool ${out}/gone/tool && rm -rf ${out}/gone && cat src/a.txt`, { scratch: ['.venv/**'], covered: ['.venv/**'] }, { '.gitignore': '.venv/\n' });
+    mkdirSync(join(repo, '.venv/bin'), { recursive: true });
+    writeFileSync(join(repo, '.venv/bin/tool'), 'tool\n');
+    const r = stamp(repo, ['run']);
+    assert.equal(r.status, 0, r.out);
+    // Moved into the repo outside scratch, what it carries is not known.
+    const back = fourthRepo(`mkdir ${out}/kept && mv .venv/bin/tool ${out}/kept/tool && mv ${out}/kept/tool src/new && cat src/a.txt`, { scratch: ['.venv/**'], covered: ['.venv/**'] }, { '.gitignore': '.venv/\n' });
+    mkdirSync(join(back, '.venv/bin'), { recursive: true });
+    writeFileSync(join(back, '.venv/bin/tool'), 'tool\n');
+    const refused = stamp(back, ['run']);
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /CHANGED\s+t: the task moved \.venv\/bin\/tool out of its scratch \(rename\w*\)\. No stamp written\./);
   });
 
   test('a traced run replaces a fresh untraced stamp', { skip }, () => {

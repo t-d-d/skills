@@ -485,16 +485,35 @@ function driver(scriptFile) {
       return null;
     }
   };
+  // What the task moved out of scratch to outside the repo: for each name in the folder
+  // outside it, the scratch path it came from. A read of it is a read of scratch, and it may
+  // come back into the repo only under scratch.
+  const fled = new Map();
+  // The name in the folder outside the repo that the path `p` is, or is under.
+  const slotOf = (p) => {
+    const dir = path.isAbsolute(p) ? path.dirname(p) : walk(path.posix.dirname(p), true, new Set());
+    if (dir === null) return null;
+    const abs = path.join(dir, path.basename(p));
+    return abs.startsWith(`${out}/`) ? abs.slice(out.length + 1).split('/')[0] : null;
+  };
   // Runs a step that gives the name `from` a second name or a new one, `to`. Where the call
-  // did not fail, and `from` was under scratch and `to` is not, it took a name out of scratch.
+  // did not fail, and `from` was under scratch and `to` is in the repo and not under it, it
+  // took a name out of scratch. So did one that brings back into the repo, outside scratch,
+  // a name that left scratch for outside the repo.
   const moving = (from, to, run) => {
     const [a, b] = [place(from), path.isAbsolute(to) ? relOf(to) : place(to)];
+    const [ka, kb] = [a === null ? slotOf(from) : null, b === null ? slotOf(to) : null];
     try {
       run();
     } catch {
       return;
     }
-    if (a !== null && under(a) && !(b !== null && under(b))) tookOut = true;
+    const was = a !== null ? (under(a) ? a : undefined) : ka !== null ? fled.get(ka) : undefined;
+    if (b !== null && !under(b) && was !== undefined) tookOut = true;
+    if (kb !== null) {
+      if (was !== undefined) fled.set(kb, was);
+      else fled.delete(kb);
+    }
   };
 
   for (const s of steps) {
@@ -502,6 +521,7 @@ function driver(scriptFile) {
     escaped = false;
     if (s.op === 'read' || s.op === 'readout') {
       const p = s.op === 'readout' ? path.join(out, s.p) : spell(s.p);
+      if (s.op === 'readout' && fled.has(s.p.split('/')[0])) scratchRead = true;
       const via = new Set();
       const to = walk(p, true, via);
       if (escaped) continue;
@@ -546,7 +566,7 @@ function driver(scriptFile) {
     } else if (s.op === 'in') {
       walk(spell(s.p), false, crossed);
       if (escaped) continue;
-      quiet(() => fs.renameSync(path.join(out, s.k), spell(s.p)));
+      moving(path.join(out, s.k), spell(s.p), () => fs.renameSync(path.join(out, s.k), spell(s.p)));
     } else if (s.op === 'swap') {
       const at = [s.a, s.b].map((n) => walk(spell(n), false, crossed));
       if (escaped) continue;
