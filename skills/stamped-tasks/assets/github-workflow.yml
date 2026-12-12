@@ -28,8 +28,9 @@
 # .stamps.
 #
 # The secret STAMP_KEY signs the stamps. With it, `run --write` signs each
-# stamp it writes, and the stamp, gate and audit jobs rerun any task whose
-# stamp they did not sign. A repo with no such secret works as before. The
+# stamp it writes. The stamp job reruns any task whose stamp CI did not sign,
+# and the gate and audit jobs fail on one. A repo with no such secret works as
+# before. The
 # fork job gets no secrets, so it reads stamps as a machine with no key does.
 #
 # A manual run, from a laptop that cannot enforce (macOS):
@@ -144,7 +145,8 @@ jobs:
     # stale stamp fails here and not on main. Its author makes the stamps with
     # `stamp run --write` on Linux, where the run is enforced. A maintainer who
     # does not trust them pushes the fork's commits to a branch here without
-    # its .stamps changes, and the stamp job writes them.
+    # its .stamps changes, and the stamp job writes them. With STAMP_KEY set,
+    # do that for every fork, or the gate fails on main after the merge.
     if: >-
       github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest

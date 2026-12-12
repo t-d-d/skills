@@ -193,7 +193,7 @@ By default a development machine never pushes stamps, and CI writes them:
 - **A repo that does not** sets a key. A stamp is a file, and without a key the tool cannot tell who wrote it. Set the secret `STAMP_KEY` in CI, and `run --write` signs each stamp it writes. CI then reruns any task whose committed stamp it did not sign, so a stamp written by hand, or a conflict resolved by hand, costs one rerun and nothing else. A machine with no key takes committed stamps as they are. The key is as safe as the workflow: anyone who can change the workflow, this tool or a task on a branch whose CI gets the secret can read it, as a task can read its parent process's environment, so have those changes reviewed. A key stops a stamp written by hand, not a colleague set on forging one.
 - **Dependabot's pull requests** get the key only if it is also stored as a Dependabot secret.
 - **A fork's pull request** is checked with no key, so a stamp it commits is `UNSIGNED` on main after the merge. Push its commits to a branch here without its `.stamps` changes, as the `fork` job's comment says, and merge that.
-- **After the key is first set or changed**, every stamp is `UNSIGNED` in CI, so the next pull request's `stamp` job reruns every task once.
+- **After the key is first set or changed**, every stamp is `UNSIGNED` in CI, so the gate and `audit` fail until the next pull request's `stamp` job, which reruns every task once, merges.
 
 Things to tell the user when wiring this up:
 

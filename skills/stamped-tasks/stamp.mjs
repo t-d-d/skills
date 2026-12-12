@@ -22,7 +22,10 @@
 //                                  --write writes .stamps, reads freshness from there alone,
 //                                  and exits 1 before any task runs where the machine cannot
 //                                  enforce. It copies a fresh enforced stamp this machine
-//                                  remembers without running the task.
+//                                  remembers without running the task. With STAMP_KEY set,
+//                                  --write signs each stamp it writes, and a stamp in .stamps
+//                                  that is unsigned or does not verify is never fresh: check
+//                                  prints UNSIGNED for it, and run runs its task.
 //   discover <task>                Run one task unenforced under strace, list the files it
 //                                  read that its globs do not declare and the declared ones
 //                                  it never read, and write no stamp. Exits with the task's
@@ -33,9 +36,6 @@
 //                                  task's stamp there is not fresh and enforced, so it could
 //                                  not be audited. A result that differs from the stamped one
 //                                  is printed and does not fail.
-//                                  With STAMP_KEY set, run --write signs each stamp it writes
-//                                  to .stamps, and a stamp there that is unsigned or does not
-//                                  verify is never fresh: check prints UNSIGNED for it.
 //   list                           Show each task's state.
 //   outputs [task...] [--nul]      Print each path the "outputs" of the tasks fresh in .stamps
 //                                  match, one a line.
