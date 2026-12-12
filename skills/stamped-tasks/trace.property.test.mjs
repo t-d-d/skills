@@ -1293,8 +1293,8 @@ async function cases() {
           const { repo } = copyRepo(base, tasks);
           const lib = await import(pathToFileURL(SCRIPT).href);
           const env = { PATH: process.env.PATH ?? '' };
-          const other = lib.snapshot(repo, tasks[name], { ...env, STAMP_PROPERTY_SCRIPT: path.join(base, 'other/stamp.mjs') });
-          assert.notEqual(lib.snapshot(repo, tasks[name], env).inputHash, other.inputHash, 'the task\'s "env" names STAMP_PROPERTY_SCRIPT');
+          const other = lib.snapshot(repo, lib.buildTask(name, tasks[name]), { ...env, STAMP_PROPERTY_SCRIPT: path.join(base, 'other/stamp.mjs') });
+          assert.notEqual(lib.snapshot(repo, lib.buildTask(name, tasks[name]), env).inputHash, other.inputHash, 'the task\'s "env" names STAMP_PROPERTY_SCRIPT');
         } finally {
           fs.rmSync(base, { recursive: true, force: true });
         }

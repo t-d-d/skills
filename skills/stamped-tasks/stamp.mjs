@@ -98,11 +98,73 @@ export function matcher(patterns = []) {
 
 // ---------- config, snapshot, stamps ----------
 
-// A task's "outputs" globs, with a leading ./ taken off, as a path never starts with one.
-const outputGlobs = (task) => (task.outputs ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'));
-
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+// The keys a task may have. Any other is refused, so a misspelt one is not ignored.
+const TASK_KEYS = ['run', 'inputs', 'covered', 'scratch', 'outputs', 'env', 'tools', 'result', 'untraceable', 'ci', 'local'];
+const GLOB_KEYS = ['inputs', 'covered', 'scratch', 'outputs'];
+
+/**
+ * A task as the rest of the script reads it, from its config as written, or exit 2 naming the
+ * task and what is wrong. A leading ./ comes off each glob here, as a path never starts with
+ * one, and nowhere else. The defaults are filled in here, and the matchers built. `definition`
+ * holds the keys as the config writes them, with the defaults, for the input hash.
+ */
+export function buildTask(name, t) {
+  if (!/^[\w.-]+$/.test(name)) die(`task name "${name}" must match [A-Za-z0-9_.-]+`);
+  if (!isObject(t)) die(`task "${name}" must be an object`);
+  for (const key of Object.keys(t)) {
+    if (!TASK_KEYS.includes(key)) die(`task "${name}": "${key}" is not a key a task takes. It takes ${TASK_KEYS.map((k) => `"${k}"`).join(', ')}`);
+  }
+  if (typeof t.run !== 'string') die(`task "${name}" needs a "run" command`);
+  if (!Array.isArray(t.inputs) || t.inputs.length === 0) die(`task "${name}" needs "inputs" globs`);
+  for (const key of ['inputs', 'covered', 'scratch', 'env', 'tools', 'outputs']) {
+    const v = t[key];
+    if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) {
+      die(`task "${name}": "${key}" must be a list of strings`);
+    }
+  }
+  if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
+  // An empty "result" names no file, as it did before the check below. A trailing slash comes
+  // off, as the file the task writes has none.
+  const result = t.result ? path.posix.normalize(t.result).replace(/(.)\/+$/, '$1') : null;
+  if (result !== null && (path.posix.isAbsolute(result) || result === '.' || result === '..' || result.startsWith('../') || ALWAYS_IGNORED(result))) {
+    die(`task "${name}": "result" must be a path to a file in the repo, outside .git and .stamps, not ${JSON.stringify(t.result)}`);
+  }
+  if (t.untraceable !== undefined && typeof t.untraceable !== 'boolean') die(`task "${name}": "untraceable" must be true or false`);
+  if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
+  if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
+  const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
+  return {
+    name,
+    run: t.run,
+    ...globs,
+    env: t.env ?? [],
+    tools: t.tools ?? [],
+    result,
+    untraceable: t.untraceable === true,
+    ci: t.ci ?? 'confirm',
+    local: t.local ?? 'require',
+    isInput: matcher(globs.inputs),
+    isCovered: matcher(globs.covered),
+    isScratch: matcher(globs.scratch),
+    isOutput: matcher(globs.outputs),
+    definition: {
+      run: t.run,
+      inputs: t.inputs,
+      covered: t.covered ?? [],
+      scratch: t.scratch ?? [],
+      env: t.env ?? [],
+      tools: t.tools ?? [],
+      result: t.result ?? null,
+      outputs: t.outputs ?? [],
+      // Only when set, so a task without the key keeps the hash it had before the key existed.
+      ...(t.untraceable && { untraceable: true }),
+    },
+  };
+}
+
+/** The tasks stamp.config.json at `root` holds, each built by buildTask, by name. */
 function loadTasks(root) {
   const file = path.join(root, 'stamp.config.json');
   if (!fs.existsSync(file)) die(`no stamp.config.json at ${root}`);
@@ -115,23 +177,7 @@ function loadTasks(root) {
   if (!isObject(config)) die(`${file} must hold an object`);
   const tasks = config.tasks ?? {};
   if (!isObject(tasks)) die(`"tasks" in ${file} must be an object`);
-  for (const [name, t] of Object.entries(tasks)) {
-    if (!/^[\w.-]+$/.test(name)) die(`task name "${name}" must match [A-Za-z0-9_.-]+`);
-    if (!isObject(t)) die(`task "${name}" must be an object`);
-    if (typeof t.run !== 'string') die(`task "${name}" needs a "run" command`);
-    if (!Array.isArray(t.inputs) || t.inputs.length === 0) die(`task "${name}" needs "inputs" globs`);
-    for (const key of ['inputs', 'covered', 'scratch', 'env', 'tools', 'outputs']) {
-      const v = t[key];
-      if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) {
-        die(`task "${name}": "${key}" must be a list of strings`);
-      }
-    }
-    if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
-    if (t.untraceable !== undefined && typeof t.untraceable !== 'boolean') die(`task "${name}": "untraceable" must be true or false`);
-    if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
-    if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
-  }
-  return tasks;
+  return Object.fromEntries(Object.entries(tasks).map(([name, t]) => [name, buildTask(name, t)]));
 }
 
 // Tracked files plus untracked ones git does not ignore. An ignored file cannot be an input.
@@ -160,13 +206,11 @@ function hashLink(abs) {
  * one of the same task's inputs, so a build does not make itself stale.
  */
 export function snapshot(root, task, env = process.env) {
-  const match = matcher(task.inputs);
-  const isOutput = matcher(outputGlobs(task));
   const files = {};
   const outputs = {};
   for (const f of repoFiles(root).sort()) {
     if (ALWAYS_IGNORED(f)) continue;
-    const into = isOutput(f) ? outputs : match(f) ? files : null;
+    const into = task.isOutput(f) ? outputs : task.isInput(f) ? files : null;
     if (!into) continue;
     const abs = path.join(root, f);
     let st;
@@ -179,29 +223,17 @@ export function snapshot(root, task, env = process.env) {
     else if (st.isSymbolicLink()) into[f] = hashLink(abs);
   }
   const envHashes = {};
-  for (const name of task.env ?? []) envHashes[name] = env[name] === undefined ? null : sha(env[name]);
+  for (const name of task.env) envHashes[name] = env[name] === undefined ? null : sha(env[name]);
   const tools = {};
-  for (const cmd of task.tools ?? []) {
+  for (const cmd of task.tools) {
     try {
       tools[cmd] = execSync(cmd, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     } catch (e) {
       tools[cmd] = `ERROR: ${String(e.message).split('\n')[0]}`;
     }
   }
-  const definition = {
-    run: task.run,
-    inputs: task.inputs,
-    covered: task.covered ?? [],
-    scratch: task.scratch ?? [],
-    env: task.env ?? [],
-    tools: task.tools ?? [],
-    result: task.result ?? null,
-    outputs: task.outputs ?? [],
-    // Only when set, so a task without the key keeps the hash it had before the key existed.
-    ...(task.untraceable && { untraceable: true }),
-  };
-  const inputHash = sha(JSON.stringify({ format: FORMAT, definition, files, env: envHashes, tools }));
-  const outputHash = (task.outputs ?? []).length ? sha(JSON.stringify(outputs)) : null;
+  const inputHash = sha(JSON.stringify({ format: FORMAT, definition: task.definition, files, env: envHashes, tools }));
+  const outputHash = task.outputs.length ? sha(JSON.stringify(outputs)) : null;
   return { inputHash, files, tools, outputs, outputHash };
 }
 
@@ -327,13 +359,12 @@ export function changedSince(root, before, exempt = () => false) {
  * `areas` gives the globs a path is in, each with the files it `holds`.
  */
 export function scratchOf(globs = [], before = new Map(), files = []) {
-  const plain = globs.map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'));
-  const not = plain.filter((g) => g.startsWith('!')).map((g) => globToRe(g.slice(1)));
+  const not = globs.filter((g) => g.startsWith('!')).map((g) => globToRe(g.slice(1)));
   const out = (f) => not.some((r) => r.test(f));
   // Names no glob spells out, one, two and three folders down: a glob that takes all three
   // under a folder takes whatever the folder may hold.
   const under = ['\u0001', '\u0001/\u0002', '\u0001/\u0002/\u0003'];
-  const areas = plain.filter((g) => !g.startsWith('!')).map((g) => {
+  const areas = globs.filter((g) => !g.startsWith('!')).map((g) => {
     const re = globToRe(g);
     const folder = (f) => (before.get(f)?.kind ?? 'd') === 'd' && under.every((u) => re.test(`${f}/${u}`));
     return { within: (f) => !out(f) && (re.test(f) || folder(f)), holds: (f) => re.test(f) && !out(f) };
@@ -744,7 +775,7 @@ function nameTree(bare = () => false) {
  */
 export function parseTrace(text, root, before, options = {}) {
   const { scratch = [], result, look = () => undefined, runs = () => null } = options;
-  const area = options.area ?? scratchOf(scratch, before, result ? [path.posix.normalize(result)] : []);
+  const area = options.area ?? scratchOf(scratch, before, result ? [result] : []);
   const toRel = (abs) => {
     if (abs === root) return '';
     if (!abs.startsWith(`${root}/`)) return null;
@@ -1702,11 +1733,7 @@ export function parseTrace(text, root, before, options = {}) {
  * "result". An input it made has changed the hash already, and the run ends UNSTABLE first.
  */
 export function checkCoverage(task, files, trace, { made = [] } = {}) {
-  const isInput = matcher(task.inputs);
-  const isCovered = matcher(task.covered ?? []);
-  const isOutput = matcher(outputGlobs(task));
-  const isScratch = matcher((task.scratch ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1')));
-  const result = task.result ? path.posix.normalize(task.result) : null;
+  const { isInput, isCovered, isOutput, isScratch, result } = task;
   const isResult = (f) => result !== null && (f === result || f.startsWith(`${result}/`));
   return {
     undeclared: [...trace.reads].filter((f) => !Object.hasOwn(files, f) && !isCovered(f)).sort(),
@@ -1764,8 +1791,8 @@ function cli(root, argv) {
   // where git has it committed as it stands, and not where a failed run left it. A path the
   // task's outputs no longer match is not compared, so narrowing them leaves the task deferred.
   const unvouched = (task, { state, snap, stamp }) => {
-    if (!task.outputs?.length) return [];
-    const isOutput = matcher(outputGlobs(task));
+    if (!task.outputs.length) return [];
+    const { isOutput } = task;
     const held = (state === 'stale' && stamp.outputs) || {};
     const now = shorten(snap.outputs);
     const changed = uncommitted() ?? Object.keys(snap.outputs); // no commit yet, so nothing is committed
@@ -1804,7 +1831,7 @@ function cli(root, argv) {
       if (unlisted.length) return { unlisted };
       // What the run itself writes: the result file, the log's folder, and a file in the repo
       // that this command's own output goes to.
-      const own = task.result ? [path.posix.normalize(task.result)] : [];
+      const own = task.result ? [task.result] : [];
       if (tmp.startsWith(`${root}/`)) own.push(tmp.slice(root.length + 1));
       for (const fd of [1, 2]) {
         try {
@@ -1819,7 +1846,7 @@ function cli(root, argv) {
       const r = spawnSync('strace', [...STRACE, '-o', log, 'sh', '-c', task.run], { cwd: root, env, stdio: 'inherit' });
       const done = { exit: r.status ?? 1, seconds: (Date.now() - started) / 1000 };
       // A task may change its outputs as it may change its scratch.
-      const area = scratchOf([...(task.scratch ?? []), ...(task.outputs ?? [])], before, own);
+      const area = scratchOf([...task.scratch, ...task.outputs], before, own);
       const ran = new Map();
       const runs = (abs) => {
         if (!ran.has(abs)) ran.set(abs, runsWith(abs));
@@ -1889,7 +1916,7 @@ function cli(root, argv) {
       const authorProblem = state === 'fresh' && wantAuthor ? stampAuthorProblem(name, wantAuthor) : null;
       // A task whose config says it cannot run under a trace passes untraced. The key is in the
       // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
-      const untraceable = state === 'fresh' && !stamp.traced && task.untraceable === true && stamp.untraceable === true;
+      const untraceable = state === 'fresh' && !stamp.traced && task.untraceable && stamp.untraceable === true;
       if (state === 'fresh' && flags.has('--require-traced') && !stamp.traced && !untraceable) {
         console.log(`UNTRACED ${name}  (the stamp was written without a file-access trace)`);
         bad++;
@@ -1955,7 +1982,7 @@ function cli(root, argv) {
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
       // set in CI), another runner wrote the stamp, and the task's "ci" is not trust.
       const fresh = before.state === 'fresh';
-      const ci = task.ci ?? 'confirm';
+      const { ci } = task;
       const foreign = fresh && RUNNER !== 'local' && before.stamp.runner !== RUNNER;
       const upgrade = fresh && ((trace && !before.stamp.traced) || (foreign && ci !== 'trust'));
       // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
@@ -1974,8 +2001,7 @@ function cli(root, argv) {
       // does not run. It runs again once the other task gets a stamp.
       const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {})]);
       const left = [...failed].flatMap((other) => {
-        const isOutput = matcher(outputGlobs(byName.get(other)));
-        return [...inputs].filter(isOutput).sort().map((f) => [other, f]);
+        return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
       });
       if (left.length) {
         const from = [...new Set(left.map(([other]) => other))];
@@ -2191,7 +2217,7 @@ function cli(root, argv) {
   // the run removed is printed too, so `git add -A` on the list stages the removal. A task
   // whose stamp is not fresh prints none: no stamp vouches for what a failed build left.
   const outputs = (tasks, flags) => {
-    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => matcher(outputGlobs(task)));
+    const isOutput = tasks.filter(([name, task]) => stateOf(name, task).state === 'fresh').map(([, task]) => task.isOutput);
     const paths = repoFiles(root).filter((f) => !ALWAYS_IGNORED(f) && isOutput.some((m) => m(f)));
     const end = flags.has('--nul') ? '\0' : '\n';
     process.stdout.write([...new Set(paths)].sort().map((f) => `${f}${end}`).join(''));

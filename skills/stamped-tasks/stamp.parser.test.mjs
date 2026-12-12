@@ -767,7 +767,8 @@ describe('stamp.mjs: the trace parser, on what a third review found', () => {
     assert.equal(scratchOf(['third_party/x/**'], before).has('third_party'), false);
     assert.equal(scratchOf(['*/*/**'], before).has('b.txt'), false);
     assert.equal(scratchOf(['tmp/*/*'], tree('tmp/a/b')).has('tmp'), false);
-    assert.equal(scratchOf(['./out/**']).has('out/a'), true);
+    const { buildTask } = await lib();
+    assert.equal(scratchOf(buildTask('t', { run: 'x', inputs: ['a'], scratch: ['./out/**'] }).scratch).has('out/a'), true);
     // The result file is scratch whatever a "!" pattern says.
     assert.equal(scratchOf(['reports/**', '!reports/*.json'], before, ['reports/result.json']).has('reports/result.json'), true);
   });
@@ -1584,9 +1585,9 @@ describe('stamp.mjs: the trace parser, on what a fifth review found', () => {
   });
 
   test('a file named as a property every object has is undeclared like any other', async () => {
-    const { checkCoverage } = await lib();
+    const { checkCoverage, buildTask } = await lib();
     const trace = { reads: new Set(['constructor', 'valueOf', 'src/a.txt']), probes: new Set(['toString']) };
-    const c = checkCoverage({ inputs: ['src/a.txt'] }, { 'src/a.txt': 'h' }, trace);
+    const c = checkCoverage(buildTask('t', { run: 'x', inputs: ['src/a.txt'] }), { 'src/a.txt': 'h' }, trace);
     assert.deepEqual(c.undeclared, ['constructor', 'valueOf']);
     assert.deepEqual(c.probes, ['toString']);
   });
@@ -1809,27 +1810,29 @@ describe('stamp.mjs: the tree before a run, and what differs after it', () => {
 });
 
 describe('stamp.mjs: the coverage check', () => {
-  const task = { run: 'x', inputs: ['src/**', 'package-lock.json'], covered: ['node_modules/**'] };
+  // The tasks as loadTasks builds them, through the helper it uses.
+  const raw = { run: 'x', inputs: ['src/**', 'package-lock.json'], covered: ['node_modules/**'] };
+  const build = async (t = raw) => (await lib()).buildTask('t', t);
   const files = { 'src/a.txt': 'h', 'src/b.txt': 'h', 'package-lock.json': 'h' };
   const trace = (reads, probes = []) => ({ reads: new Set(reads), writes: new Set(), probes: new Set(probes), external: 0 });
 
   test('a read outside inputs and covered blocks the stamp', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(task, files, trace(['src/a.txt', 'node_modules/dep/index.js', 'lib/helper.js']));
+    const cov = checkCoverage(await build(), files, trace(['src/a.txt', 'node_modules/dep/index.js', 'lib/helper.js']));
     assert.deepEqual(cov.undeclared, ['lib/helper.js']);
     assert.equal(blocksStamp(cov, { strict: false }), true);
   });
 
   test('a read of a covered file does not', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(task, files, trace(['src/a.txt', 'node_modules/dep/index.js']));
+    const cov = checkCoverage(await build(), files, trace(['src/a.txt', 'node_modules/dep/index.js']));
     assert.deepEqual(cov.undeclared, []);
     assert.equal(blocksStamp(cov, { strict: false }), false);
   });
 
   test('a probe outside both is reported, and blocks the stamp only under --strict', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(task, files, trace(['src/a.txt'], ['.toolrc', 'src/maybe.txt', 'node_modules/x/package.json']));
+    const cov = checkCoverage(await build(), files, trace(['src/a.txt'], ['.toolrc', 'src/maybe.txt', 'node_modules/x/package.json']));
     assert.deepEqual(cov.probes, ['.toolrc'], 'a probe a glob would match is no hole: creating that file changes the hash');
     assert.equal(blocksStamp(cov, { strict: false }), false);
     assert.equal(blocksStamp(cov, { strict: true }), true);
@@ -1837,24 +1840,24 @@ describe('stamp.mjs: the coverage check', () => {
 
   test('an input that was never read is reported and does not block', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(task, files, trace(['src/a.txt']));
+    const cov = checkCoverage(await build(), files, trace(['src/a.txt']));
     assert.deepEqual(cov.unused.sort(), ['package-lock.json', 'src/b.txt']);
     assert.equal(blocksStamp(cov, { strict: true }), false);
   });
 
-  const built = { ...task, outputs: ['out/**', '!out/keep.txt'], scratch: ['tmp/**'], result: './report/result.json' };
+  const built = () => build({ ...raw, outputs: ['out/**', '!out/keep.txt'], scratch: ['tmp/**'], result: './report/result.json' });
 
   test('a new file git sees, outside outputs, scratch and the result, blocks the stamp', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(built, files, trace(['src/a.txt']), { made: ['out/a.js', 'gen/x.js', 'out/keep.txt'] });
+    const cov = checkCoverage(await built(), files, trace(['src/a.txt']), { made: ['out/a.js', 'gen/x.js', 'out/keep.txt'] });
     assert.deepEqual(cov.unlisted, ['gen/x.js', 'out/keep.txt']);
     assert.equal(blocksStamp(cov, { strict: false }), true);
-    assert.deepEqual(checkCoverage(task, files, trace(['src/a.txt']), { made: ['gen/x.js'] }).unlisted, ['gen/x.js'], 'with nothing declared too');
+    assert.deepEqual(checkCoverage(await build(), files, trace(['src/a.txt']), { made: ['gen/x.js'] }).unlisted, ['gen/x.js'], 'with nothing declared too');
   });
 
   test('a new output, a new file under scratch and the result file do not', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(built, files, trace(['src/a.txt']), { made: ['out/a.js', 'out/sub/b.js', 'tmp/x', 'report/result.json'] });
+    const cov = checkCoverage(await built(), files, trace(['src/a.txt']), { made: ['out/a.js', 'out/sub/b.js', 'tmp/x', 'report/result.json'] });
     assert.deepEqual(cov.unlisted, []);
     assert.equal(blocksStamp(cov, { strict: true }), false);
   });
