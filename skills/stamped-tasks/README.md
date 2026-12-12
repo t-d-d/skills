@@ -136,6 +136,16 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 
 ## Changes
 
+### 2026-12-12: scratch and outputs name a folder or a file
+
+**What changed.** An entry of `scratch` or `outputs` is now `P/**`, where `P` has no wildcard, or a path with no wildcard. Any other entry exits 2 before any task runs and names the task, the key and the entry: a `!` pattern, or a wildcard elsewhere, such as `docs/*.html`, `logs/*.log` or `**`. Before, such an entry was accepted, and an enforced task could not make a new file where it pointed. `inputs` and `covered` still take any glob and `!` patterns.
+
+**What a copy does.**
+
+1. Change each `scratch` or `outputs` entry of another form to `P/**` or a file's name. Move generated files that share a folder with files written by hand into a folder of their own.
+
+**What to expect.** Nothing else. The format version did not rise, so no stamp goes stale unless its `scratch` or `outputs` changed.
+
 ### 2026-12-12: run enforces each task's globs (format 12)
 
 **What changed.** `run` has the kernel, through Landlock, refuse a task any read its globs do not declare and any write outside its `scratch`, `outputs` and `result`, in place of reading a trace. `stamp discover <task>` lists what a task read, to write its globs from. The names below changed, and no old one is kept as a second spelling: an old flag exits 2 and names the new one.

@@ -1900,12 +1900,12 @@ describe('stamp.mjs: the coverage check', () => {
     assert.equal(blocksStamp(cov, { strict: true }), false);
   });
 
-  const built = () => build({ ...raw, outputs: ['out/**', '!out/keep.txt'], scratch: ['tmp/**'], result: './report/result.json' });
+  const built = () => build({ ...raw, outputs: ['out/**'], scratch: ['tmp/**'], result: './report/result.json' });
 
   test('a new file git sees, outside outputs, scratch and the result, blocks the stamp', async () => {
     const { checkCoverage, blocksStamp } = await lib();
-    const cov = checkCoverage(await built(), files, trace(['src/a.txt']), { made: ['out/a.js', 'gen/x.js', 'out/keep.txt'] });
-    assert.deepEqual(cov.unlisted, ['gen/x.js', 'out/keep.txt']);
+    const cov = checkCoverage(await built(), files, trace(['src/a.txt']), { made: ['out/a.js', 'gen/x.js'] });
+    assert.deepEqual(cov.unlisted, ['gen/x.js']);
     assert.equal(blocksStamp(cov, { strict: false }), true);
     assert.deepEqual(checkCoverage(await build(), files, trace(['src/a.txt']), { made: ['gen/x.js'] }).unlisted, ['gen/x.js'], 'with nothing declared too');
   });

@@ -149,9 +149,12 @@ export function buildTask(name, t) {
   if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
   if (t.local !== undefined && !LOCAL_VALUES.includes(t.local)) die(`task "${name}": "local" must be "require" or "defer", not ${JSON.stringify(t.local)}`);
   const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
-  // An enforced task may not write under .git or .stamps, so no glob may say it does.
   for (const key of ['scratch', 'outputs']) {
-    const bad = globs[key].find((g) => !g.startsWith('!') && ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
+    // The kernel grants a folder whole or not at all, so an entry names one as P/**, or a file.
+    const odd = globs[key].find((g) => g.startsWith('!') || (hasWildcard(g) && !(g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))));
+    if (odd !== undefined) die(`task "${name}": "${key}" entry ${JSON.stringify(odd)}: scratch and outputs name a whole folder as P/** or a file by its name, since the kernel grants a folder whole or not at all`);
+    // An enforced task may not write under .git or .stamps, so no glob may say it does.
+    const bad = globs[key].find((g) => ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
     if (bad !== undefined) die(`task "${name}": "${key}" may not name a path under .git or .stamps, as ${JSON.stringify(bad)} does`);
   }
   return {
