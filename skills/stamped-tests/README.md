@@ -8,6 +8,7 @@ A stamped task's passing result is committed to git as a stamp, and the task rer
 
 - The stamp is a file in the repo, so it is valid on a laptop, on a pull request and on main. There is no cache server.
 - A task declares its inputs as globs. Each full run is traced, and a task that read a file its globs do not cover gets no stamp.
+- A traced task may make new files. One that changes a file from before the run gets no stamp, unless the task names the file as scratch.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 
 ## When a session runs it
@@ -17,9 +18,9 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 ## What it needs
 
 - Node 18 or later and git, for the script. It has no other dependency.
-- `strace` on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
+- `strace` 5.9 or later on Linux, to trace a run. On macOS, and where ptrace is not allowed, a run writes a stamp marked untraced, and a traced run replaces it later.
 - bash, for the script's test, which also runs the example workflow's steps. The tests are run on Node 22 in this repo.
-- `strace`, and python3 with `ctypes` on a libc with `renameat2`, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
+- `strace`, python3 with `ctypes` on a libc with `renameat2`, and a `true` at `/bin` or `/usr/bin` that runs under another name, for the property test, `trace.property.test.mjs`. Under the test command it skips cases without them, and as a stamped task it fails.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
 
 ## Fitting it to a repo
@@ -34,9 +35,32 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
   Slow checks are stamped. Before adding one, or when a stamp is stale, run the `stamped-tests` skill.
   ```
 
+## Updating a copy made before the `scratch` key
+
+A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in the skill's "What a traced task may not change". After updating such a copy:
+
+- Every stamp reads stale once, since the script's format version rose. Run the stale tasks under a trace and commit the stamps, as the `stamp` job does on a pull request.
+- A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**", "**/__pycache__/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
+- A task that then shows scratch files as read but not declared read under a scratch glob that held files before the run. Add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
+- A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
+- A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there. A rename from scratch to outside the repo is fine, as pip makes when it removes a package from a `.venv` that is scratch, but the name may not come back into the repo outside scratch.
+- A task that makes a hard link to a file from before the run, or sets its mode or times with `chmod` or `touch`, gets no stamp. Have it copy the file. A file hard linked in from outside the repo, as a package manager links from its store, is fine.
+- A task that reads its `result` file back gets no stamp once a run has left the file, or where the repo commits it. Add the file to the task's `covered`.
+- A program that writes in the repo while a task runs, such as an editor or a dev server, ends the run `CHANGED`. Stop it, or name what it writes in `scratch`. So does `stamp run | tee run.log` with `run.log` in the repo, since `tee` is not traced. Send the output there with `>` instead.
+- A file from before the run that `run`'s input comes from, as with `stamp run < data.txt`, is listed as read.
+- Three outcomes of `run` are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gives the cases. `UNLISTED` means a folder in the repo could not be listed, and the task is not run. `UNTRACED` from `run` means the trace could not be read, as when the task removed the trace's file from the temporary folder. None writes a stamp. A trace is read line by line, so a long one is no reason for `UNTRACED`.
+- A traced task cannot set up io_uring: the call fails as it does on a kernel without it, and a program falls back to plain calls. A task that cannot do without io_uring fails under the trace, and needs `"untraceable": true`.
+- `run` needs an strace that can make a call fail, with `-e inject`, and that prints its own id for a child made in a pid namespace, with `--pidns-translation`: strace 5.9 or later. With an older one it says strace is unavailable, and writes untraced stamps.
+- A task that mounts, unmounts, copies a tree with `open_tree`, changes a mount's flags or joins another mount namespace gets no stamp, and neither does one where a process changes its root and then uses a path. `unshare -m`, bubblewrap and a build sandbox do the first. Such a task needs `"untraceable": true`.
+- A task that runs a program outside the repo and then removes or replaces that program gets no stamp. A package manager that upgrades itself during the task does that. Have the task leave the program as it is, or install into a folder the task makes.
+- A name under `/dev`, such as a link in `/dev/shm`, is now looked at as any other outside the repo. A link there into the repo lists what it leads to as read.
+- A program a task looks for and does not find, as a shell does along `PATH`, is now listed as probed, and so is a folder it tries to `cd` into. Under `--strict` a task whose `PATH` holds a folder in the repo can need a wider `inputs` or `covered`.
+- CI runners start from a clean checkout, so a task can pass there and end `CHANGED` on a laptop that holds an earlier run's files. Run each task twice in a row locally to find its scratch. Two tasks that one `run` executes and that share a cache are the same case in CI: the second finds the first one's files there.
+- Nothing changes in the workflow file, the commands or the stamps' layout.
+
 ## Running the property test
 
-`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tests/`:
+`trace.property.test.mjs` checks how `stamp.mjs` reads a trace. From each seed it makes a short script of file steps, runs it as a task under a real trace, and compares what the script reports with what the task changed and read. It takes about half a minute and changes only when the copy does, so it suits a stamp better than the test command. This is the task, with the copy at `.claude/skills/stamped-tests/`:
 
 ```json
 {
@@ -53,7 +77,7 @@ When it adds a slow check, when `stamp.mjs check` fails, and whenever it works i
 - Its scratch repos sit outside the repo, so the task reads only the skill's folder.
 - The file runs strace, and strace cannot trace a process that is traced already. So the task says `"untraceable": true`, and `run` runs it with no trace, with or without `--strict`. The example workflow's jobs stamp it and take its stamp as they are. Under a traced run the file fails, so it never passes having checked nothing.
 - No trace checks the task's globs, so its `inputs` is the skill's whole folder.
-- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
+- Without strace the file skips its cases, as `stamp.test.mjs` skips its traced ones. A step that swaps two names needs python3 with `ctypes` and a libc with `renameat2`. The file tries a swap in a scratch folder first, and a case with one skips where that fails. A step that runs a program copies `true` from `/bin` or `/usr/bin` and runs the copy under another name, and a case with one skips where that fails, as it does with busybox. That suits the test command. A stamp says the cases passed, so `run` sets `STAMP_PROPERTY_NO_SKIP=1`, and with it the file fails where it would skip a case, and says why.
 - `STAMP_PROPERTY_CASES` and `STAMP_PROPERTY_SEED` run a range of seeds in place of the fixed list. `STAMP_PROPERTY_SCRIPT` points the file at another copy of `stamp.mjs`. All three are in `env`, so a stamp written with one set reads stale without it. A failing case prints its seed, its steps cut down, and the command that reruns it.
 
 ## What it cannot see

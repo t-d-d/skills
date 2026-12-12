@@ -28,7 +28,7 @@ Good fit when the page is tested in isolation with data stubbed. End-to-end test
 - **Dependency source:** syscall tracing is weak here because a dev server or bundler reads far more than one page uses. Take the per-page module list from the bundler (for example the module graph a Vite or Rollup build can emit) and either generate the `inputs` globs from it or diff it against them as a second coverage check. One task per page keeps reruns narrow.
 - **Pin:** browser version and fonts, by running in a fixed container image and listing the browser version command in `tools`. Rendering differences between machines otherwise look like regressions.
 - **Fan-out:** a change to a shared component or token reruns every page that uses it. That is correct.
-- **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs` and write new captures somewhere excluded.
+- **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`, and write new captures to a folder named in `scratch`, since a second run writes over the first run's captures.
 - **Twin:** the same pages on the newest browser release.
 
 ## Model checking and proofs
@@ -42,7 +42,7 @@ The best fit. Deterministic, slow, and the inputs are a few spec files.
 
 ## Long builds and generated artefacts
 
-Fits if the build is reproducible. If the output is needed by other tasks, list it in their `inputs` only when it is committed. Otherwise have each consumer task build it as part of its own `run`, or the consumer depends on a git-ignored file the hash cannot see.
+Fits if the build is reproducible. If the output is needed by other tasks, list it in their `inputs` only when it is committed. Otherwise have each consumer task build it as part of its own `run`, or the consumer depends on a git-ignored file the hash cannot see. Name the build's output folder in the task's `scratch`, and have the task empty it before it builds.
 
 ## Tasks that do not belong
 
