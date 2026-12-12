@@ -96,7 +96,8 @@ const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirect
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
  * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
  * one name that no rule lets the task read: such a file can be read through a name made
- * outside the repo before the run.
+ * outside the repo before the run. It leaves out a file git ignores, which can never be an
+ * input, so no stamp claims anything about it, as pnpm's store links in node_modules.
  */
 export function buildPolicy(root0, task, { report }) {
   const root = fs.realpathSync(root0);
@@ -180,7 +181,21 @@ export function buildPolicy(root0, task, { report }) {
     grant(f, false);
   }
 
-  // Files git ignores, and a second name of any file.
+  // What git ignores: a folder, ending in "/", or a file. A file git lists is never ignored.
+  const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-standard', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const ignoredFiles = new Set();
+  const ignoredDirs = [];
+  start = 0;
+  for (let i = 0; i < ignoredList.length; i++) {
+    if (ignoredList[i] !== 0) continue;
+    const f = escaped(ignoredList.subarray(start, i));
+    start = i + 1;
+    if (f.endsWith('/')) ignoredDirs.push(f.slice(0, -1));
+    else ignoredFiles.add(f);
+  }
+  const ignored = (f) => !visible.has(f) && (ignoredFiles.has(f) || under(f, ignoredDirs));
+
+  // Files git ignores, and a second name of any file git does not ignore.
   const linked = [];
   (function walk(rel) {
     let ents;
@@ -199,7 +214,7 @@ export function buildPolicy(root0, task, { report }) {
       }
       if (e.isSymbolicLink()) continue;
       if (!visible.has(f)) grant(f, true);
-      if (ruled.has(f)) continue;
+      if (ruled.has(f) || ignored(f)) continue;
       const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
       if (st && st.nlink > 1) linked.push(unescaped(f).toString('utf8'));
     }

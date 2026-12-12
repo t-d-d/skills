@@ -136,6 +136,16 @@ A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in t
 
 ## Changes
 
+### 2026-12-12: LINKED leaves out files git ignores
+
+**What changed.** `run` ends a task `LINKED` only for an undeclared file with a second name that git does not ignore. A file git tracks still counts, whatever `.gitignore` says. Before, the files pnpm or uv link into an ignored `node_modules` or `.venv` from a store ended every task that did not declare them `LINKED`, and the fix was to name the folder in `covered`.
+
+**What a copy does.**
+
+1. Remove each `covered` entry that was added only to get a task past `LINKED`, such as `"node_modules/**"` on a task that never reads the folder.
+
+**What to expect.** A task that reads an ignored file it does not declare, by its name in the repo, still ends `REFUSED`. The format version did not rise, so no stamp goes stale unless its `covered` changed.
+
 ### 2026-12-12: scratch and outputs name a folder or a file
 
 **What changed.** An entry of `scratch` or `outputs` is now `P/**`, where `P` has no wildcard, or a path with no wildcard. Any other entry exits 2 before any task runs and names the task, the key and the entry: a `!` pattern, or a wildcard elsewhere, such as `docs/*.html`, `logs/*.log` or `**`. Before, such an entry was accepted, and an enforced task could not make a new file where it pointed. `inputs` and `covered` still take any glob and `!` patterns.
