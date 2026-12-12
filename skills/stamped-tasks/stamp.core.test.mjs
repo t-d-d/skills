@@ -134,6 +134,17 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     const r = stamp(repo, ['check']);
     assert.match(r.out, /tool {5}added cat tool-version: 1\.0/);
     assert.doesNotMatch(r.out, /undefined/);
+    assert.doesNotMatch(r.out, /tools\s+\[/, 'the tool line says it, and the list need not again');
+  });
+
+  test('a value over several lines stays on its drift line', () => {
+    const repo = makeRepo({ t: PASS }, { 'tool-version': '1.0\n2.0\n' });
+    stamp(repo, ['run', '--no-trace']);
+    config(repo, { t: { ...PASS, run: 'cat src/a.txt\ntrue', tools: ['cat tool-version'] } });
+    const r = stamp(repo, ['check']);
+    assert.match(r.out, /run {6}cat src\/a\.txt -> "cat src\/a\.txt\\ntrue"/);
+    assert.match(r.out, /tool {5}added cat tool-version: "1\.0\\n2\.0"/);
+    assert.doesNotMatch(r.out, /^2\.0/m);
   });
 
   test('a tool removed from "tools" reads as removed', () => {

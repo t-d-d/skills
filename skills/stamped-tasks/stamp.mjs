@@ -434,8 +434,9 @@ function fileDrift(old = {}, files) {
   return out;
 }
 
-// A value from a task's definition as a drift line shows it: a string as it is, else as JSON.
-const shown = (v) => (v === undefined ? 'unset' : typeof v === 'string' ? v : JSON.stringify(v));
+// A value as a drift line shows it: a string on one line as it is, anything else as JSON, so
+// that each value stays on its own line.
+const shown = (v) => (v === undefined ? 'unset' : typeof v === 'string' && !/[\x00-\x1f\x7f]/.test(v) ? v : JSON.stringify(v));
 
 /**
  * Why a stamp no longer matches a snapshot: the files and tools that differ, each key of the
@@ -445,16 +446,20 @@ const shown = (v) => (v === undefined ? 'unset' : typeof v === 'string' ? v : JS
  */
 function describeDrift(stamp, snap, task) {
   const out = fileDrift(stamp.files, snap.files);
+  const files = out.length;
   const was = stamp.tools ?? {};
   for (const [cmd, v] of Object.entries(snap.tools)) {
-    if (!Object.hasOwn(was, cmd)) out.push(`tool     added ${cmd}: ${v}`);
-    else if (was[cmd] !== v) out.push(`tool     ${cmd}: ${was[cmd]} -> ${v}`);
+    if (!Object.hasOwn(was, cmd)) out.push(`tool     added ${shown(cmd)}: ${shown(v)}`);
+    else if (was[cmd] !== v) out.push(`tool     ${shown(cmd)}: ${shown(was[cmd])} -> ${shown(v)}`);
   }
-  for (const cmd of Object.keys(was)) if (!Object.hasOwn(snap.tools, cmd)) out.push(`tool     removed ${cmd}`);
+  for (const cmd of Object.keys(was)) if (!Object.hasOwn(snap.tools, cmd)) out.push(`tool     removed ${shown(cmd)}`);
+  const toolLines = out.length - files;
   const before = isObject(stamp.definition) ? stamp.definition : null;
   if (before) {
     const now = task.definition;
     for (const key of [...new Set([...Object.keys(before), ...Object.keys(now)])]) {
+      // A tool added or removed has its line above. Only a change in their order is left here.
+      if (key === 'tools' && toolLines > 0) continue;
       if (JSON.stringify(before[key]) !== JSON.stringify(now[key])) out.push(`${key.padEnd(8)} ${shown(before[key])} -> ${shown(now[key])}`);
     }
   }
@@ -2173,7 +2178,7 @@ export function judgeRun(facts, { name, task, strict, confirm, runner, today, be
   }
   const { after } = facts;
   if (after.inputHash !== before.snap.inputHash) {
-    const drift = describeDrift({ files: shorten(before.snap.files), tools: before.snap.tools, definition: task.definition }, after, task);
+    const drift = describeDrift({ files: shorten(before.snap.files), tools: before.snap.tools }, after, task);
     return out('UNSTABLE', { lists: [{ label: 'drift', items: drift }] });
   }
   if (facts.differs?.length) return out('CHANGED', { lists: [{ label: 'differs', items: facts.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`) }] });
