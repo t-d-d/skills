@@ -48,6 +48,8 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## Changes
 
+The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section already holds them: skip them.
+
 ### 2026-12-12: the trace reader and the `untraceable` key are gone
 
 **What changed.** The strace trace reader, which `run` stopped calling once it enforced each task's globs, is deleted with the tests only it used. The `untraceable` task key goes with it: a config that has the key exits 2, names the task, and says that a task that cannot run enforced is not a stamped task. A stamp no longer has an `untraceable` field, and `check` no longer prints `UNTRACEABLE`.
@@ -103,6 +105,10 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 **What changed.** The gate's author check is gone. It read who last committed each stamp with `git log`, so it needed full history, failed after a squash merge, and had to be dropped where a task said `"ci": "trust"`. `check --require-runner=<name>` reads the `runner` each stamp records from `STAMP_RUNNER` instead, and passes a `trust` task's stamp whoever wrote it. `check` given the old flag now exits 2 and names `--require-runner`.
 
+| Old | New |
+|---|---|
+| `check --require-author` | `check --require-runner=<name>` |
+
 **What a copy does.**
 
 1. In the workflow's gate job, run `check --require-enforced --require-runner=ci`, where `ci` is the value the workflow sets in `STAMP_RUNNER`.
@@ -142,21 +148,20 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 **What changed.** A task can say `"local": "defer"`, so a machine that cannot run it still passes the local check.
 
-**What a copy does.**
+**What a copy does.** Nothing.
 
-1. Nothing, unless the repo wants to defer a task. To let a machine that cannot run a task pass the local check, give the task `"local": "defer"`. See "Leaving a task to CI" in `SKILL.md`.
-
-**What to expect.** A task with no `local` key behaves as before. No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps.
+**What to expect.** A task with no `local` key behaves as before. No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing changes in the workflow's steps. To let a machine that cannot run a task pass the local check, give the task `"local": "defer"`. See "Leaving a task to CI" in `SKILL.md`.
 
 ### 2026-12-12: the `ci` key says what CI does with a stamp
 
-**What changed.** CI used to run again every fresh stamp another runner wrote, and commit whatever the rerun built. A task's `ci` key now says what CI does with its stamp: `trust` it, `confirm` that a rerun writes the same outputs, or `rebuild` them. A copy whose `stamp.mjs` has no `ci` key in it is from before this.
+**What changed.** A copy whose `stamp.mjs` has no `ci` key in it reruns, in CI, every fresh stamp another runner wrote, and commits whatever the rerun built. A task's `ci` key now says what CI does with its stamp: `trust` it, `confirm` that a rerun writes the same outputs, or `rebuild` them.
 
 **What a copy does.**
 
 1. CI no longer replaces a build's outputs unless the task says `"ci": "rebuild"`. With no key a task is held to `confirm`: CI runs it again, and where an output differs from the stamped one, `run` prints `DIFFERS`, writes no stamp and exits 1. Give a task whose outputs differ between machines, such as screenshots and rendered assets, `"ci": "rebuild"`.
+2. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
 
-**What to expect.** No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing else changes in the workflow's steps. Take the new comment at `STAMP_RUNNER` from `assets/github-workflow.yml`.
+**What to expect.** No stamp goes stale: the key is not part of the hash, and the format version did not rise. Nothing else changes in the workflow's steps.
 
 - A task that says `"ci": "trust"` is not run again in CI, so its stamp stays as its author wrote it. The gate on main passes it: see "2026-12-12: the gate checks the runner, not the author".
 - `run` no longer runs a task whose inputs hold outputs of a task that got no stamp in the same run, such as one that failed. It prints `BLOCKED` and exits 1. Before, the later task built on outputs no stamp vouched for and was stamped.
@@ -177,12 +182,12 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ### 2026-12-12: the `scratch` key, and a task may not change what an earlier run left (format 9)
 
-**What changed.** A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule in the skill's "What a traced task may not change". A task that changes files an earlier run left gets no stamp unless its `scratch` names them, and the trace reports more outcomes and more of what a task did.
+**What changed.** A copy whose `stamp.mjs` has no `scratch` key in it is from before the rule now in the skill's "What an enforced task may write". A task that changes files an earlier run left gets no stamp unless its `scratch` names them, and the trace reports more outcomes and more of what a task did.
 
 **What a copy does.**
 
 1. A task that rewrites, removes or renames files a run before it left now ends `CHANGED` and gets no stamp. Caches, build folders, reports and `__pycache__` are the usual ones. Add a `scratch` list to the task naming them, such as `"scratch": ["dist/**", "**/__pycache__/**"]`. The `result` file needs no entry. A file the task makes new on each run, in a folder with nothing from an earlier run in it, needs none either.
-2. A task that then shows scratch files as read but not declared read under a scratch glob that held files before the run. Add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
+2. Where a task then shows scratch files as read but not declared read, under a scratch glob that held files before the run, add the glob to `covered` too. That is safe where the task empties its scratch before it reads from it, and a hole where it reads what an earlier run left.
 3. A task that changes a tracked file and puts it back, with `git stash`, `git checkout -- <file>` or a rename away and back, gets no stamp, and `scratch` is not the fix. Change the task to work on a copy.
 4. A task that builds a file in an ignored folder and renames it into place outside that folder gets no stamp where the folder is scratch. Have it build the file where it ends up, or copy it there. A rename from scratch to outside the repo is fine, as pip makes when it removes a package from a `.venv` that is scratch, but the name may not come back into the repo outside scratch.
 5. A task that makes a hard link to a file from before the run, or sets its mode or times with `chmod` or `touch`, gets no stamp. Have it copy the file. A file hard linked in from outside the repo, as a package manager links from its store, is fine.
@@ -197,7 +202,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 **What to expect.** Every stamp reads stale once, since the script's format version rose. Run the stale tasks under a trace and commit the stamps, as the `stamp` job does on a pull request.
 
 - A file from before the run that `run`'s input comes from, as with `stamp run < data.txt`, is listed as read.
-- Three outcomes of `run` are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gives the cases. `UNLISTED` means a folder in the repo could not be listed, and the task is not run. `UNTRACED` from `run` means the trace could not be read, as when the task removed the trace's file from the temporary folder. None writes a stamp. A trace is read line by line, so a long one is no reason for `UNTRACED`.
+- Three outcomes of `run` are new. `UNFOLLOWED` means the trace does not show where a path the task used leads, and the skill's "What the trace cannot see" gave the cases, a section since replaced by "What enforcement does not see". `UNLISTED` means a folder in the repo could not be listed, and the task is not run. `UNTRACED` from `run` means the trace could not be read, as when the task removed the trace's file from the temporary folder. None writes a stamp. A trace is read line by line, so a long one is no reason for `UNTRACED`.
 - A name under `/dev`, such as a link in `/dev/shm`, is now looked at as any other outside the repo. A link there into the repo lists what it leads to as read.
 - A program a task looks for and does not find, as a shell does along `PATH`, is now listed as probed, and so is a folder it tries to `cd` into. Under `--strict` a task whose `PATH` holds a folder in the repo can need a wider `inputs` or `covered`.
 - Nothing changes in the workflow file, the commands or the stamps' layout.
