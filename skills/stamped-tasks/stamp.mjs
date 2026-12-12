@@ -14,7 +14,11 @@
 //                                  sees outside those and its "result". A task that ran before
 //                                  another wrote its inputs runs again. --strict refuses
 //                                  --no-trace. A task with "untraceable": true runs with no
-//                                  trace, with or without --strict.
+//                                  trace, with or without --strict. A named runner
+//                                  (STAMP_RUNNER) does with a fresh stamp another runner
+//                                  wrote what the task's "ci" says: trust skips it, confirm
+//                                  (the default) reruns it and fails where an output differs,
+//                                  rebuild reruns it and keeps what the rerun wrote.
 //   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
 //                                  pass and the rerun fails, or the rerun writes an output
 //                                  that differs from the stamped one, or a task's stamp is
@@ -42,6 +46,9 @@ import { fileURLToPath } from 'node:url';
 export const FORMAT = 10;
 
 const RUNNER = process.env.STAMP_RUNNER || 'local';
+// What a named runner does with a fresh stamp another runner wrote, by a task's "ci" key:
+// skip it, rerun the task and fail where an output differs, or rerun it and keep its outputs.
+const CI_VALUES = ['trust', 'confirm', 'rebuild'];
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -111,6 +118,7 @@ function loadTasks(root) {
     }
     if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
     if (t.untraceable !== undefined && typeof t.untraceable !== 'boolean') die(`task "${name}": "untraceable" must be true or false`);
+    if (t.ci !== undefined && !CI_VALUES.includes(t.ci)) die(`task "${name}": "ci" must be "trust", "confirm" or "rebuild", not ${JSON.stringify(t.ci)}`);
   }
   return tasks;
 }
@@ -1793,15 +1801,36 @@ function cli(root, argv) {
       const trace = canTrace && !task.untraceable;
       // Rerun a fresh stamp when this environment can vouch for more than the one that wrote
       // it: it can trace and the stamp is untraced, or it is a named runner (STAMP_RUNNER,
-      // set in CI) and another runner wrote the stamp.
-      const upgrade =
-        before.state === 'fresh' &&
-        ((trace && !before.stamp.traced) || (RUNNER !== 'local' && before.stamp.runner !== RUNNER));
-      if (before.state === 'fresh' && !upgrade && !force) {
-        console.log(`fresh    ${name}  (skipped)`);
+      // set in CI), another runner wrote the stamp, and the task's "ci" is not trust.
+      const fresh = before.state === 'fresh';
+      const ci = task.ci ?? 'confirm';
+      const foreign = fresh && RUNNER !== 'local' && before.stamp.runner !== RUNNER;
+      const upgrade = fresh && ((trace && !before.stamp.traced) || (foreign && ci !== 'trust'));
+      // A named runner that reruns another runner's fresh stamp, for whatever reason, writes no
+      // stamp where an output the rerun wrote differs from the stamped one, unless the task says
+      // rebuild. The rerun's outputs stay in the working tree, so `git diff` shows how.
+      const confirm = foreign && ci !== 'rebuild';
+      if (fresh && !upgrade && !force) {
+        console.log(`fresh    ${name}  (skipped${foreign ? `: its "ci" is trust, and runner "${before.stamp.runner}" wrote the stamp` : ''})`);
         return true;
       }
-      console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}`);
+      // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
+      // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
+      // does not run. It runs again once the other task gets a stamp.
+      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {})]);
+      const left = [...failed].flatMap((other) => {
+        const isOutput = matcher(outputGlobs(byName.get(other)));
+        return [...inputs].filter(isOutput).sort().map((f) => [other, f]);
+      });
+      if (left.length) {
+        const from = [...new Set(left.map(([other]) => other))];
+        blockedBy.set(name, from);
+        console.log(`BLOCKED  ${name}: its inputs hold outputs of ${from.join(', ')}, which got no stamp in this run. Not run, and no stamp written.`);
+        printList('inputs', left.map(([, f]) => f));
+        return false;
+      }
+      const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
+      console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
       const res = execute(task, { trace });
       if (res.unlisted) {
         console.log(`UNLISTED ${name}: a folder could not be listed, so what it holds is not known. The task was not run, and no stamp is written.`);
@@ -1880,6 +1909,14 @@ function cli(root, argv) {
           return false;
         }
       }
+      if (confirm && after.outputHash !== (before.stamp.outputHash ?? null)) {
+        console.log(`DIFFERS  ${name}: the rerun wrote outputs that differ from the ones runner "${before.stamp.runner}" stamped. No stamp written.`);
+        printList('outputs', fileDrift(before.stamp.outputs, after.outputs));
+        console.log('    The stamp is as it was and the rerun\'s outputs are in the working tree, so `git diff` shows how they');
+        console.log('    differ. Make the build give the same bytes everywhere, or set the task\'s "ci" to "rebuild" where');
+        console.log('    CI should build the outputs that ship. To have CI build them once, remove the stamp from the branch.');
+        return false;
+      }
       if (after.outputHash !== null && Object.keys(after.outputs).length === 0) {
         console.log(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
         return false;
@@ -1912,7 +1949,9 @@ function cli(root, argv) {
     // least one task where the tasks form no loop, so more rounds than tasks means two keep
     // changing each other's inputs. Only the files count: a tool whose output differs on each
     // call ends its task UNSTABLE in its own run, and is no reason to run it again.
+    const byName = new Map(tasks);
     const failed = new Set();
+    const blockedBy = new Map(); // a task that did not run -> the tasks whose outputs it reads
     const ended = new Map(); // a task that ran -> a hash of its input files when it ended
     const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));
     const unsettled = ([name, task]) => ended.has(name) && ended.get(name) !== filesHash(task);
@@ -1931,10 +1970,13 @@ function cli(root, argv) {
       }
       for (const [name, task] of todo) {
         failed.delete(name);
+        blockedBy.delete(name);
         if (!runOne(name, task, round === 0 && flags.has('--force'))) failed.add(name);
         ended.set(name, filesHash(task));
       }
-      todo = tasks.filter(unsettled);
+      // A blocked task runs again once every task it was blocked by has a stamp.
+      const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
+      todo = tasks.filter((t) => unsettled(t) || unblocked(t));
     }
     return failed.size ? 1 : 0;
   };
