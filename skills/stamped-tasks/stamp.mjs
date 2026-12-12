@@ -1344,7 +1344,14 @@ function cli(root, argv) {
         console.log(`fresh    ${name}  (skipped)`);
         return true;
       }
-      if (p.copy) {
+      // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
+      // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
+      // does not run, nor has its local stamp copied. A later run runs it once the other task has a stamp.
+      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {}), ...Object.keys(before.local?.stamp?.files ?? {})]);
+      const blocked = [...failed].flatMap((other) => {
+        return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
+      });
+      if (p.copy && !blocked.length) {
         const off = offCommit(task);
         if (off?.length) {
           for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
@@ -1367,18 +1374,11 @@ function cli(root, argv) {
         for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
         return false;
       }
-      const { enforce } = p.run;
-      // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
-      // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
-      // does not run. A later run runs it once the other task has a stamp.
-      const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {}), ...Object.keys(before.local?.stamp?.files ?? {})]);
-      const blocked = [...failed].flatMap((other) => {
-        return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
-      });
       let facts;
       if (blocked.length) {
         facts = { blocked };
       } else {
+        const { enforce } = p.run;
         console.log(`RUN      ${name}: ${task.run}`);
         executed = true;
         facts = gatherRun(tree, task, name, { enforce });

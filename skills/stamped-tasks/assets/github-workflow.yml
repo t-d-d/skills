@@ -7,9 +7,9 @@
 #          no stamp: its author commits what the task writes.
 #   fork   pull requests from a fork: check every stamp, read-only.
 #   gate   pushes to main: every stamp must be fresh and enforced.
-#   audit  nightly: rerun every task, and fail if a stamp no longer
-#          reproduces, an output comes out different, or a stamp reads stale
-#          or missing here.
+#   audit  nightly: rerun every task fresh in .stamps, and fail if a stamp no
+#          longer reproduces, an output comes out different, or a stamp reads
+#          stale, missing or unenforced here.
 #
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
@@ -22,8 +22,9 @@
 # stamp.ci.test.mjs runs the named steps below, from the skill's copy of this
 # file (assets/github-workflow.yml). Change a step in both files.
 #
-# A development machine never pushes stamps: its plain `stamp run` leaves
-# .stamps alone. This workflow writes them. Who may change .stamps is for a
+# By default a development machine pushes no stamps: its plain `stamp run`
+# leaves .stamps alone, and this workflow writes them. A repo that trusts its
+# development machines may have them run `stamp run --write` and commit .stamps. Who may change .stamps is for a
 # GitHub rule, such as a ruleset that lets only this workflow's token push it.
 #
 # A manual run, from a laptop that cannot enforce (macOS):
@@ -188,6 +189,9 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Audit
+        # ADJUST: the same secrets as the stamp job's "Run stale tasks" step.
+        # env:
+        #   MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)
       # go here as further steps. They report, and write no stamp.

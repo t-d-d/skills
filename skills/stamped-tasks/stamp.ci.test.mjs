@@ -199,6 +199,46 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.ok(!hasCommitted(repo, 'u'));
   });
 
+  test('run --write does not copy the local stamp of a task that reads the outputs of a task that ended DIFFERS: it is BLOCKED', { skip }, () => {
+    const repo = makeRepo({ t: BUILD, u: { run: 'cat out/a.txt', inputs: ['out/**'] } }, { 'out/a.txt': 'old\n' });
+    const p = stamp(repo, ['run']);
+    assert.equal(p.status, 0, p.out);
+    assert.equal(stampOf(repo, 'u').enforced, true);
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b/m);
+    assert.match(r.out, /^BLOCKED  u\b/m);
+    assert.doesNotMatch(r.out, /^COPIED   u\b/m);
+    assert.ok(!hasCommitted(repo, 'u'));
+  });
+
+  test('a task that reads the outputs of a task that failed is not run', () => {
+    const repo = makeRepo({
+      t: { run: 'mkdir -p out && echo half > out/a.txt && false', inputs: ['src/**'], outputs: ['out/**'] },
+      u: { run: 'mkdir -p gen && cp out/a.txt gen/a.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    });
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.ok(!hasStamp(repo, 'u'));
+    assert.ok(!existsSync(join(repo, 'gen')));
+  });
+
+  test('a task whose stamp names outputs that a failed task removed is not run', () => {
+    const repo = makeRepo({
+      t: { run: 'rm -rf out && mkdir out && test -e src/go && echo A > out/a.txt', inputs: ['src/**'], outputs: ['out/**'] },
+      u: { run: 'mkdir -p gen && ls out > gen/list.txt', inputs: ['out/**'], outputs: ['gen/**'] },
+    }, { 'src/go': '' });
+    assert.equal(runUnenforced(repo).status, 0);
+    rmSync(join(repo, 'src/go'));
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+t\b/);
+    assert.match(r.out, /BLOCKED\s+u\b/);
+    assert.equal(readFileSync(join(repo, 'gen/list.txt'), 'utf-8'), 'a.txt\n', 'u did not run');
+  });
+
   test('in a repo with no commit yet, run --write does not compare outputs with a commit', { skip }, () => {
     const repo = tempDir('stamped-');
     initRepo(repo);
