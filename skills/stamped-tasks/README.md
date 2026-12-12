@@ -48,7 +48,16 @@ This skill replaces `stamped-tests`. The script, the config file and the `.stamp
 - Runs every task once, under a trace, and commits the stamps. The format version rose, so every stamp reads stale.
 - Names each file a task makes that git sees. A traced run now ends `UNCOVERED` and lists it as made but not declared. List it in `outputs` where the repo commits it, in `scratch` where it does not, or have git ignore it. The `result` file needs no entry.
 - Lists a build's committed files in `outputs`, so `check` fails on one edited by hand. A task may remove, rename and rewrite what its `outputs` match, as it may its `scratch`, and a file matched by a task's `outputs` is never one of its inputs.
-- Lists a task that reads another's outputs after it in `stamp.config.json`. `run` reruns one listed first, and says so.
+- Lists a task that reads another's outputs after it in `stamp.config.json`. `run` exits 2 where one is listed first, and names the order it needs.
+
+## Updating a copy made before the order was required
+
+`run` used to run a task again, in rounds, where it sat before a task that wrote its inputs, and said so in a note. It now exits 2 with `list <writer> before <reader>` and the file, before any task runs where the file is in the tree, and after the writer runs where the run made it. After updating such a copy:
+
+- Reorder `stamp.config.json` so each task sits after every task whose outputs its `inputs` match. A config out of order exits 2 until it is reordered.
+- Give each file to one task's `outputs`. `run` and `check` now exit 2 where two tasks' `outputs` match one file, and name both tasks and the file.
+- Tasks named on the command line run, and are checked, in the order the config lists them, each once.
+- No stamp goes stale: the format version did not rise.
 
 ## Updating a copy made before `--require-runner`
 

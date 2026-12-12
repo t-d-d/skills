@@ -17,8 +17,8 @@
 //                                  traced task that removes, renames, replaces or writes what
 //                                  was there before it ran, outside its "scratch" and its
 //                                  "outputs", gets none, and so does one that makes a file git
-//                                  sees outside those and its "result". A task that ran before
-//                                  another wrote its inputs runs again. --strict refuses
+//                                  sees outside those and its "result". A task listed before
+//                                  one whose "outputs" it reads exits 2. --strict refuses
 //                                  --no-trace. A task with "untraceable": true runs with no
 //                                  trace, with or without --strict. A named runner
 //                                  (STAMP_RUNNER) does with a fresh stamp another runner
@@ -210,6 +210,27 @@ const repoFiles = (root) => {
     .filter((raw) => !seen.has(raw.toString('latin1')) && seen.add(raw.toString('latin1')))
     .map((raw) => ({ path: raw.toString('utf8'), raw, abs: Buffer.concat([Buffer.from(`${root}/`), raw]) }));
 };
+
+/**
+ * Exit 2 where the "outputs" of two tasks match one file git sees, naming both and the file.
+ * With `order`, exit 2 too where a task's "outputs" match a file that the "inputs" of a task
+ * listed before it match, since that task would read the file before it is written.
+ */
+function refuseClashes(root, all, { order }) {
+  const tasks = Object.entries(all);
+  const files = repoFiles(root)
+    .filter((f) => !ALWAYS_IGNORED(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
+    .map((f) => f.path)
+    .sort();
+  for (const f of files) {
+    const writers = tasks.filter(([, task]) => task.isOutput(f)).map(([name]) => name);
+    if (writers.length > 1) die(`the "outputs" of ${writers[0]} and ${writers[1]} both match ${f}. A file may be the output of one task only`);
+    if (!order || writers.length === 0) continue;
+    const at = tasks.findIndex(([name]) => name === writers[0]);
+    const reader = tasks.slice(0, at).find(([, task]) => task.isInput(f));
+    if (reader) die(`list ${writers[0]} before ${reader[0]} in stamp.config.json: ${f} matches the "outputs" of ${writers[0]} and the "inputs" of ${reader[0]}`);
+  }
+}
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
@@ -2194,20 +2215,20 @@ function cli(root, argv) {
       const { trace, confirm } = p.run;
       // A task that got no stamp in this run may have left, or removed, outputs no stamp vouches
       // for. A task whose inputs hold one, now or when it was stamped, would build on them, so it
-      // does not run. It runs again once the other task gets a stamp.
+      // does not run. A later run runs it once the other task has a stamp.
       const inputs = new Set([...Object.keys(before.snap.files), ...Object.keys(before.stamp?.files ?? {})]);
       const left = [...failed].flatMap((other) => {
         return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
       });
       if (left.length) {
         const from = [...new Set(left.map(([other]) => other))];
-        blockedBy.set(name, from);
         console.log(`BLOCKED  ${name}: its inputs hold outputs of ${from.join(', ')}, which got no stamp in this run. Not run, and no stamp written.`);
         printList('inputs', left.map(([, f]) => f));
         return false;
       }
       const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
       console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
+      executed = true;
       const res = execute(task, { trace });
       if (res.unlisted) {
         console.log(`UNLISTED ${name}: a folder could not be listed, so what it holds is not known. The task was not run, and no stamp is written.`);
@@ -2325,46 +2346,30 @@ function cli(root, argv) {
       return true;
     };
 
-    // Tasks run in the order the config lists them. A task that ran before another wrote its
-    // input files is run again, whether it got a stamp or not. Each such round settles at
-    // least one task where the tasks form no loop, so more rounds than tasks means two keep
-    // changing each other's inputs. Only the files count: a tool whose output differs on each
-    // call ends its task UNSTABLE in its own run, and is no reason to run it again.
+    // Tasks run in the order the config lists them, and a task that reads what another writes
+    // is listed after it, so each runs once. After each task, the files it made are held to the
+    // same rules as the tree was before the run.
     const byName = new Map(tasks);
     const failed = new Set();
     const stuck = new Set();
-    const blockedBy = new Map(); // a task that did not run -> the tasks whose outputs it reads
-    const ended = new Map(); // a task that ran -> a hash of its input files when it ended
-    const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));
-    const unsettled = ([name, task]) => ended.has(name) && ended.get(name) !== filesHash(task);
-    let todo = tasks;
-    for (let round = 0; todo.length > 0; round++) {
-      if (round > tasks.length) {
-        for (const [name] of todo) {
-          console.log(`UNSTABLE ${name}: another task changes its inputs each time it runs. Its stamp does not match them.`);
-          failed.add(name);
-        }
-        break;
-      }
-      if (round > 0) {
-        const names = todo.map(([name]) => name).join(', ');
-        console.log(`\nnote: ${names} ran before a task that wrote its inputs. List that task first in stamp.config.json to save the rerun.`);
-      }
-      for (const [name, task] of todo) {
-        failed.delete(name);
-        stuck.delete(name);
-        blockedBy.delete(name);
-        const ok = runOne(name, task, round === 0 && flags.has('--force'));
-        if (!ok) failed.add(name);
-        // A deferred task that was skipped did not run, so another task that writes its inputs
-        // is no reason to run it again.
-        if (ok === STUCK) stuck.add(name);
-        if (ok === SKIPPED || ok === STUCK) ended.delete(name);
-        else ended.set(name, filesHash(task));
-      }
-      // A blocked task runs again once every task it was blocked by has a stamp.
-      const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
-      todo = tasks.filter((t) => unsettled(t) || unblocked(t));
+    const passed = [];
+    let executed;
+    for (const [name, task] of tasks) {
+      executed = false;
+      const ok = runOne(name, task, flags.has('--force'));
+      if (!ok) failed.add(name);
+      if (ok === STUCK) stuck.add(name);
+      if (ok === true) passed.push([name, task]);
+      if (executed) refuseClashes(root, all, { order: true });
+    }
+    // A later task may still have changed an earlier one's inputs through files its "outputs"
+    // do not match, such as its scratch. The stamp then no longer holds, and the run fails.
+    for (const [name, task] of passed) {
+      const { state, stamp, snap } = stateOf(name, task);
+      if (state !== 'stale') continue;
+      console.log(`STALE    ${name}: a task listed after it changed its inputs. Its stamp does not match them.`);
+      printList('drift', describeDrift(stamp, snap));
+      failed.add(name);
     }
     return failed.size || stuck.size ? 1 : 0;
   };
@@ -2459,7 +2464,10 @@ function cli(root, argv) {
   }
   const names = rest.filter((a) => !a.startsWith('--'));
   const all = loadTasks(root);
-  const selected = names.length === 0 ? Object.entries(all) : names.map((n) => (Object.hasOwn(all, n) ? [n, all[n]] : die(`unknown task "${n}"`)));
+  for (const n of names) if (!Object.hasOwn(all, n)) die(`unknown task "${n}"`);
+  // Named tasks run and are checked in the order the config lists them, each once.
+  const selected = Object.entries(all).filter(([n]) => names.length === 0 || names.includes(n));
+  if (cmd === 'run' || cmd === 'check') refuseClashes(root, all, { order: cmd === 'run' });
   return commands[cmd](selected, flags, names.length > 0);
 }
 

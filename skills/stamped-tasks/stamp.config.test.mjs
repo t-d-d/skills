@@ -358,7 +358,7 @@ describe('stamp.mjs: a task left to a named runner', async () => {
   });
 
   test('a deferred task that was fresh and goes stale in the run is deferred, not UNSTABLE', () => {
-    const tasks = { t: { ...DEFER, inputs: ['mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } };
+    const tasks = { w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] }, t: { ...DEFER, inputs: ['mid/**'] } };
     const repo = makeRepo(tasks);
     assert.equal(stamp(repo, ['run', '--no-trace', 'w', 't']).status, 0);
     assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
@@ -394,8 +394,8 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     assert.equal(stampOf(repo, 't').traced, false);
   });
 
-  test('a deferred task run skipped is not run again when a later task writes its inputs', () => {
-    const repo = makeRepo({ t: { ...DEFER, inputs: ['src/**', 'mid/**'] }, w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] } });
+  test('a deferred task listed after a task that writes its inputs is skipped once', () => {
+    const repo = makeRepo({ w: { run: 'mkdir -p mid && cp src/b.txt mid/b.txt', inputs: ['src/**'], outputs: ['mid/**'] }, t: { ...DEFER, inputs: ['src/**', 'mid/**'] } });
     const r = stamp(repo, ['run', '--no-trace']);
     assert.equal(r.status, 0, r.out);
     assert.equal(r.out.match(/DEFERRED\s+t\b/g).length, 1, r.out);
