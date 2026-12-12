@@ -1927,7 +1927,8 @@ function cli(root, argv) {
     try {
       stamp = JSON.parse(text);
     } catch (e) {
-      return { unreadable: `not valid JSON: ${e.message}` };
+      // On one line: the message can quote the file's text, newlines and all.
+      return { unreadable: `not valid JSON: ${e.message.replace(/\s+/g, ' ')}` };
     }
     if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { unreadable: 'not a JSON object' };
     return { stamp };
@@ -2124,7 +2125,9 @@ function cli(root, argv) {
         const mark = !stamp.traced && task.untraceable && stamp.untraceable === true ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
       } else if (code === 'UNREADABLE') {
-        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)})`);
+        // `run` cannot write over a stamp it cannot read at all, so naming the task would not help.
+        const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or run "stamp run ${name}"`;
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
       } else if (code === 'ALTERED') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
@@ -2161,6 +2164,7 @@ function cli(root, argv) {
       console.log(`note: ${msg}. Stamps will be marked untraced.\n`);
     }
     const SKIPPED = 'skipped';
+    const STUCK = 'stuck'; // a deferred task that fails the run and blocks no other
     // Runs one task unless its stamp is fresh, or it is deferred and not named. Returns false
     // when it ran and got no stamp, and SKIPPED when it was deferred. A deferred task got no
     // stamp in this run and left its outputs as its stamp or git holds them, so it blocks no
@@ -2168,19 +2172,25 @@ function cli(root, argv) {
     const runOne = (name, task, force) => {
       changedFiles = undefined;
       const before = stateOf(name, task);
-      const skip = (why) => {
-        console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. Name the task to run it here.)`);
+      const skip = (why, then = 'Name the task to run it here.') => {
+        console.log(`DEFERRED ${name}  (${why}, not run: ${DEFERS}. ${then})`);
         return SKIPPED;
       };
       // An unreadable stamp is run over as a missing one is, and so left to a named runner as one is.
       const st = judged(task, before.state === 'unreadable' ? { ...before, state: 'missing' } : before, named);
       const p = plan(task, st, { runner: RUNNER, named, force, canTrace });
+      // No stamp could be written over a stamp that cannot be read at all, so no runner can fix
+      // it, and the run fails. A deferred task left its outputs as git holds them, so it blocks
+      // no task that reads them.
+      if (before.stuck) {
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written. Fix or delete the file.`);
+        return p.skip === 'DEFERRED' ? STUCK : false;
+      }
+      if (p.skip === 'DEFERRED' && before.state === 'unreadable') {
+        return skip(unreadableLine(name, before.why), 'Fix or delete the file, or name the task to run it here and write a new stamp.');
+      }
       if (p.skip === 'DEFERRED' && before.state !== 'fresh') return skip(before.state);
       if (before.state === 'unreadable') {
-        if (before.stuck) {
-          console.log(`UNREADABLE ${name}  (${unreadableLine(name, before.why)}). Not run, and no stamp written.`);
-          return false;
-        }
         console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had no stamp.`);
       }
       // A tool that fails says nothing a stamp could hold, so the task is not run.
@@ -2337,6 +2347,7 @@ function cli(root, argv) {
     // call ends its task UNSTABLE in its own run, and is no reason to run it again.
     const byName = new Map(tasks);
     const failed = new Set();
+    const stuck = new Set();
     const blockedBy = new Map(); // a task that did not run -> the tasks whose outputs it reads
     const ended = new Map(); // a task that ran -> a hash of its input files when it ended
     const filesHash = (task) => sha(JSON.stringify(snapshot(root, task).files));
@@ -2356,19 +2367,21 @@ function cli(root, argv) {
       }
       for (const [name, task] of todo) {
         failed.delete(name);
+        stuck.delete(name);
         blockedBy.delete(name);
         const ok = runOne(name, task, round === 0 && flags.has('--force'));
         if (!ok) failed.add(name);
         // A deferred task that was skipped did not run, so another task that writes its inputs
         // is no reason to run it again.
-        if (ok === SKIPPED) ended.delete(name);
+        if (ok === STUCK) stuck.add(name);
+        if (ok === SKIPPED || ok === STUCK) ended.delete(name);
         else ended.set(name, filesHash(task));
       }
       // A blocked task runs again once every task it was blocked by has a stamp.
       const unblocked = ([name]) => blockedBy.has(name) && !blockedBy.get(name).some((other) => failed.has(other));
       todo = tasks.filter((t) => unsettled(t) || unblocked(t));
     }
-    return failed.size ? 1 : 0;
+    return failed.size || stuck.size ? 1 : 0;
   };
 
   // A task whose stamp is stale or missing cannot be audited, and that fails the audit too:
