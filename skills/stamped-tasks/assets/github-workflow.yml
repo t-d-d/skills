@@ -2,12 +2,14 @@
 #
 # Four jobs:
 #   stamp  pull requests and manual runs: run stale tasks under a trace, and
-#          commit the stamps to the same branch.
+#          commit the stamps to the same branch, with the outputs of each
+#          task that got one.
 #   fork   pull requests from a fork: check every stamp, read-only.
 #   gate   pushes to main: every stamp must be fresh, traced and committed by
 #          stamp-bot.
 #   audit  nightly: rerun every task, and fail if a stamp no longer
-#          reproduces, or reads stale or missing here.
+#          reproduces, an output comes out different, or a stamp reads stale
+#          or missing here.
 #
 # A stamp's hash covers the output of its task's `tools` and the values of its
 # `env`, so every job must set up the same tools and the same variables, or a
@@ -38,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  STAMP: .claude/skills/stamped-tests/stamp.mjs   # ADJUST: where the repo keeps the script
+  STAMP: .claude/skills/stamped-tasks/stamp.mjs   # ADJUST: where the repo keeps the script
   # A named runner reruns a stamp another runner wrote, so a stamp from a
   # laptop is replaced by a traced one the first time its branch gets here.
   STAMP_RUNNER: ci
@@ -91,13 +93,17 @@ jobs:
         if: always()
         run: |
           [ -d .stamps ] || exit 0
-          git add -A -- .stamps
-          if git diff --cached --quiet -- .stamps; then
+          # The stamps, and the outputs of each fresh task, which its stamp holds the hashes of.
+          paths=$(mktemp)
+          printf '.stamps\0' > "$paths"
+          node "$STAMP" outputs --nul >> "$paths"
+          git --literal-pathspecs add -A --pathspec-from-file="$paths" --pathspec-file-nul
+          if xargs -0 git --literal-pathspecs diff --cached --quiet -- < "$paths"; then
             echo "No stamp changed."
             exit 0
           fi
-          git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
-            commit -q -m "stamp: update stamps" -- .stamps
+          git --literal-pathspecs -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
+            commit -q -m "stamp: update stamps" --pathspec-from-file="$paths" --pathspec-file-nul
           git push -q
       - name: Report the run's status
         env:

@@ -25,7 +25,7 @@
 //   folder, so the trace gives no descriptor for it and the script has to know which folder
 //   the child was in. Some paths wind through scratch and back out, by a `..` or a link there.
 //
-// Three properties, on every case:
+// Four properties, on every case:
 // - The rule: a task that changed anything from before the run, outside its scratch, gets no
 //   stamp, and the script names a path the first such step changed. So does one that took
 //   something out of its scratch. A task that did neither is not refused.
@@ -36,6 +36,10 @@
 //   listed as probed is one the task looked for and found absent. Git looks for files of its
 //   own, so a case that runs git is held to the first half alone. A read under scratch, or
 //   through a link there, is a read of every file scratch held, so those may all be listed.
+// - Made: where the task changed nothing, each file git sees at the end that it did not see
+//   before the run is listed as made but not declared, and nothing else is. The task names no
+//   output, and scratch is a folder git ignores, so every such file is one the task should
+//   have named.
 //
 // A failing case is cut down by dropping steps one at a time, then printed with its seed and
 // the command that reruns it: `node trace.property.test.mjs --case '<steps>'`, which keeps the
@@ -702,13 +706,13 @@ function readmeTask() {
 const withoutKey = ({ untraceable, ...task }) => task;
 
 /**
- * A repo under `base` with a copy of the skill at `.claude/skills/stamped-tests/`, as the
+ * A repo under `base` with a copy of the skill at `.claude/skills/stamped-tasks/`, as the
  * vendor-skills procedure makes one: the skill's folder without its README. The copy's
  * stamp.mjs is the one under test.
  */
 function copyRepo(base, tasks) {
   const repo = path.join(base, 'repo');
-  const skill = path.join(repo, '.claude/skills/stamped-tests');
+  const skill = path.join(repo, '.claude/skills/stamped-tasks');
   fs.mkdirSync(path.join(skill, 'assets'), { recursive: true });
   for (const f of ['stamp.mjs', 'stamp.test.mjs', 'trace.property.test.mjs', 'SKILL.md', 'assets/github-workflow.yml']) {
     fs.copyFileSync(path.join(HERE, f), path.join(skill, f));
@@ -771,6 +775,8 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
       originals[fs.statSync(path.join(repo, f)).ino] = f;
     }
     fs.writeFileSync(scriptFile, JSON.stringify({ steps, repo, out: path.join(base, 'out'), originals, result }));
+    const seen = () => git(repo, ['ls-files', '-co', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+    const seenBefore = new Set(seen());
     const { out } = await exec(process.execPath, [script, 'run'], { cwd: repo, env: { PATH: process.env.PATH ?? '', HOME: base } });
     if (!fs.existsSync(result) || /^(?:FAILED|UNSTABLE)\b/m.test(out)) throw new Error(`the driver did not finish:\n${out}`);
     const truth = JSON.parse(fs.readFileSync(result, 'utf8'));
@@ -810,6 +816,15 @@ export async function runCase(steps, { keep = false, script = SCRIPT } = {}) {
     const ranGit = steps.some((s) => s.op === 'restore' || s.op === 'git');
     const extraProbes = ranGit ? [] : probed.filter((f) => !truth.probes.includes(f));
     if (extraProbes.length) faults.push(`exact: listed as probed and not looked for: ${extraProbes.join(', ')}`);
+    // What git sees now that it did not before, and that is still there, less the stamp: what
+    // the task made.
+    const made = seen().filter((f) => !seenBefore.has(f) && !f.startsWith('.stamps/') && fs.lstatSync(path.join(repo, f), { throwIfNoEntry: false })).sort();
+    const listedMade = listed(out, /^ {4}MADE BUT NOT DECLARED/).sort();
+    const unnamed = made.filter((f) => !listedMade.includes(f));
+    if (unnamed.length) faults.push(`made: made and not listed: ${unnamed.join(', ')}`);
+    const unmade = listedMade.filter((f) => !made.includes(f));
+    if (unmade.length) faults.push(`made: listed as made and not made: ${unmade.join(', ')}`);
+    if (made.length && stamped) faults.push('made: stamped after making a file git sees');
     return { fault: faults.length ? faults.join('; ') : null, out, base: keep ? base : null };
   } catch (e) {
     if (keep) e.message += `\nscratch folder: ${base}`;
@@ -1159,7 +1174,7 @@ async function cases() {
           const step = (stepName) =>
             exec('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', workflowStep(workflow, stepName)], {
               cwd: repo,
-              env: { ...env, STAMP: '.claude/skills/stamped-tests/stamp.mjs', STAMP_RUNNER: 'ci', GITHUB_OUTPUT: output },
+              env: { ...env, STAMP: '.claude/skills/stamped-tasks/stamp.mjs', STAMP_RUNNER: 'ci', GITHUB_OUTPUT: output },
             });
           const run = await step('Run stale tasks');
           assert.equal(run.status, 0, run.out);

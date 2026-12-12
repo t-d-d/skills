@@ -1,10 +1,10 @@
 # skills
 
-Skills to copy into a repo. Each one describes a way of working: how to write a pull request description, how to cut filler from prose, how to keep a slow test's result in git.
+Skills to copy into a repo. Each one describes a way of working: how to write a pull request description, how to cut filler from prose, how to keep a slow test's result, or a slow build's output, in git.
 
 A repo copies the skills it wants into its own `.claude/skills/`, fits them, and keeps a credit that pins the commit it copied. A copy loads nothing from here at run time. There is no plugin to install and no hook to run, so a fork or a clone has every skill the repo uses.
 
-**Status: starting.** `vendor-skills`, `unslop`, `pr-description`, `fetch-ticket`, `stamped-tests`, `writing-for-agents`, `constraints` and `pre-push` are here. [What moves here](#what-moves-here) lists the skills that follow.
+**Status: starting.** `vendor-skills`, `unslop`, `pr-description`, `fetch-ticket`, `stamped-tasks`, `writing-for-agents`, `constraints` and `pre-push` are here. [What moves here](#what-moves-here) lists the skills that follow.
 
 ## What belongs here
 
