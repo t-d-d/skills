@@ -87,6 +87,17 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     assert.ok(!readFileSync(join(repo, '.stamps/t.json'), 'utf-8').includes('secret-model-one'));
   });
 
+  test('an env variable that is unset and one set to "" hash apart, either way round', () => {
+    const repo = makeRepo({ t: { ...PASS, env: ['MODEL'] } });
+    stamp(repo, ['run', '--no-trace']);
+    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.match(stamp(repo, ['check'], { MODEL: '' }).out, /STALE\s+t/);
+
+    stamp(repo, ['run', '--no-trace'], { MODEL: '' });
+    assert.equal(stamp(repo, ['check'], { MODEL: '' }).status, 0);
+    assert.match(stamp(repo, ['check']).out, /STALE\s+t/);
+  });
+
   test("a tool's output is recorded, and a change to it is named as drift", () => {
     const repo = makeRepo({ t: { ...PASS, tools: ['cat tool-version'] } }, { 'tool-version': '1.0\n' });
     stamp(repo, ['run', '--no-trace']);
@@ -106,6 +117,14 @@ describe("stamp.mjs: a task's own definition is part of its hash", () => {
     const raised = join(tempDir('stamped-script-'), 'stamp.mjs');
     writeFileSync(raised, source.replace(line, `export const FORMAT = ${FORMAT + 1};`));
     assert.equal(stamp(repo, ['check'], {}, raised).status, 1);
+  });
+});
+
+describe('stamp.mjs: globs', () => {
+  test('a glob that ends in / takes everything under that folder, and not the folder or a name that starts the same', async () => {
+    const { matcher } = await lib();
+    const m = matcher(['dir/']);
+    assert.deepEqual(['dir/a', 'dir/b/c', 'dir', 'dirx/a'].map(m), [true, true, false, false]);
   });
 });
 
