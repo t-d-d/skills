@@ -61,6 +61,16 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** A repo that sets no key sees no change: a `signature` field is ignored, and the format version did not rise.
 
+### 2026-12-12: LINKED leaves out files git ignores
+
+**What changed.** `run` ends a task `LINKED` only for an undeclared file with a second name that git does not ignore. A file git tracks still counts, whatever `.gitignore` says. Before, the files pnpm or uv link into an ignored `node_modules` or `.venv` from a store ended every task that did not declare them `LINKED`, and the fix was to name the folder in `covered`.
+
+**What a copy does.**
+
+1. Remove each `covered` entry that was added only to get a task past `LINKED`, such as `"node_modules/**"` on a task that never reads the folder. Keep one for a folder inside a submodule or a nested repo: the check still counts the files there.
+
+**What to expect.** A task that reads an ignored file it does not declare, by its name in the repo, still ends `REFUSED`. The format version did not rise, so no stamp goes stale unless its `covered` changed.
+
 ### 2026-12-12: who wrote a stamp is gone, and a plain run remembers a pass locally
 
 **What changed.** A plain `stamp run` writes each stamp to `<git-dir>/stamps/<task>.json`, which git never sees, and never changes `.stamps`. `stamp run --write` writes `.stamps`, only from an enforced run: it exits 1 where the machine cannot enforce, and copies a fresh enforced local stamp without running the task. `check` passes on either, and prints `fresh (here)` for a task fresh only on this machine. A stamp in `.stamps` that is not enforced is never fresh, and `check` prints `UNENFORCED` where this machine has no fresh stamp of its own. `DIFFERS` is now one rule with no key: `run --write` stamps a task with `outputs` only where each is the file the last commit holds, and the workflow commits `.stamps` alone. The layer that said who wrote a stamp is gone, and so are the enforcement flags. Each flag and key below exits 2 and says it is gone. `STAMP_RUNNER` and a stamp's `runner` field are ignored, and the printed words are no longer printed.

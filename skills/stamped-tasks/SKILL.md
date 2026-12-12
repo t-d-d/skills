@@ -155,7 +155,7 @@ The kernel enforces what a task reads and writes. `run` also compares the tree a
 
 `run` does not start a task where it cannot list a folder in the repo, or look at a name in it, since what the folder holds is not known. The line is `UNLISTED <task>`, with the folders under it. Give the user that runs the task read and search access to the folder, or remove it.
 
-`run` does not start a task where an undeclared file in the repo has a second name, a hard link, since the task could read it through a name outside the repo. The line is `LINKED   <task>`, with the files under it. Declare them, or remove the other name. A package manager that links from a store, as pnpm does into `node_modules`, makes every file there such a file, so a task that does not read the folder still names it in `covered`.
+`run` does not start a task where an undeclared file in the repo that git does not ignore has a second name, a hard link, since the task could read it through a name outside the repo. The line is `LINKED   <task>`, with the files under it. Declare them, or remove the other name. A file the repo's git ignores can never be an input, so the check leaves it out: a task in a repo where pnpm or uv links `node_modules` or `.venv` from its store runs without naming the folder. git's listing of ignored files stops at a submodule or a nested repo, so a file only that repo's `.gitignore` ignores still counts. Name such a folder in `covered`.
 
 ### Naming scratch and outputs
 
@@ -236,6 +236,7 @@ State these limits to the user when setting the tier up, because they decide wha
 - **`chmod` and `touch` on declared inputs.** The kernel allows them. The tree check catches them, and the run ends `CHANGED`.
 - **What an earlier run left under outputs.** A task may read its outputs, so a build that reads what it wrote last time has an input no hash pins. Build from the sources alone.
 - **A link in the repo.** A link gets no rule of its own. A read through it is a read of the file it reaches, so declare that file. A link that leads out of the repo reaches a file outside, which is not held.
+- **An ignored file with a second name outside the repo.** pnpm and uv link the files in `node_modules` or `.venv` from a store outside the repo. A task may read such a file through that other name, like anything else outside the repo. By its name in the repo, an undeclared one is still refused.
 - **A second mount of the repo.** A path to the repo's files through another mount, made before the run, is not held to the task's globs. A task reads through it only where something names that path.
 - **A linked git worktree.** Its git folder lies outside the repo, so a task in it may write there, local stamps included.
 - **Output sent through `/dev/stdout` or `/dev/stderr`.** Where `run`'s own output goes to a file in the repo, as with `stamp run > run.log`, the task may write through the descriptor it was given. Opening `/dev/stderr` again opens the file by its name, which the kernel refuses. Send the output outside the repo, or to a file a `scratch` glob names.
