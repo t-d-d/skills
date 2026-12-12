@@ -17,8 +17,8 @@
 //                                  traced task that removes, renames, replaces or writes what
 //                                  was there before it ran, outside its "scratch" and its
 //                                  "outputs", gets none, and so does one that makes a file git
-//                                  sees outside those and its "result". A task that ran before
-//                                  another wrote its inputs runs again. --strict refuses
+//                                  sees outside those and its "result". A task listed before
+//                                  one whose "outputs" it reads exits 2. --strict refuses
 //                                  --no-trace. A task with "untraceable": true runs with no
 //                                  trace, with or without --strict. A named runner
 //                                  (STAMP_RUNNER) does with a fresh stamp another runner
@@ -2228,6 +2228,7 @@ function cli(root, argv) {
       }
       const why = confirm ? `  (confirm: its outputs must come out as runner "${before.stamp.runner}" stamped them)` : '';
       console.log(`RUN      ${name}: ${task.run}${task.untraceable ? '  (untraceable: run with no trace, as its config says)' : ''}${why}`);
+      executed = true;
       const res = execute(task, { trace });
       if (res.unlisted) {
         console.log(`UNLISTED ${name}: a folder could not be listed, so what it holds is not known. The task was not run, and no stamp is written.`);
@@ -2351,11 +2352,24 @@ function cli(root, argv) {
     const byName = new Map(tasks);
     const failed = new Set();
     const stuck = new Set();
+    const passed = [];
+    let executed;
     for (const [name, task] of tasks) {
+      executed = false;
       const ok = runOne(name, task, flags.has('--force'));
       if (!ok) failed.add(name);
       if (ok === STUCK) stuck.add(name);
-      refuseClashes(root, all, { order: true });
+      if (ok === true) passed.push([name, task]);
+      if (executed) refuseClashes(root, all, { order: true });
+    }
+    // A later task may still have changed an earlier one's inputs through files its "outputs"
+    // do not match, such as its scratch. The stamp then no longer holds, and the run fails.
+    for (const [name, task] of passed) {
+      const { state, stamp, snap } = stateOf(name, task);
+      if (state !== 'stale') continue;
+      console.log(`STALE    ${name}: a task listed after it changed its inputs. Its stamp does not match them.`);
+      printList('drift', describeDrift(stamp, snap));
+      failed.add(name);
     }
     return failed.size || stuck.size ? 1 : 0;
   };

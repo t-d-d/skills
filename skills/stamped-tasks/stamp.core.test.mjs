@@ -349,6 +349,17 @@ describe('stamp.mjs: a task that reads what another task writes', () => {
     assert.equal(readFileSync(join(repo, 'p/a.txt'), 'utf-8'), '', 'a did not run');
   });
 
+  test('a task listed after that changes its inputs outside its "outputs" leaves it STALE, and run exits 1', () => {
+    const repo = makeRepo({
+      t: { run: 'cat mid/x.txt; true', inputs: ['mid/**', 'src/**'] },
+      w: { run: 'mkdir -p mid && cp src/a.txt mid/x.txt', inputs: ['src/**'], scratch: ['mid/**'] },
+    });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^STALE\s+t: a task listed after it changed its inputs/m);
+    assert.match(r.out, /added\s+mid\/x\.txt/);
+  });
+
   test('tasks named on the command line run in the order the config lists them, with no note', () => {
     const repo = makeRepo({ build: BUILD, use: USE });
     const r = stamp(repo, ['run', '--no-trace', 'use', 'build']);
