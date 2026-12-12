@@ -872,9 +872,11 @@ const freshHere = (st) => st.local?.state === 'fresh';
  * What `run` does with a task: `{ skip: 'fresh' }`, `{ copy: true }`, which writes the local
  * stamp to .stamps without a run, or `{ run: { enforce } }`. `ctx.write` is true for run
  * --write, which reads freshness from .stamps alone and copies only an enforced local stamp.
- * `ctx.canEnforce` is true where this run enforces the globs.
+ * `ctx.canEnforce` is true where this run enforces the globs. A task whose stamp in .stamps is
+ * unsigned always runs.
  */
 export function plan(st, { write, force, canEnforce }) {
+  if (st.state === 'unsigned') return { run: { enforce: canEnforce } };
   if (!force && freshInRepo(st)) return { skip: 'fresh' };
   if (!force && write && freshHere(st) && st.local.stamp?.enforced === true) return { copy: true };
   if (!force && !write && freshHere(st)) return { skip: 'fresh' };
@@ -893,9 +895,10 @@ export function plan(st, { write, force, canEnforce }) {
 export function verdict(st) {
   if (st.state === 'unreadable') return { code: 'UNREADABLE', ok: false, shown: st };
   if (freshInRepo(st)) return { code: 'fresh', ok: true, shown: st };
+  // A key says CI did not write this stamp, and no stamp this machine remembers outweighs that.
+  if (st.state === 'unsigned') return { code: 'UNSIGNED', ok: false, shown: st };
   if (freshHere(st)) return { code: 'fresh (here)', ok: true, shown: st.local };
   if (st.state === 'fresh') return { code: 'UNENFORCED', ok: false, shown: st };
-  if (st.state === 'unsigned') return { code: 'UNSIGNED', ok: false, shown: st };
   const shown = (st.state === 'missing' && st.local?.stamp) || st.local?.state === 'altered' ? st.local : st;
   return { code: shown.state.toUpperCase(), ok: false, shown };
 }
@@ -1234,8 +1237,9 @@ const GONE = {
 const REMEMBERED = 'Remembered on this machine. stamp run --write writes the stamps the repo commits.';
 
 function cli(root, argv) {
-  // The signing key. It leaves the environment here, so no task, tool or discover run sees it,
-  // and no task's "env" can hash it.
+  // The signing key. It leaves the environment here, so no task, tool or discover run starts
+  // with it, and no task's "env" can hash it. A task can still read it from the environment of
+  // a process above it, as /proc shows, so the key is no safer than the tasks are reviewed.
   const key = process.env.STAMP_KEY || null;
   delete process.env.STAMP_KEY;
   const stampsDir = path.join(root, '.stamps');
