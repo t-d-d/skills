@@ -201,6 +201,61 @@ describe('stamp.mjs: the trace parser', () => {
   });
 });
 
+// One case per name in the script's PROBE and OPEN lists, each line as strace 6.8 prints that
+// call. The names are written out here, not taken from the script, so a name the script drops
+// fails its own case. The script does not export the lists, so no check sees a name it adds:
+// give a new name its case here.
+describe('stamp.mjs: the trace parser, on each call it reads a look or an open from', () => {
+  const ROOT = '/repo';
+  const parse = async (before, line) => (await lib()).parseTrace(line, ROOT, before);
+  const ENOENT = '-1 ENOENT (No such file or directory)';
+  const at = `AT_FDCWD<${ROOT}>`;
+  const looks = {
+    stat: `stat("${ROOT}/missing.cfg", 0x7ffc1)`,
+    lstat: `lstat("${ROOT}/missing.cfg", 0x7ffc1)`,
+    stat64: `stat64("${ROOT}/missing.cfg", 0x7ffc1)`,
+    lstat64: `lstat64("${ROOT}/missing.cfg", 0x7ffc1)`,
+    newfstatat: `newfstatat(${at}, "missing.cfg", 0x7ffc1, 0)`,
+    fstatat64: `fstatat64(${at}, "missing.cfg", 0x7ffc1, 0)`,
+    statx: `statx(${at}, "missing.cfg", AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, 0x7ffc1)`,
+    access: `access("${ROOT}/missing.cfg", R_OK)`,
+    faccessat: `faccessat(${at}, "missing.cfg", R_OK)`,
+    faccessat2: `faccessat2(${at}, "missing.cfg", R_OK, 0)`,
+    readlink: `readlink("${ROOT}/missing.cfg", 0x7ffc1, 512)`,
+    readlinkat: `readlinkat(${at}, "missing.cfg", 0x7ffc1, 512)`,
+  };
+  for (const [sys, call] of Object.entries(looks)) {
+    test(`${sys} on a repo path that is not there is a probe`, async () => {
+      const t = await parse(tree('src/a.txt'), `100 ${call} = ${ENOENT}`);
+      assert.deepEqual([...t.probes], ['missing.cfg']);
+      assert.deepEqual([...t.reads], []);
+      assert.equal(t.refused, null);
+    });
+  }
+
+  const fd = (path) => `3<${ROOT}/${path}>`;
+  const opens = {
+    open: [`open("${ROOT}/src/a.txt", O_RDONLY) = ${fd('src/a.txt')}`, { reads: ['src/a.txt'], writes: [] }],
+    openat: [`openat(${at}, "src/a.txt", O_RDONLY) = ${fd('src/a.txt')}`, { reads: ['src/a.txt'], writes: [] }],
+    openat2: [`openat2(${at}, "src/a.txt", {flags=O_RDONLY|O_CLOEXEC, resolve=0}, 24) = ${fd('src/a.txt')}`, { reads: ['src/a.txt'], writes: [] }],
+    creat: [`creat("${ROOT}/out.txt", 0644) = ${fd('out.txt')}`, { reads: [], writes: ['out.txt'] }],
+  };
+  for (const [sys, [call, want]] of Object.entries(opens)) {
+    const what = want.reads.length ? 'an open of a file from before the run is a read' : 'a new file is a write';
+    test(`${sys}: ${what}`, async () => {
+      const t = await parse(tree('src/a.txt'), `100 ${call}`);
+      assert.deepEqual({ reads: [...t.reads], writes: [...t.writes] }, want);
+      assert.equal(t.refused, null);
+    });
+  }
+
+  test('readlink of a link from before the run is a read of the link', async () => {
+    const t = await parse(tree('src/a.txt', ['lnk', 'src/a.txt']), `100 readlink("${ROOT}/lnk", "src/a.txt", 512) = 9`);
+    assert.deepEqual([...t.reads], ['lnk']);
+    assert.equal(t.refused, null);
+  });
+});
+
 describe('stamp.mjs: the trace parser walks links over the tree from before the run', () => {
   const ROOT = '/repo';
   const BEFORE = tree('shared/fonts/a.txt', 'shared/app.js', 'shared/a.txt', 'web/a.txt', ['web/fonts', '../shared/fonts'], ['web/app.js', '../shared/app.js'], ['web/etc', '/etc']);

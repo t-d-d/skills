@@ -285,6 +285,17 @@ describe('stamp.mjs: a traced run, end to end', async () => {
     assert.match(r.out, /PROBED[^\n]*\n(?:\s{6}\S.*\n)*\s+bin\/true\n/);
   });
 
+  // Node looks a file up with statx where the kernel has it, and with newfstatat where it does
+  // not, so this case guards statx only on the first. The parser's statx case guards it on all.
+  test('a file Node looks for with statx and does not find is a probe under --strict', { skip }, () => {
+    const run = `"${process.execPath}" -e "try{require('fs').statSync('nothere.cfg')}catch{}"`;
+    const repo = makeRepo({ t: { run, inputs: ['stamp.config.json'] } });
+    const r = stamp(repo, ['run', '--strict']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^UNCOVERED t/m);
+    assert.match(r.out, /PROBED[^\n]*\n(?:\s{6}\S.*\n)*\s+nothere\.cfg\n/);
+  });
+
   test('a file moved away and back gets no stamp, and the output names the rename', { skip }, () => {
     const run = 'cat src/a.txt; mv config.json config.json.bak; mv config.json.bak config.json; cat config.json';
     const repo = makeRepo({ t: { run, inputs: ['src/a.txt'] } }, { 'config.json': '{}\n' });
