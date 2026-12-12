@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lib, git, write, config, makeRepo, stamp, stampOf, hasStamp, PASS, BUILD, undeclared, traceNeeds } from './stamp.helpers.mjs';
 
@@ -220,6 +220,21 @@ describe('stamp.mjs: a task left to a named runner', async () => {
     const r = stamp(repo, ['check']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /ALTERED\s+t\b/);
+  });
+
+  test('a stamp left with merge conflict markers is UNREADABLE, and check fails on it with or without a runner named', () => {
+    const repo = makeRepo({ t: DEFER });
+    assert.equal(stamp(repo, ['run', '--no-trace', 't']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamp');
+    const file = join(repo, '.stamps', 't.json');
+    writeFileSync(file, `<<<<<<< HEAD\n${readFileSync(file, 'utf-8')}=======\n>>>>>>> x\n`);
+    for (const env of [{}, named]) {
+      const r = stamp(repo, ['check'], env);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json/);
+      assert.doesNotMatch(r.out, /DEFERRED/);
+    }
   });
 
   test('with no runner named, run with no task named skips a missing and a stale deferred task, and names it', () => {

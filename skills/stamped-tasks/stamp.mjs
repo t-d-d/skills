@@ -8,6 +8,8 @@
 //                                  no runner is named, a missing or stale stamp of a task
 //                                  whose "local" is defer, and whose outputs are the ones
 //                                  its stamp or git holds, prints DEFERRED and does not fail.
+//                                  A stamp that is not a JSON object prints UNREADABLE and
+//                                  fails, whatever "local" and STAMP_RUNNER say.
 //   run    [task...] [--force] [--no-trace] [--strict]
 //                                  Run stale tasks under a file-access trace, check that the
 //                                  declared globs cover what was read, and write stamps. A
@@ -29,7 +31,7 @@
 //   audit  [task...]               Rerun fresh tasks and write no stamp. Fail if a stamp says
 //                                  pass and the rerun fails, or the rerun writes an output
 //                                  that differs from the stamped one, or a task's stamp is
-//                                  stale or missing, so it could not be audited. A result
+//                                  stale, missing or unreadable, so it could not be audited. A result
 //                                  that differs from the stamped one is printed and does not
 //                                  fail.
 //   list                           Show each task's state.
@@ -1851,37 +1853,63 @@ export const blocksStamp = (coverage, { strict }) =>
 function cli(root, argv) {
   const stampsDir = path.join(root, '.stamps');
   const stampPath = (name) => path.join(stampsDir, `${name}.json`);
+  // The stamp, or null where there is no file. A stamp that cannot be read, is not JSON or is
+  // not an object, as one left with merge conflict markers, gives { unreadable: why }.
   const readStamp = (name) => {
+    let text;
     try {
-      return JSON.parse(fs.readFileSync(stampPath(name), 'utf8'));
-    } catch {
-      return null;
+      text = fs.readFileSync(stampPath(name), 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      return { unreadable: e.code ?? e.message };
     }
+    let stamp;
+    try {
+      stamp = JSON.parse(text);
+    } catch (e) {
+      return { unreadable: `not valid JSON: ${e.message}` };
+    }
+    if (!stamp || typeof stamp !== 'object' || Array.isArray(stamp)) return { unreadable: 'not a JSON object' };
+    return { stamp };
   };
+  const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
 
-  // state: fresh | stale | missing | altered. An altered task's inputs match its stamp and
-  // its outputs do not: one was edited, added or removed after the run that wrote the stamp.
+  // state: fresh | stale | missing | unreadable | altered. An altered task's inputs match its
+  // stamp and its outputs do not: one was edited, added or removed after the run that wrote
+  // the stamp. An unreadable stamp vouches for nothing, and no runner can leave it.
   const stateOf = (name, task) => {
     const snap = snapshot(root, task);
-    const stamp = readStamp(name);
-    if (!stamp) return { state: 'missing', snap, stamp };
+    const read = readStamp(name);
+    if (!read) return { state: 'missing', snap, stamp: null };
+    if (read.unreadable) return { state: 'unreadable', snap, stamp: null, why: read.unreadable };
+    const { stamp } = read;
     if (stamp.inputHash !== snap.inputHash) return { state: 'stale', snap, stamp };
     return { state: (stamp.outputHash ?? null) === snap.outputHash ? 'fresh' : 'altered', snap, stamp };
   };
 
   // The files git sees that differ from the last commit, or null where there is none. One scan
   // serves a command, and `run` forgets it before each task, since a task changes the tree.
+  // Any other git failure ends the command: it would change which tasks are left to a runner.
   let changedFiles;
   const uncommitted = () => {
     if (changedFiles !== undefined) return changedFiles;
-    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 }).split('\0').filter(Boolean);
-    try {
-      // With renames shown, a rename out of the globs would list only the new path.
-      changedFiles = [...git('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'), ...git('ls-files', '-o', '--exclude-standard', '-z')];
-    } catch {
-      changedFiles = null;
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
+      return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
+    };
+    // With renames shown, a rename out of the globs would list only the new path.
+    const calls = [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']];
+    const found = [];
+    for (const args of calls) {
+      const r = git(...args);
+      if (!r.ok) {
+        const head = git('rev-parse', '--verify', '-q', 'HEAD');
+        if (head.status === 1 && !head.out) return (changedFiles = null);
+        die(`git ${args.join(' ')} failed: ${r.why}`);
+      }
+      found.push(...r.out.split('\0').filter(Boolean));
     }
-    return changedFiles;
+    return (changedFiles = found);
   };
 
   // The paths the outputs of a task with a missing or stale stamp match that nothing vouches
@@ -1977,6 +2005,7 @@ function cli(root, argv) {
     }
   };
 
+  const resultMissing = (task) => Boolean(task.result) && !fs.lstatSync(path.join(root, task.result), { throwIfNoEntry: false });
   const readResult = (task) => {
     if (!task.result) return null;
     try {
@@ -2011,7 +2040,8 @@ function cli(root, argv) {
       if (shallow === 'true') die('--require-author needs full history (fetch-depth: 0 in actions/checkout)');
     }
     for (const [name, task] of tasks) {
-      const { state, snap, stamp } = stateOf(name, task);
+      const st = stateOf(name, task);
+      const { state, snap, stamp } = st;
       const authorProblem = state === 'fresh' && wantAuthor ? stampAuthorProblem(name, wantAuthor) : null;
       // A task whose config says it cannot run under a trace passes untraced. The key is in the
       // hash, so taking it out makes the stamp stale, and the stamp must say it was written so.
@@ -2025,6 +2055,9 @@ function cli(root, argv) {
       } else if (state === 'fresh') {
         const mark = untraceable ? ', UNTRACEABLE: no trace checked its inputs' : '';
         console.log(`fresh    ${name}  (${Object.keys(snap.files).length} files, passed ${stamp.passedAt}${mark})`);
+      } else if (state === 'unreadable') {
+        console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)})`);
+        bad++;
       } else if (state === 'altered') {
         console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
         printList('outputs', fileDrift(stamp.outputs, snap.outputs));
@@ -2076,6 +2109,7 @@ function cli(root, argv) {
         return SKIPPED;
       };
       if (!named && deferred(task, before)) return skip(before.state);
+      if (before.state === 'unreadable') console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had none.`);
       // A tool that fails says nothing a stamp could hold, so the task is not run.
       if (before.snap.toolsFailed.length) {
         for (const [cmd, why] of before.snap.toolsFailed) console.log(`TOOL     ${name}: the tool "${cmd}" ${why}. Not run, and no stamp written.`);
@@ -2228,6 +2262,7 @@ function cli(root, argv) {
       const how = stamp.traced ? 'traced' : stamp.untraceable ? 'untraced, as its config says it cannot be traced' : 'untraced';
       const wrote = after.outputHash === null ? '' : `${Object.keys(after.outputs).length} outputs, `;
       console.log(`STAMPED  ${name}  (${Object.keys(after.files).length} files, ${wrote}${how}, ${stamp.seconds}s)`);
+      if (resultMissing(task)) console.log(`note: ${name} names "${task.result}" as its "result", and the run did not write it. The stamp holds null.`);
       return true;
     };
 
@@ -2279,9 +2314,10 @@ function cli(root, argv) {
     let lies = 0;
     let unaudited = 0;
     for (const [name, task] of tasks) {
-      const { state, stamp } = stateOf(name, task);
+      const { state, stamp, why } = stateOf(name, task);
       if (state !== 'fresh') {
-        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here)`);
+        const reason = state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here`;
+        console.log(`${state.toUpperCase().padEnd(8)} ${name}  (not audited: ${reason})`);
         unaudited++;
         continue;
       }
@@ -2313,7 +2349,9 @@ function cli(root, argv) {
       const st = stateOf(name, task);
       const { snap, stamp } = st;
       const state = deferred(task, st) ? 'deferred' : st.state;
-      const extra = stamp ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}` : 'never stamped';
+      const extra = stamp
+        ? `${stamp.traced ? 'traced' : stamp.untraceable ? 'untraceable' : 'untraced'}, passed ${stamp.passedAt}`
+        : st.state === 'unreadable' ? unreadableLine(name, st.why) : 'never stamped';
       console.log(`${state.padEnd(8)} ${name}  (${Object.keys(snap.files).length} files, ${extra})`);
     }
     return 0;

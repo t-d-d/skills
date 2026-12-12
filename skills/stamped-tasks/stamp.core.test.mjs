@@ -557,3 +557,51 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.deepEqual(undeclared(r.out), []);
   });
 });
+
+describe('stamp.mjs: a failure that is reported, not hidden', () => {
+  test('a stamp that is not a JSON object is UNREADABLE: check, list and audit say so, and run writes a new one', () => {
+    const repo = makeRepo({ t: PASS });
+    write(repo, '.stamps/t.json', '[]\n');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /UNREADABLE\s+t\b.*\.stamps\/t\.json/);
+    assert.match(stamp(repo, ['list']).out, /unreadable\s+t\b/);
+    const a = stamp(repo, ['audit']);
+    assert.equal(a.status, 1, a.out);
+    assert.match(a.out, /UNREADABLE\s+t\b/);
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t\b/);
+    assert.equal(stampOf(repo, 't').task, 't');
+    assert.equal(stamp(repo, ['check']).status, 0);
+  });
+
+  test('a git failure other than "no commit yet" ends check with exit 2 and git\'s message', () => {
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).stdout.trim();
+    const bin = tempDir('stamped-bin-');
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ "$1" = diff ]; then echo "fatal: the index is broken" >&2; exit 128; fi\nexec '${real}' "$@"\n`);
+    chmodSync(join(bin, 'git'), 0o755);
+    const repo = makeRepo({ t: { ...BUILD, local: 'defer' } });
+    const r = stamp(repo, ['check'], { PATH: `${bin}:${process.env.PATH ?? ''}` });
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /the index is broken/);
+  });
+
+  test('a repo with no commit yet is no git failure: check leaves a deferred task with no outputs built', () => {
+    const repo = tempDir('stamped-');
+    initRepo(repo);
+    write(repo, 'src/a.txt', 'a\n');
+    config(repo, { t: { ...BUILD, local: 'defer' } });
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /DEFERRED\s+t\b/);
+  });
+
+  test('a task that passes without writing the "result" it names gets a note, and its stamp', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], result: 'result.json' } });
+    const r = stamp(repo, ['run', '--no-trace']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /note: .*\bt\b.*result\.json/);
+    assert.equal(stampOf(repo, 't').result, null);
+  });
+});
