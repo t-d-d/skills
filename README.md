@@ -23,8 +23,8 @@ A repo copies the skills it wants into its own `.claude/skills/`, fits them, and
 The [`vendor-skills`](skills/vendor-skills/SKILL.md) skill holds the procedures. A session follows them by hand. None is scripted.
 
 - **Copy a skill:** copy its folder, credit it in the front matter with the commit it came from, and fit it to the repo with as few changes as the repo needs.
-- **Edit a copy:** a change any repo would want goes upstream.
-- **Update a copy:** read the entries added to the skill's change log since the pin, apply each oldest first, and move the pin.
+- **Edit a copy:** a change any repo would want goes upstream. A copy whose comment above `credits:` names another procedure is edited by that procedure.
+- **Update a copy:** read the entries added to the skill's change log since the pin, apply each oldest first, and move the pin. Leave a copy whose comment names another procedure.
 - **Send a change upstream:** raise an issue on the upstream repo with the diff.
 - **Keep copies current:** run "Update a copy" over every copy on a weekly schedule.
 

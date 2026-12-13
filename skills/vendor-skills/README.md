@@ -6,7 +6,7 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ### 2026-12-13: a copy whose comment names another procedure is left to it
 
-**What changed.** "Update a copy" leaves a copy whose comment above `credits:` names another procedure, and lists it as left. "Edit a copy" sends a session to that procedure before it edits such a copy. A copy with this skill's comment, or with none, is this skill's, as before.
+**What changed.** "Update a copy" leaves a copy whose comment above `credits:` names another procedure, and lists it as left. "Edit a copy" sends a session to that procedure before it edits such a copy. A copy whose comment points at this skill, or names no procedure, is this skill's, as before. "Copy a skill" replaces any comment the upstream file had above `credits:`.
 
 **What a copy does.** Nothing.
 
