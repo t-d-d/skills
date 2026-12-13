@@ -282,14 +282,20 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     assert.equal(again.status, 0, again.out);
   });
 
-  // The task calls io_uring_setup. It passes if the call fails with ENOSYS, as strace's inject
-  // makes it, or EPERM, as a container runtime's seccomp filter makes it before strace sees the
-  // call. On any other result it prints what came back.
-  const IO_URING = 'import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (1, 38); ok or print(\'io_uring_setup returned\', r, \'errno\', e); sys.exit(0 if ok else 1)';
-  const ioUringRepo = () => makeRepo({ t: { run: `cat src/a.txt; python3 -c "${IO_URING}"`, inputs: ['src/a.txt'] } });
+  // The task calls io_uring_setup and passes if the call fails with one of the errnos given.
+  // On any other result it prints what came back, so a failure's log says what happened.
+  const ioUringRepo = (errnos) => {
+    const py = `import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (${errnos.join(', ')},); ok or print('io_uring_setup returned', r, 'errno', e); sys.exit(0 if ok else 1)`;
+    return makeRepo({ t: { run: `cat src/a.txt; python3 -c "${py}"`, inputs: ['src/a.txt'] } });
+  };
+  // What io_uring_setup gives here before strace sees it: 1 (EPERM) where a seccomp filter, such
+  // as a container runtime's, or the io_uring_disabled sysctl already refuses it.
+  const untracedErrno = () => spawnSync('python3', ['-c', 'import ctypes; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); print(ctypes.get_errno() if r < 0 else 0)'], { encoding: 'utf-8' }).stdout.trim();
 
+  // strace's inject makes the call fail with ENOSYS. Where the call is already refused with
+  // EPERM, the refusal outranks strace and the task sees EPERM, so only there is EPERM a pass.
   test('a task cannot set up io_uring, whose opens strace does not show', { skip: skip || (!python && 'python3 is absent') }, () => {
-    const r = stamp(ioUringRepo(), ['run']);
+    const r = stamp(ioUringRepo(untracedErrno() === '1' ? [1, 38] : [38]), ['run']);
     assert.equal(r.status, 0, r.out);
   });
 
@@ -314,13 +320,13 @@ os.execvp(sys.argv[1], sys.argv[1:])
 `;
 
   test('a task cannot set up io_uring where a seccomp filter already fails the call with EPERM, and is STAMPED', { skip: skip || (!python && 'python3 is absent') }, () => {
-    const repo = ioUringRepo();
+    const repo = ioUringRepo([1]);
     const filter = join(realpathSync(tempDir('filter-')), 'eperm.py');
     writeFileSync(filter, EPERM_FILTER);
     const r = spawnSync('python3', [filter, process.execPath, SCRIPT, 'run'], { cwd: repo, encoding: 'utf-8', env: { ...ENV, HOME: repo } });
     const out = `${r.stdout}${r.stderr}`;
     assert.equal(r.status, 0, out);
-    assert.match(out, /^STAMPED  t /m);
+    assert.match(out, /^STAMPED  t  \(1 files, enforced, \d+s\)$/m);
   });
 
   // Root lists any folder, so this case needs another user.
