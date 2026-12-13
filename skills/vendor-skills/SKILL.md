@@ -45,11 +45,11 @@ A change that only this repo wants goes in the repo's own sections. A change any
    Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, first take what changed up to its last commit in the old one. Then pin the copy to the commit that added it there, and update from that.
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
-   - Before raising an issue, look for an open one that already carries the change, upstream and in this repo. Where one does, add nothing.
+   - Before raising an issue, look for an open one that already carries the change, upstream and in this repo. Where one does, add nothing. Where upstream closed one without taking the change, raise none and list the change in the report.
    - Where the session cannot write to the upstream repo, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
-7. **Open one pull request for all the copies**, and none where no copy changed. Where one from an earlier update is still open, raise no second one: update its branch where the repo's rules let this session push to it, and otherwise comment on it with what is new. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
+7. **Open one pull request for all the copies**, titled `Update vendored skills`, and none where no copy changed. Where one with that title is still open from an earlier update, raise no second one: update its branch where the repo's rules let this session push to it, and otherwise comment on it with what its branch does not already hold, and nothing where it holds everything. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
 
 ## Keep copies current
 
