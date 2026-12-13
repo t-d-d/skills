@@ -4,6 +4,14 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ## Changes
 
+### 2026-12-13: a copy whose comment names another procedure is left to it
+
+**What changed.** "Update a copy" leaves a copy whose comment above `credits:` names another procedure, and lists it as left. "Edit a copy" sends a session to that procedure before it edits such a copy. A copy whose comment points at this skill, or names no procedure, is this skill's, as before. "Copy a skill" replaces any comment the upstream file had above `credits:`.
+
+**What a copy does.** Nothing.
+
+**What to expect.** An update leaves alone a copy whose comment names another procedure, and lists it as left.
+
 ### 2026-12-13: an unattended update raises issues only on its own upstream
 
 **What changed.** The prompt in "Keep copies current" names an owner, and a run with nobody watching raises an issue upstream only on that owner's repos. It lists any other copy's change in its pull request, or in an issue in its own repo where it raises no pull request, for a person to send. "Send a change upstream" points to that limit.
