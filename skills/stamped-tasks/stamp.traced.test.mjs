@@ -282,11 +282,45 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     assert.equal(again.status, 0, again.out);
   });
 
+  // The task calls io_uring_setup. It passes if the call fails with ENOSYS, as strace's inject
+  // makes it, or EPERM, as a container runtime's seccomp filter makes it before strace sees the
+  // call. On any other result it prints what came back.
+  const IO_URING = 'import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (1, 38); ok or print(\'io_uring_setup returned\', r, \'errno\', e); sys.exit(0 if ok else 1)';
+  const ioUringRepo = () => makeRepo({ t: { run: `cat src/a.txt; python3 -c "${IO_URING}"`, inputs: ['src/a.txt'] } });
+
   test('a task cannot set up io_uring, whose opens strace does not show', { skip: skip || (!python && 'python3 is absent') }, () => {
-    const py = "import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); sys.exit(0 if r < 0 and ctypes.get_errno() == 38 else 1)";
-    const repo = makeRepo({ t: { run: `cat src/a.txt; python3 -c "${py}"`, inputs: ['src/a.txt'] } });
-    const r = stamp(repo, ['run']);
+    const r = stamp(ioUringRepo(), ['run']);
     assert.equal(r.status, 0, r.out);
+  });
+
+  // A container runtime's seccomp filter that fails io_uring_setup with EPERM outranks strace's,
+  // so the task sees EPERM, not the ENOSYS strace injects. This filter stands in for the runtime's.
+  const EPERM_FILTER = `# Installs a seccomp filter that fails io_uring_setup with EPERM, as a container runtime's profile does, then runs the command.
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+f = b''.join(struct.pack('HBBI', *i) for i in [
+    (0x20, 0, 0, 0),            # load the syscall number
+    (0x15, 0, 1, 425),          # io_uring_setup?
+    (0x06, 0, 0, 0x00050001),   # fail with EPERM
+    (0x06, 0, 0, 0x7fff0000),   # allow
+])
+buf = ctypes.create_string_buffer(f)
+class Prog(ctypes.Structure):
+    _fields_ = [('len', ctypes.c_ushort), ('filter', ctypes.c_void_p)]
+prog = Prog(4, ctypes.cast(buf, ctypes.c_void_p))
+assert libc.prctl(38, 1, 0, 0, 0) == 0
+assert libc.prctl(22, 2, ctypes.byref(prog), 0, 0) == 0, ctypes.get_errno()
+os.execvp(sys.argv[1], sys.argv[1:])
+`;
+
+  test('a task cannot set up io_uring where a seccomp filter already fails the call with EPERM, and is STAMPED', { skip: skip || (!python && 'python3 is absent') }, () => {
+    const repo = ioUringRepo();
+    const filter = join(realpathSync(tempDir('filter-')), 'eperm.py');
+    writeFileSync(filter, EPERM_FILTER);
+    const r = spawnSync('python3', [filter, process.execPath, SCRIPT, 'run'], { cwd: repo, encoding: 'utf-8', env: { ...ENV, HOME: repo } });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 0, out);
+    assert.match(out, /^STAMPED  t /m);
   });
 
   // Root lists any folder, so this case needs another user.
