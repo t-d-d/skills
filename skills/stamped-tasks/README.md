@@ -33,11 +33,12 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
   ```json
   "stamped-tasks-tests": {
     "run": "node --test .claude/skills/stamped-tasks/stamp*.test.mjs",
-    "inputs": [".claude/skills/stamped-tasks/**"]
+    "inputs": [".claude/skills/stamped-tasks/**"],
+    "tools": ["node --version", "git --version"]
   }
   ```
 
-  Its stamp goes stale only when the copy changes. In the enforced run, the cases that run strace or that the kernel refuses on purpose skip, since the run's strace would see their refusals. `audit`, which runs a task unenforced, runs the whole suite, those cases included.
+  Its stamp goes stale only when the copy, or the Node or git it runs on, changes. In the enforced run, the cases that run strace or that the kernel refuses on purpose skip, since the run's strace would see their refusals. `audit`, which runs a task unenforced, runs the whole suite, those cases included, so in a copy they run nightly after a merge, and not before it.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -69,7 +70,8 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
    ```json
    "stamped-tasks-tests": {
      "run": "node --test .claude/skills/stamped-tasks/stamp*.test.mjs",
-     "inputs": [".claude/skills/stamped-tasks/**"]
+     "inputs": [".claude/skills/stamped-tasks/**"],
+     "tools": ["node --version", "git --version"]
    }
    ```
 

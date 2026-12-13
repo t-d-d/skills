@@ -42,7 +42,8 @@ jobs:
             "tasks": {
               "stamped-tasks-tests": {
                 "run": "node --test skills/stamped-tasks/stamp*.test.mjs",
-                "inputs": ["skills/stamped-tasks/**"]
+                "inputs": ["skills/stamped-tasks/**"],
+                "tools": ["node --version", "git --version"]
               }
             }
           }

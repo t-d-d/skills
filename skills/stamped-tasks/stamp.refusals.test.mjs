@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TRACED } from './stamp.helpers.mjs';
 
 // refusals.mjs reads strace's text for the enforced run: which reads and writes the kernel
 // refused. It also lists, for "stamp discover", the repo files a task opened with nothing
@@ -281,7 +282,7 @@ describe('refusals.mjs: what is printed', () => {
 // The flags have to work together on the strace that runs them. Skipped where strace is
 // missing or cannot trace.
 const straceWorks = spawnSync('strace', ['-qq', '-o', '/dev/null', 'true']).status === 0;
-describe('refusals.mjs: under strace', { skip: straceWorks ? false : 'strace is absent or cannot trace here' }, () => {
+describe('refusals.mjs: under strace', { skip: TRACED || (straceWorks ? false : 'strace is absent or cannot trace here') }, () => {
   test('readDiscovery reads a real DISCOVER_STRACE log, after a cd', async () => {
     const { DISCOVER_STRACE, readDiscovery } = await lib();
     const root = tempDir();
