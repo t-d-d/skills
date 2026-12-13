@@ -17,3 +17,35 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+
+  # Runs the stamped-tasks suite as a repo with a copy does: as an enforced stamped task, with
+  # the skill's folder as its only input. run --write fails where the run is not enforced, or
+  # ends without a stamp, as when the run's strace sees a refusal a case provokes on purpose.
+  # The config is written here, so this repo has no stamp.config.json and npm test still runs
+  # the suite. A traced run of the suite skips the cases that run strace, so it never runs
+  # itself again.
+  stamped-tasks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install strace and python3
+        run: |
+          command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+          command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
+      - name: Stamp the suite
+        run: |
+          cat > stamp.config.json <<'JSON'
+          {
+            "tasks": {
+              "stamped-tasks-tests": {
+                "run": "node --test skills/stamped-tasks/stamp*.test.mjs",
+                "inputs": ["skills/stamped-tasks/**"],
+                "tools": ["node --version", "git --version"]
+              }
+            }
+          }
+          JSON
+          node skills/stamped-tasks/stamp.mjs run --write

@@ -4,7 +4,7 @@ import { closeSync, existsSync, linkSync, openSync, readFileSync, realpathSync, 
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { git, initRepo, tempDir, temps, write } from './stamp.helpers.mjs';
+import { TRACED, git, initRepo, tempDir, temps, traced, write } from './stamp.helpers.mjs';
 import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
 
 // The Landlock runner: landlock.py, which applies a ruleset and execs a command, and
@@ -16,9 +16,13 @@ import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
 // show that it would leak there. The cases need python3 and bash. Where the kernel's Landlock
 // ABI is below 2 they skip, but for the two cases that check the helper refuses to start, which
 // need only python3.
+//
+// A case that the kernel refuses skips where this process is traced, as in an enforced stamp
+// run of these tests: that run would see the refusal and end REFUSED. See TRACED.
 
 const ABI = landlockAbi();
 const NO_LANDLOCK = ABI < 2 && `Landlock ABI ${ABI} here is below 2, or python3 is missing`;
+const NO_REFUSAL = NO_LANDLOCK || TRACED;
 const HAS_PYTHON = spawnSync('python3', ['--version']).status === 0;
 
 const SECRET = 'SECRET-MARKER';
@@ -83,7 +87,7 @@ const printsSecret = (repo, r) => (r.stdout ?? '').includes(SECRET);
  * whether the command got through. The command must leak without Landlock, and must not under
  * it, failing with a refusal the kernel gave.
  */
-function refused(name, cmd, leaked = printsSecret, { skip = NO_LANDLOCK, denied = DENIED, control = true, task = TASK } = {}) {
+function refused(name, cmd, leaked = printsSecret, { skip = NO_REFUSAL, denied = DENIED, control = true, task = TASK } = {}) {
   test(`refused: ${name}`, { skip }, (t) => {
     if (control) {
       const open = toyRepo();
@@ -149,7 +153,7 @@ refused('a rename into scratch', () => 'mv secret/s.txt scratch/m && cat scratch
 
 // ---------- inherited descriptors ----------
 
-test('refused: a descriptor opened on an undeclared file before the run', { skip: NO_LANDLOCK }, () => {
+test('refused: a descriptor opened on an undeclared file before the run', { skip: NO_REFUSAL }, () => {
   const cmd = 'cat <&3; cat /proc/self/fd/3';
   const open = toyRepo();
   const fd0 = openSync(join(open, 'secret/s.txt'), 'r');
@@ -180,7 +184,7 @@ refused('a rename out of scratch', () => 'mv scratch/keep src/x', (repo) => exis
 // WRITE_FILE refuses at any ABI.
 const TRUNCATE = 'python3 -c "import os; os.truncate(\'src/in.txt\', 0)"';
 refused('a truncate of a declared input', () => TRUNCATE, (repo) => statSync(join(repo, 'src/in.txt')).size === 0, {
-  skip: NO_LANDLOCK || (ABI < 3 && `Landlock ABI ${ABI} here handles no truncate`),
+  skip: NO_REFUSAL || (ABI < 3 && `Landlock ABI ${ABI} here handles no truncate`),
 });
 allowed(
   'a truncate of a declared input below ABI 3 (a limit, which the tree check covers)',
@@ -198,7 +202,7 @@ refused(
   () => 'unshare -rm sh -c "mount --bind secret scratch && echo MOUNTED"',
   (repo, r) => r.stdout.includes('MOUNTED'),
   {
-    skip: NO_LANDLOCK || (spawnSync('unshare', ['--help']).error && 'unshare is missing'),
+    skip: NO_REFUSAL || (spawnSync('unshare', ['--help']).error && 'unshare is missing'),
     control: 'skip-if-not-leaking',
   },
 );
@@ -433,4 +437,26 @@ test('buildPolicy: a tracked path whose folder is now a link gets no rule', () =
   symlinkSync('secret', join(repo, 'src'));
   const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
   assert.ok(!paths.includes('src/in.txt'), JSON.stringify(paths));
+});
+
+// ---------- traced, which says when a refusal would reach an enforced run's strace ----------
+
+test('traced: reads TracerPid, and a status file that cannot be read says no', () => {
+  const side = beside();
+  writeFileSync(join(side, 'free'), 'Name:\tnode\nTracerPid:\t0\nUid:\t0\n');
+  writeFileSync(join(side, 'held'), 'Name:\tnode\nTracerPid:\t4242\nUid:\t0\n');
+  assert.equal(traced(join(side, 'free')), false);
+  assert.equal(traced(join(side, 'held')), true);
+  assert.equal(traced(join(side, 'missing')), false);
+});
+
+test('traced: a process strace runs is traced', {
+  skip: TRACED || (spawnSync('strace', ['-o', '/dev/null', 'true']).status !== 0 && 'strace cannot run here'),
+}, () => {
+  const helpers = join(dirname(HELPER), 'stamp.helpers.mjs');
+  const probe = `import(${JSON.stringify(helpers)}).then((h) => console.log(h.traced(), String(h.TRACED)))`;
+  const plainRun = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8' });
+  assert.equal(plainRun.stdout.trim(), 'false false', plainRun.stderr);
+  const underStrace = spawnSync('strace', ['-f', '-o', '/dev/null', process.execPath, '-e', probe], { encoding: 'utf8' });
+  assert.match(underStrace.stdout, /^true this process is traced/, underStrace.stderr);
 });

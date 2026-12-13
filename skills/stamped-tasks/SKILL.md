@@ -261,12 +261,12 @@ What enforcement stops, besides an undeclared read:
 
 ## Changing the script
 
-The `stamp*.test.mjs` files, beside the script, test it and the example workflow's steps. Each file's first lines say which part it tests, and `stamp.helpers.mjs` holds what they share. They need Node, git and bash, and the enforced cases need what § Enforcement needs Linux names and skip without it, build their repos in temporary folders, and reach no network. Run them with `node --test` and their paths. Write the failing case first, then change the script.
+The `stamp*.test.mjs` files, beside the script, test it and the example workflow's steps. Each file's first lines say which part it tests, and `stamp.helpers.mjs` holds what they share. They need Node, git and bash, and the enforced cases need what § Enforcement needs Linux names and skip without it, build their repos in temporary folders, and reach no network. Run them with `node --test` and their paths. A repo with a copy runs them as a stamped task, whose only input is the skill's folder, and leaves them out of its own test command, so they run only when the copy changes. In that enforced run, the cases that run strace or that the kernel refuses on purpose skip, since the run's strace would see their refusals, and `audit` runs them. Write the failing case first, then change the script.
 
 ## Running it here
 
 Replace each line with this repo's own.
 
 - **Script:** where the repo keeps `stamp.mjs`, such as `.claude/skills/stamped-tasks/stamp.mjs`. The workflow's `STAMP` names the same path.
-- **Test:** the command that runs the `stamp*.test.mjs` files, and whether the repo's own test command includes them.
+- **Test:** the stamped task that runs the `stamp*.test.mjs` files, such as `stamped-tasks-tests`, which README.md's "Fitting it to a repo" gives. The repo's own test command leaves the files out.
 - **Workflow:** the file the gates run from, such as `.github/workflows/stamp.yml`.

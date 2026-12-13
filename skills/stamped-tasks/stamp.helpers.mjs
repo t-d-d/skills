@@ -194,8 +194,24 @@ export const tree = (...names) => {
 // The paths an enforced run lists as refused reads.
 export const refusedReads = (out) => (out.match(/refused reads \(\d+\):\n((?:\s{6}\S.*\n?)*)/)?.[1] ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
 
+/** Whether a tracer is attached to this process, as the strace of an enforced stamp run is to the task. Linux alone says. */
+export const traced = (status = '/proc/self/status') => {
+  try {
+    return /^TracerPid:\s*[1-9]/m.test(readFileSync(status, 'utf-8'));
+  } catch {
+    return false;
+  }
+};
+
+// Why a case skips when it runs inside an enforced stamp run, as when a repo stamps these tests.
+// That run's strace sees every kernel refusal below it, and cannot tell one a case provokes on
+// purpose, in its own temporary repo, from one of its own task. And a traced process cannot run
+// strace. `stamp audit` runs the tests untraced, so these cases run there.
+export const TRACED = traced() && 'this process is traced, as in an enforced stamp run: strace cannot run here, and a refusal the case provokes would end that run REFUSED';
+
 // What an enforced case needs, as each test's `skip`: false where it is there, or why it is not.
 export async function enforceNeeds() {
+  if (TRACED) return { skip: TRACED };
   const { enforcementGap } = await lib().catch(() => ({ enforcementGap: () => 'the script' }));
   const gap = existsSync(SCRIPT) ? enforcementGap() : null;
   return { skip: gap ? `enforcing a task's globs needs ${gap}, which is missing here` : false };

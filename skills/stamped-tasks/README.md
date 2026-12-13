@@ -28,7 +28,17 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## Fitting it to a repo
 
 - Keep `stamp.mjs`, its tests and the modules they share as they are: the `stamp*.test.mjs` files, `stamp.helpers.mjs`, `refusals.mjs`, `landlock.mjs` and `landlock.py`. Leave the folder out of the repo's lint and type checks, so the copy stays the same as its upstream.
-- Make the repo's test command run the `stamp*.test.mjs` files, such as `node --test .claude/skills/stamped-tasks/stamp*.test.mjs`. A repo whose test glob does not reach the skill's folder adds that path. The tests are split over ten files so that none takes long alone, and `node --test` runs the files side by side.
+- Run the `stamp*.test.mjs` files as a stamped task, with the skill's folder as its only input, and leave them out of the repo's own test command. A repo whose test glob reaches the skill's folder leaves the folder out. The task in `stamp.config.json`:
+
+  ```json
+  "stamped-tasks-tests": {
+    "run": "node --test .claude/skills/stamped-tasks/stamp*.test.mjs",
+    "inputs": [".claude/skills/stamped-tasks/**"],
+    "tools": ["node --version", "git --version"]
+  }
+  ```
+
+  Its stamp goes stale only when the copy, or the Node or git it runs on, changes. In the enforced run, the cases that run strace or that the kernel refuses on purpose skip, since the run's strace would see their refusals. `audit`, which runs a task unenforced, runs the whole suite, those cases included, so in a copy they run nightly after a merge, and not before it.
 - Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Keep the copy in `assets/` in step with it, because `stamp.ci.test.mjs` runs the steps from there.
 - Rewrite the skill's last section, "Running it here": where the script is, the command that runs its tests, and the workflow file.
 - Add this line to the repo's `CLAUDE.md`:
@@ -48,6 +58,27 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## Changes
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
+
+### 2026-12-13: the skill's tests run as a stamped task
+
+**What changed.** The `stamp*.test.mjs` files now pass as an enforced stamped task and get a stamp. In that run, each case that runs strace or that the kernel refuses on purpose skips, and its skip reason says the process is traced. Before, the run's strace saw the refusals those cases provoke and ended the task `REFUSED`. A copy now runs the suite as a stamped task, not in its own test command.
+
+**What a copy does.**
+
+1. Add the task to `stamp.config.json`:
+
+   ```json
+   "stamped-tasks-tests": {
+     "run": "node --test .claude/skills/stamped-tasks/stamp*.test.mjs",
+     "inputs": [".claude/skills/stamped-tasks/**"],
+     "tools": ["node --version", "git --version"]
+   }
+   ```
+
+2. Take the `stamp*.test.mjs` files out of the repo's own test command.
+3. Write the stamp with `stamp run --write stamped-tasks-tests`, or let CI write it.
+
+**What to expect.** The suite runs when the copy changes and in `audit`, and not in the repo's own test run. Run plainly with `node --test`, it runs every case it ran before. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-12: stamps can be signed
 

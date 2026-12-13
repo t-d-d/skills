@@ -3,7 +3,7 @@
 Skills that other repos copy into their own `.claude/skills/`. [README.md](README.md) says what belongs here, how a copy is made and kept, and the rules for writing a skill.
 
 - Given an issue number, run the `fetch-ticket` skill first. That skill checks the issue's blockers.
-- Before every push, run the `pre-push` skill. It runs `npm test`, has the diff reviewed, and ends by raising the pull request. CI runs `npm test` on every pull request. It needs Node 22 and git, and installs nothing.
+- Before every push, run the `pre-push` skill. It runs `npm test`, has the diff reviewed, and ends by raising the pull request. CI runs `npm test` on every pull request. It needs Node 22 and git, and installs nothing. A second job, `stamped-tasks`, installs strace and checks that the `stamped-tasks` suite gets a stamp as an enforced stamped task.
 - Tests first. For a change to a script, write the failing test, watch it fail for the reason you expect, then write the code. Never weaken or delete a test to get `npm test` green.
 - Never push to main. One branch per issue. Do not merge your own pull request.
 - A skill follows README.md's "Writing a skill for this repo". A script in a skill comes with its test in the same folder, and `npm test` runs it.
