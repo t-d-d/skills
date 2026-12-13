@@ -49,7 +49,7 @@ A change that only this repo wants goes in the repo's own sections. A change any
    - Where the session cannot write to the upstream repo, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
-7. **Open one pull request for all the copies**, and none where no copy changed. Where one from an earlier update is still open, update its branch instead. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
+7. **Open one pull request for all the copies**, and none where no copy changed. Where one from an earlier update is still open, raise no second one: update its branch where the repo's rules let this session push to it, and otherwise comment on it with what is new. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
 
 ## Keep copies current
 

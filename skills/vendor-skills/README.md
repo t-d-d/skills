@@ -6,7 +6,7 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ### 2026-12-13: copies are kept current on a schedule
 
-**What changed.** A new section, "Keep copies current", runs "Update a copy" over every copy on a schedule and gives the prompt the schedule holds. "Update a copy" raises one pull request for all the copies and none where nothing changed, raises no upstream issue where an open one already carries the change, and raises the issue in its own repo where it cannot write upstream. "Copy a skill" ends by setting up the schedule.
+**What changed.** A new section, "Keep copies current", runs "Update a copy" over every copy on a schedule and gives the prompt the schedule holds. "Update a copy" raises one pull request for all the copies, none where nothing changed, and no second one while an earlier one is open. It raises no issue where an open one already carries the change, upstream or in its own repo, and raises the issue in its own repo where it cannot write upstream. "Copy a skill" ends by setting up the schedule.
 
 **What a copy does.**
 
