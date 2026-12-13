@@ -32,11 +32,13 @@ A vendored skill is a copy in this repo's `.claude/skills/<name>/`, credited to 
 
 ## Edit a copy
 
+First read the comment above the copy's `credits:`. Where it names another procedure, that procedure owns the copy: read it, and not this skill. A copy with the comment this skill gives, or with no comment, is this skill's.
+
 A change that only this repo wants goes in the repo's own sections. A change any repo would want is a change to the skill: make it in the copy, see it work, then send it upstream as below.
 
 ## Update a copy
 
-1. **Find the copies.** Each `SKILL.md` under `.claude/skills/` with a `credits` block is one.
+1. **Find the copies.** Each `SKILL.md` under `.claude/skills/` with a `credits` block is one. Where the comment above its `credits:` names another procedure, the copy is that procedure's: leave it, and list it as left in the pull request, or in the report where there is none. A copy with the comment this skill gives, or with no comment, is this skill's.
 2. **Read what changed upstream.** Follow the first credit only. In a clone of its repo, with history, `git diff <commit> HEAD -- <folder>` shows what changed since the pin. Where it shows nothing, leave the copy. How to read the skill's `README.md` depends on its change log:
    - Where the upstream skill's `README.md` has a `## Changes` section, `git diff <commit> HEAD -- <folder>/README.md` shows the entries added since the pin. Apply each entry's "What a copy does", oldest first.
    - Where that diff adds the `## Changes` heading itself, the copy was pinned before the skill kept a log, and the diff shows every entry. Take only the entries dated on or after the pinned commit's date (`git show -s --format=%cs <commit>`). Of those dated that same day, skip any whose change the copy already holds, judged from its "What changed".
