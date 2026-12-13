@@ -46,6 +46,7 @@ A change that only this repo wants goes in the repo's own sections. A change any
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
    - Before raising an issue, look for an open one that already carries the change, upstream and in this repo. Where one does, add nothing. Where upstream closed one without taking the change, raise none and list the change in the report.
+   - A run with nobody watching raises an issue only on an upstream its prompt names. It lists any other copy's change in its pull request or report, for a person to send.
    - Where the session cannot write to the upstream repo, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
@@ -55,7 +56,9 @@ A change that only this repo wants goes in the repo's own sections. A change any
 
 A repo with copies runs "Update a copy" over every copy on a schedule. Weekly is enough. The schedule holds this prompt. It points at this skill rather than repeating it, so a change to the procedure needs no change to the schedule:
 
-> This session is unattended. Follow "Update a copy" in the `vendor-skills` skill for every copy. Run the skill where this session has it, and otherwise read it at https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so.
+> This session is unattended. Follow "Update a copy" in the `vendor-skills` skill for every copy. Run the skill where this session has it, and otherwise read it at https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md. Send a copy's change upstream only where its first credit is a `<owner>` repo, and list any other change for the owner. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so.
+
+A repo puts its own upstream owner in place of `<owner>`.
 
 Any scheduler that starts sessions for the repo will do. [gh-governor](https://github.com/t-d-d/gh-governor) is one: a periodic in the repo's `.github/governor.json` with a day limit of 7.
 
