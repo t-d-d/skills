@@ -284,19 +284,28 @@ describe('stamp.mjs: an enforced run, end to end', () => {
 
   // The task calls io_uring_setup and passes if the call fails with one of the errnos given.
   // On any other result it prints what came back, so a failure's log says what happened.
-  const ioUringRepo = (errnos) => {
-    const py = `import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (${errnos.join(', ')},); ok or print('io_uring_setup returned', r, 'errno', e); sys.exit(0 if ok else 1)`;
-    return makeRepo({ t: { run: `cat src/a.txt; python3 -c "${py}"`, inputs: ['src/a.txt'] } });
-  };
+  const ioUringRun = (errnos) => `cat src/a.txt; python3 -c "import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (${errnos.join(', ')},); ok or print('io_uring_setup returned', r, 'errno', e); sys.exit(0 if ok else 1)"`;
+  const ioUringRepo = (errnos) => makeRepo({ t: { run: ioUringRun(errnos), inputs: ['src/a.txt'] } });
   // What io_uring_setup gives here before strace sees it: 1 (EPERM) where a seccomp filter, such
   // as a container runtime's, or the io_uring_disabled sysctl already refuses it.
   const untracedErrno = () => spawnSync('python3', ['-c', 'import ctypes; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); print(ctypes.get_errno() if r < 0 else 0)'], { encoding: 'utf-8' }).stdout.trim();
-
   // strace's inject makes the call fail with ENOSYS. Where the call is already refused with
   // EPERM, the refusal outranks strace and the task sees EPERM, so only there is EPERM a pass.
+  const ioUringErrnos = () => (untracedErrno() === '1' ? [1, 38] : [38]);
+
   test('a task cannot set up io_uring, whose opens strace does not show', { skip: skip || (!python && 'python3 is absent') }, () => {
-    const r = stamp(ioUringRepo(untracedErrno() === '1' ? [1, 38] : [38]), ['run']);
+    const r = stamp(ioUringRepo(ioUringErrnos()), ['run']);
     assert.equal(r.status, 0, r.out);
+  });
+
+  // With nothing refusing the call before strace, an EPERM means the inject did not happen, so
+  // the io_uring test's task fails on it. strace stands in for whatever returned the EPERM.
+  test('with nothing refusing io_uring_setup before strace, the io_uring task fails on EPERM and prints the errno', { skip: skip || (!python && 'python3 is absent') }, (t) => {
+    if (untracedErrno() === '1') return t.skip('io_uring_setup is already refused here');
+    const repo = makeRepo({});
+    const r = spawnSync('strace', ['-f', '-qq', '-o', '/dev/null', '-e', 'trace=io_uring_setup', '-e', 'inject=io_uring_setup:error=EPERM', 'sh', '-c', ioUringRun(ioUringErrnos())], { cwd: repo, encoding: 'utf-8', env: ENV });
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /^io_uring_setup returned -1 errno 1$/m);
   });
 
   // A container runtime's seccomp filter that fails io_uring_setup with EPERM outranks strace's,
