@@ -28,6 +28,7 @@ A vendored skill is a copy in this repo's `.claude/skills/<name>/`, credited to 
    - Leave upstream's wording, order and line wrapping alone, even where you would write it differently.
    - Where the skill has a script, add its test to the repo's test command, and leave the folder out of the repo's lint and type checks.
 5. **Open a pull request** that names the skill, links the upstream file, and lists each change from upstream.
+6. **Schedule updates.** Where the repo has no schedule for "Keep copies current", set one up in the same pull request, or say in the pull request why not.
 
 ## Edit a copy
 
@@ -44,9 +45,32 @@ A change that only this repo wants goes in the repo's own sections. A change any
    Where the folder is gone, `git log --follow` finds where it moved. Where it moved to another repo, first take what changed up to its last commit in the old one. Then pin the copy to the commit that added it there, and update from that.
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
+   - Before raising an issue, look for an open one that already carries the change, upstream and in this repo. Where one does, add nothing. Where upstream closed one without taking the change, raise none and list the change in the report.
+   - Where the session cannot write to the upstream repo, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
-7. **Open a pull request** that lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
+7. **Open one pull request for all the copies**, titled `Update vendored skills`, and none where no copy changed. Where one with that title is still open from an earlier update, raise no second one: update its branch where the repo's rules let this session push to it, and otherwise comment on it with what its branch does not already hold, and nothing where it holds everything. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
+
+## Keep copies current
+
+A repo with copies runs "Update a copy" over every copy on a schedule. Weekly is enough. The schedule holds this prompt. It points at this skill rather than repeating it, so a change to the procedure needs no change to the schedule:
+
+> This session is unattended. Follow "Update a copy" in the `vendor-skills` skill for every copy. Run the skill where this session has it, and otherwise read it at https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so.
+
+Any scheduler that starts sessions for the repo will do. [gh-governor](https://github.com/t-d-d/gh-governor) is one: a periodic in the repo's `.github/governor.json` with a day limit of 7.
+
+```json
+"periodics": {
+  "sessions": {
+    "Skills sync": {
+      "prompt": "<the prompt above>",
+      "when": { "days": 7 }
+    }
+  }
+}
+```
+
+A repo without governor uses a scheduled task or a scheduled workflow with the same prompt.
 
 ## Send a change upstream
 

@@ -76,5 +76,13 @@
       }
     ],
     "merge": true
+  },
+  "periodics": {
+    "sessions": {
+      "Skills sync": {
+        "prompt": "This session is unattended. Follow \"Update a copy\" in the `vendor-skills` skill for every copy. In this repo a copy is each `SKILL.md` with a `credits` block in its front matter, in a folder under `skills/` or in a folder under `.claude/skills/` that is not a link. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so. If you raise no pull request, make `Signing off.` the last line of your reply when you are done.",
+        "when": { "days": 7 }
+      }
+    }
   }
 }
