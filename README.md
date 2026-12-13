@@ -26,6 +26,7 @@ The [`vendor-skills`](skills/vendor-skills/SKILL.md) skill holds the procedures.
 - **Edit a copy:** a change any repo would want goes upstream.
 - **Update a copy:** read the entries added to the skill's change log since the pin, apply each oldest first, and move the pin.
 - **Send a change upstream:** raise an issue on the upstream repo with the diff.
+- **Keep copies current:** run "Update a copy" over every copy on a weekly schedule.
 
 A session with the skill installed runs it by name. To install it on a claude.ai account, add this repo as a marketplace under Customize, then Plugins. In Claude Code on a machine:
 
