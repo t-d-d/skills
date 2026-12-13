@@ -279,6 +279,22 @@ describe('refusals.mjs: what is printed', () => {
   });
 });
 
+// Each run under strace makes io_uring_setup fail with ENOSYS, so a task cannot read files
+// through io_uring, whose opens strace does not show. The traced tests cannot catch a lost
+// inject on a host that already refuses the call, so this reads the flags and needs no strace.
+describe('refusals.mjs: the strace flags', () => {
+  /** The values that follow each `-e` in `flags`. */
+  const expressions = (flags) => flags.flatMap((f, i) => (f === '-e' ? [flags[i + 1]] : []));
+  for (const name of ['REFUSAL_STRACE', 'DISCOVER_STRACE']) {
+    test(`${name} traces io_uring_setup and makes it fail with ENOSYS`, async () => {
+      const e = expressions((await lib())[name]);
+      assert.ok(e.includes('inject=io_uring_setup:error=ENOSYS'), `${name} has ${e.join(' ')}`);
+      const trace = e.find((x) => x.startsWith('trace='));
+      assert.ok(trace?.slice('trace='.length).split(',').includes('io_uring_setup'), `${name} has ${e.join(' ')}`);
+    });
+  }
+});
+
 // The flags have to work together on the strace that runs them. Skipped where strace is
 // missing or cannot trace.
 const straceWorks = spawnSync('strace', ['-qq', '-o', '/dev/null', 'true']).status === 0;
