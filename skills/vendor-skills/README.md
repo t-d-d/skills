@@ -4,6 +4,16 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ## Changes
 
+### 2026-12-13: an unattended update raises issues only on its own upstream
+
+**What changed.** The prompt in "Keep copies current" names an owner, and a run with nobody watching raises an issue upstream only on that owner's repos. It lists any other copy's change in its pull request, or in an issue in its own repo where it raises no pull request, for a person to send. "Send a change upstream" points to that limit.
+
+**What a copy does.**
+
+1. Where the repo has a schedule for "Keep copies current", add to its prompt the sentence on sending changes upstream from that section, with the GitHub owner whose repos its runs may raise issues on in place of `<owner>`.
+
+**What to expect.** A weekly run raises no issue on another author's repo. Changes for those repos appear in its pull request or in an issue in the repo.
+
 ### 2026-12-13: copies are kept current on a schedule
 
 **What changed.** A new section, "Keep copies current", runs "Update a copy" over every copy on a schedule and gives the prompt the schedule holds. "Update a copy" raises one pull request for all the copies, none where nothing changed, and no second one while an earlier one is open. It raises no issue where an open one already carries the change, upstream or in its own repo, and raises the issue in its own repo where it cannot write upstream. "Copy a skill" ends by setting up the schedule.

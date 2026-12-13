@@ -46,7 +46,8 @@ A change that only this repo wants goes in the repo's own sections. A change any
 3. **Apply the changes to the copy.** Keep the lines the repo changed: a diff of upstream at `<commit>` against the copy shows them. Where both changed the same lines, merge them and say how in the pull request.
 4. **Send up what the repo changed outside its own sections.** Do not drop it.
    - Before raising an issue, look for an open one that already carries the change, upstream and in this repo. Where one does, add nothing. Where upstream closed one without taking the change, raise none and list the change in the report.
-   - Where the session cannot write to the upstream repo, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
+   - A run with nobody watching raises an issue upstream only on a repo of the owner its prompt names for sending changes. It lists any other copy's change in its pull request, or where it raises none, in an issue in this repo, for a person to send.
+   - Where the session cannot write to an upstream it may send to, raise the issue in this repo instead, with the text for upstream ready to paste, and say so in the report.
 5. **Run the skill's test**, if it has one.
 6. **Move the pin** to the commit you updated to.
 7. **Open one pull request for all the copies**, titled `Update vendored skills`, and none where no copy changed. Where one with that title is still open from an earlier update, raise no second one: update its branch where the repo's rules let this session push to it, and otherwise comment on it with what its branch does not already hold, and nothing where it holds everything. It lists each copy, the changes it took, and any it left out and why. For each copy it names the change log entries it applied, by heading.
@@ -55,7 +56,9 @@ A change that only this repo wants goes in the repo's own sections. A change any
 
 A repo with copies runs "Update a copy" over every copy on a schedule. Weekly is enough. The schedule holds this prompt. It points at this skill rather than repeating it, so a change to the procedure needs no change to the schedule:
 
-> This session is unattended. Follow "Update a copy" in the `vendor-skills` skill for every copy. Run the skill where this session has it, and otherwise read it at https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so.
+> This session is unattended. Follow "Update a copy" in the `vendor-skills` skill for every copy. Run the skill where this session has it, and otherwise read it at https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md. Send a copy's change upstream only where its first credit is a `<owner>` repo, and list any other change for the owner. Push and raise the pull request without asking. Where no copy changed and nothing needs sending upstream, raise none and say so.
+
+A repo puts in place of `<owner>` the GitHub owner whose repos its runs may raise issues on, usually its own.
 
 Any scheduler that starts sessions for the repo will do. [gh-governor](https://github.com/t-d-d/gh-governor) is one: a periodic in the repo's `.github/governor.json` with a day limit of 7.
 
@@ -75,5 +78,5 @@ A repo without governor uses a scheduled task or a scheduled workflow with the s
 ## Send a change upstream
 
 1. **See it work in this repo first.**
-2. **Raise an issue on the repo the first credit names.** Say what the change fixes, and give the diff of the copy against upstream at its pin, without the repo's own sections. Where the upstream skill keeps a `## Changes` section and a copy would notice the change, give the entry's three parts, so the pull request upstream can add it. Open a pull request there instead only where this repo's rules let a session push to another repo.
+2. **Raise an issue on the repo the first credit names**, or where a run has nobody watching, only where step 4 of "Update a copy" lets it. Say what the change fixes, and give the diff of the copy against upstream at its pin, without the repo's own sections. Where the upstream skill keeps a `## Changes` section and a copy would notice the change, give the entry's three parts, so the pull request upstream can add it. Open a pull request there instead only where this repo's rules let a session push to another repo.
 3. **When it has merged upstream, update the copy.** The pin moves, and the local difference goes.
