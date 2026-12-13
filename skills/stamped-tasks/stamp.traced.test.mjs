@@ -286,27 +286,52 @@ describe('stamp.mjs: an enforced run, end to end', () => {
   // On any other result it prints what came back, so a failure's log says what happened.
   const ioUringRun = (errnos) => `cat src/a.txt; python3 -c "import ctypes, sys; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); e = ctypes.get_errno(); ok = r < 0 and e in (${errnos.join(', ')},); ok or print('io_uring_setup returned', r, 'errno', e); sys.exit(0 if ok else 1)"`;
   const ioUringRepo = (errnos) => makeRepo({ t: { run: ioUringRun(errnos), inputs: ['src/a.txt'] } });
-  // Whether a seccomp filter, such as a container runtime's, fails io_uring_setup here with EPERM
-  // before strace sees the call: the untraced call gets EPERM and the process is under a filter
-  // (Seccomp: 2). The io_uring_disabled sysctl also gives an untraced call EPERM, but under
-  // strace's inject the task sees ENOSYS, as measured with the sysctl at 2 and no filter.
-  const PROBE = 'import ctypes, re; r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120)); m = re.search(r"^Seccomp:\\s*(\\d+)", open("/proc/self/status").read(), re.M); print(ctypes.get_errno() if r < 0 else 0, m and m.group(1))';
-  const refusedBySeccomp = () => spawnSync('python3', ['-c', PROBE], { encoding: 'utf-8' }).stdout.trim() === '1 2';
-  // strace's inject makes the call fail with ENOSYS. Where a seccomp filter already fails it
-  // with EPERM, the filter outranks strace and the task sees EPERM, so only there is EPERM a pass.
-  const ioUringErrnos = () => (refusedBySeccomp() ? [1, 38] : [38]);
+  // What io_uring_setup gives here before strace sees it, the process's seccomp mode, and the
+  // kernel.io_uring_disabled sysctl. Either a seccomp filter, such as a container runtime's, or
+  // the sysctl gives an untraced call EPERM. A filter outranks strace, so the task sees EPERM.
+  // The sysctl does not: with it at 2 and no filter, the task saw strace's ENOSYS.
+  const PROBE = String.raw`
+import ctypes
+r = ctypes.CDLL(None, use_errno=True).syscall(425, 4, ctypes.create_string_buffer(120))
+def read(path, key=None):
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return '?'
+    if key is None:
+        return text.strip()
+    return next((l.split()[1] for l in text.splitlines() if l.startswith(key + ':')), '?')
+print(ctypes.get_errno() if r < 0 else 0, read('/proc/self/status', 'Seccomp'), read('/proc/sys/kernel/io_uring_disabled'))
+`;
+  /**
+   * The errnos the io_uring task passes on: ENOSYS, and EPERM only where a seccomp filter is
+   * what refused the call. Where the cause of an EPERM cannot be told, a string saying why.
+   */
+  const ioUringErrnos = () => {
+    const [errno, seccomp, sysctl] = spawnSync('python3', ['-c', PROBE], { encoding: 'utf-8' }).stdout.trim().split(' ');
+    if (errno !== '1') return [38];
+    if (seccomp === '0' && sysctl !== '?') return [38];
+    if (seccomp === '2' && (sysctl === '0' || sysctl === 'missing')) return [1, 38];
+    return `io_uring_setup gets EPERM here, and its cause cannot be told (Seccomp ${seccomp}, io_uring_disabled ${sysctl})`;
+  };
 
-  test('a task cannot set up io_uring, whose opens strace does not show', { skip: skip || (!python && 'python3 is absent') }, () => {
-    const r = stamp(ioUringRepo(ioUringErrnos()), ['run']);
+  test('a task cannot set up io_uring, whose opens strace does not show', { skip: skip || (!python && 'python3 is absent') }, (t) => {
+    const errnos = ioUringErrnos();
+    if (typeof errnos === 'string') return t.skip(errnos);
+    const r = stamp(ioUringRepo(errnos), ['run']);
     assert.equal(r.status, 0, r.out);
   });
 
   // With no seccomp filter refusing the call before strace, an EPERM means the inject did not
   // happen, so the io_uring test's task fails on it. strace stands in for whatever returned it.
   test('with no seccomp filter refusing io_uring_setup, the io_uring task fails on EPERM and prints the errno', { skip: skip || (!python && 'python3 is absent') }, (t) => {
-    if (refusedBySeccomp()) return t.skip('a seccomp filter already refuses io_uring_setup here');
+    const errnos = ioUringErrnos();
+    if (typeof errnos === 'string') return t.skip(errnos);
+    if (errnos.includes(1)) return t.skip('a seccomp filter already refuses io_uring_setup here');
     const repo = makeRepo({});
-    const r = spawnSync('strace', ['-f', '-qq', '-o', '/dev/null', '-e', 'trace=io_uring_setup', '-e', 'inject=io_uring_setup:error=EPERM', 'sh', '-c', ioUringRun(ioUringErrnos())], { cwd: repo, encoding: 'utf-8', env: ENV });
+    const r = spawnSync('strace', ['-f', '-qq', '-o', '/dev/null', '-e', 'trace=io_uring_setup', '-e', 'inject=io_uring_setup:error=EPERM', 'sh', '-c', ioUringRun(errnos)], { cwd: repo, encoding: 'utf-8', env: ENV });
     assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
     assert.match(r.stdout, /^io_uring_setup returned -1 errno 1$/m);
   });

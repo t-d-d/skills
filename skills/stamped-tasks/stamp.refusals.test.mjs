@@ -283,6 +283,8 @@ describe('refusals.mjs: what is printed', () => {
 // through io_uring, whose opens strace does not show. The traced tests cannot catch a lost
 // inject on a host that already refuses the call, so this reads the flags and needs no strace.
 describe('refusals.mjs: the strace flags', () => {
+  // It reads the flags as the constants spell them. strace takes other spellings of the same
+  // flags too; one of those here fails this test, and the test is changed to read it.
   /** The values that follow each `-e` in `flags`. */
   const expressions = (flags) => flags.flatMap((f, i) => (f === '-e' ? [flags[i + 1]] : []));
   for (const name of ['REFUSAL_STRACE', 'DISCOVER_STRACE']) {
