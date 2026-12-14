@@ -123,16 +123,23 @@ jobs:
         # a task only where its outputs are the files the last commit holds.
         env:
           STAMP_KEY: ${{ secrets.STAMP_KEY }}
+        # The paths go to git through a file, read literally, so a name git
+        # would read as a glob is that file alone, and any number fit. A
+        # results file changes only with its stamp, so an unchanged .stamps
+        # means nothing to commit.
         run: |
           [ -d .stamps ] || exit 0
-          mapfile -d '' results < <(node "$STAMP" outputs --results --nul)
-          git add -A -- .stamps "${results[@]}"
-          if git diff --cached --quiet -- .stamps "${results[@]}"; then
+          paths="$(git rev-parse --absolute-git-dir)/stamp-paths"
+          node "$STAMP" outputs --results --nul > "$paths"
+          printf '.stamps\0' >> "$paths"
+          export GIT_LITERAL_PATHSPECS=1
+          git add -A --pathspec-from-file="$paths" --pathspec-file-nul
+          if git diff --cached --quiet -- .stamps; then
             echo "No stamp changed."
             exit 0
           fi
           git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
-            commit -q -m "stamp: update stamps" -- .stamps "${results[@]}"
+            commit -q -m "stamp: update stamps" --pathspec-from-file="$paths" --pathspec-file-nul
           git push -q
       - name: Report the run's status
         env:

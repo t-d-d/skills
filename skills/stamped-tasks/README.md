@@ -70,12 +70,12 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.**
 
-1. In `stamp.config.json`, rename each task's `result` to `results` and make it a list, as `"results": ["evals/x/scores.json"]`. A task that renamed a file over its result under a scratch folder can name the folder instead, as `"results": ["out/**"]`, and drop it from `scratch`.
+1. In `stamp.config.json`, rename each task's `result` to `results` and make it a list, as `"results": ["evals/x/scores.json"]`. Take the file out of `scratch`: a path both `scratch` and `results` match exits 2. A task that renamed a file over its result under a scratch folder can name the folder instead, as `"results": ["out/**"]`.
 2. Commit each such file, and take it out of `.gitignore`.
 3. Keep the files out of formatters and end-of-line rules, since a rewrite makes the task `ALTERED`.
 4. Take the new `assets/github-workflow.yml`, whose commit step commits these files with `.stamps` and gets `STAMP_KEY`.
 
-**What to expect.** A task that had `result` goes stale once, and its next CI run commits its results. A task with neither key keeps its stamp: the format version did not rise.
+**What to expect.** A `scratch`, `outputs` or `results` entry that is absolute or has a `.` or `..` step now exits 2. A task that had `result` goes stale once, and its next CI run commits its results. A task with neither key keeps its stamp: the format version did not rise.
 
 ### 2026-12-13: the skill's tests run as a stamped task
 

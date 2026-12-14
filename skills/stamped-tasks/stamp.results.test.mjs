@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -229,6 +230,78 @@ describe('stamp.mjs: the results key', () => {
   });
 });
 
+describe('stamp.mjs: results, where a run goes wrong', () => {
+  test('a "results" entry that overlaps "scratch" exits 2, since scratch may hold no tracked file', () => {
+    for (const [scratch, results] of [[['out/**'], ['out/result.json']], [['out/r.json'], ['out/**']]]) {
+      const r = stamp(makeRepo({ t: { ...PASS, scratch, results } }), ['check']);
+      assert.equal(r.status, 2, r.out);
+      assert.match(r.out, /task "t".*"scratch".*"results"/);
+    }
+  });
+
+  test('a "scratch", "outputs" or "results" entry with a . or .. step, or that is absolute, exits 2', () => {
+    for (const key of ['scratch', 'outputs', 'results']) {
+      for (const entry of ['out/../.git/hooks/**', '../shared/**', '/tmp/x', 'a/./b']) {
+        const r = stamp(makeRepo({ t: { ...PASS, [key]: [entry] } }), ['check']);
+        assert.equal(r.status, 2, `${key} ${entry}: ${r.out}`);
+        assert.match(r.out, new RegExp(`task "t": "${key}"`));
+      }
+    }
+  });
+
+  test('a task that puts a file where a results folder was ends without a crash, and the folder is back', () => {
+    const repo = makeRepo({ t: { run: 'rm -rf out/a && echo 1 > out/a', inputs: ['src/**'], results: ['out/**'] } }, { 'out/a/x.json': '{}\n' });
+    const r = runUnenforced(repo);
+    assert.doesNotMatch(r.out, /\n\s+at /, r.out);
+    assert.equal(body(repo, 'out/a/x.json'), '{}\n');
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+    assert.doesNotMatch(stamp(repo, ['check']).out, /\n\s+at /);
+  });
+
+  test('a results file whose name is not UTF-8 comes back under the same name', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], results: ['rep/**'] } });
+    const name = Buffer.concat([Buffer.from(`${repo}/rep/caf`), Buffer.from([0xe9]), Buffer.from('.txt')]);
+    mkdirSync(join(repo, 'rep'));
+    writeFileSync(name, 'old\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'latin-1 name');
+    runUnenforced(repo);
+    assert.equal(readFileSync(name, 'utf-8'), 'old\n');
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+  });
+
+  test('the copies of a run still going are left alone by another command', () => {
+    const repo = makeRepo({ t: EVAL, u: PASS }, { 'rep/score.txt': 'old\n' });
+    const live = spawn('sleep', ['30']);
+    try {
+      const held = join(localStore(repo), 'before', 't');
+      mkdirSync(join(held, 'files', 'rep'), { recursive: true });
+      writeFileSync(join(held, 'files', 'rep', 'score.txt'), 'old\n');
+      writeFileSync(join(held, 'results.json'), JSON.stringify(EVAL.results));
+      writeFileSync(join(held, 'pid'), String(live.pid));
+      write(repo, 'rep/score.txt', 'the live run is writing this\n');
+      stamp(repo, ['check']);
+      assert.equal(body(repo, 'rep/score.txt'), 'the live run is writing this\n');
+      assert.ok(existsSync(held));
+      // A process that has exited, as a killed run has.
+      writeFileSync(join(held, 'pid'), String(spawnSync('true').pid));
+      stamp(repo, ['check']);
+      assert.equal(body(repo, 'rep/score.txt'), 'old\n', 'once that run is gone, its copies come back');
+    } finally {
+      live.kill();
+    }
+  });
+
+  test('audit names results in why a task whose results differ from its stamp is not audited', () => {
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
+    runUnenforced(repo);
+    commitStamp(repo, 't');
+    const r = stamp(repo, ['audit']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /ALTERED\s+t\s+\(not audited: the stamp does not match the outputs or results here\)/);
+  });
+});
+
 describe('the example workflow: the commit step and results', () => {
   test('commits the results of a task fresh in .stamps with .stamps, and not those of a task that is not', () => {
     const origin = makeRepo({ t: EVAL, u: { ...EVAL, results: ['other/**'], run: 'false' } }, { 'rep/score.txt': '1\n', 'other/x': '1\n' });
@@ -256,5 +329,35 @@ describe('the example workflow: the commit step and results', () => {
     const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+
+  test('commits a results file whose name holds pathspec magic as that file alone', () => {
+    // Git reads "rep/[ab].txt" as a glob that matches rep/a.txt, which is no result.
+    const t = { ...EVAL, results: ['rep/[ab].txt'], run: 'mkdir -p rep && date +%s%N > "rep/[ab].txt"' };
+    const origin = makeRepo({ t }, { 'rep/[ab].txt': '1\n', 'rep/a.txt': 'committed\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    write(work, 'rep/[ab].txt', readFileSync(kept(work, 't', 'rep/[ab].txt'), 'utf-8'));
+    write(work, 'rep/a.txt', 'an unrelated edit\n');
+    commitStamp(work, 't');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(git(origin, 'show', '--name-only', '--format=', 'main').split('\n').sort(), ['.stamps/t.json', 'rep/[ab].txt']);
+    assert.equal(git(work, 'diff', '--cached', '--name-only'), '', 'nothing else was staged');
+  });
+
+  test('fails, and commits nothing, where the script cannot list the results', () => {
+    const origin = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    commitStamp(work, 't');
+    const head = git(origin, 'rev-parse', 'main');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: join(work, 'no-such-script.mjs') }, work);
+    assert.notEqual(r.status, 0);
+    assert.equal(git(origin, 'rev-parse', 'main'), head);
   });
 });

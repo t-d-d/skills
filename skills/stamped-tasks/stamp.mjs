@@ -175,7 +175,7 @@ export function buildTask(name, t) {
     if (Object.hasOwn(t, key)) die(`task "${name}": the "${key}" key is gone, so delete it. A stamp no longer says who wrote it, and CI reruns a task whose inputs changed`);
   }
   if (Object.hasOwn(t, 'result')) {
-    die(`task "${name}": the "result" key is gone. Name the file in "results", a list, as "results": [${JSON.stringify(typeof t.result === 'string' ? t.result : 'out/result.json')}], commit it, and take it out of .gitignore`);
+    die(`task "${name}": the "result" key is gone. Name the file in "results", a list, as "results": [${JSON.stringify(typeof t.result === 'string' ? t.result : 'out/result.json')}], take it out of "scratch", commit it, and take it out of .gitignore`);
   }
   for (const key of Object.keys(t)) {
     if (!TASK_KEYS.includes(key)) die(`task "${name}": "${key}" is not a key a task takes. It takes ${TASK_KEYS.map((k) => `"${k}"`).join(', ')}`);
@@ -193,6 +193,9 @@ export function buildTask(name, t) {
     // The kernel grants a folder whole or not at all, so an entry names one as P/**, or a file.
     const odd = globs[key].findIndex((g) => g.startsWith('!') || (hasWildcard(g) && !(g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))));
     if (odd !== -1) die(`task "${name}": "${key}" entry ${JSON.stringify(t[key][odd])}: scratch, outputs and results name a whole folder as P/** or a file by its name, since the kernel grants a folder whole or not at all`);
+    // A step of . or .. could lead under .git or out of the repo, where the policy would grant it.
+    const stray = globs[key].findIndex((g) => g.startsWith('/') || g.split('/').some((step) => step === '.' || step === '..'));
+    if (stray !== -1) die(`task "${name}": "${key}" entry ${JSON.stringify(t[key][stray])} must be a path in the repo, absolute and with no "." or ".." step`);
     // An enforced task may not write under .git or .stamps, so no glob may say it does.
     const bad = globs[key].find((g) => ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
     if (bad !== undefined) die(`task "${name}": "${key}" may not name a path under .git or .stamps, as ${JSON.stringify(bad)} does`);
@@ -202,6 +205,11 @@ export function buildTask(name, t) {
   for (const o of globs.outputs) {
     const r = globs.results.find((x) => overlap(norm(o), norm(x)));
     if (r !== undefined) die(`task "${name}": its "outputs" entry ${JSON.stringify(o)} and its "results" entry ${JSON.stringify(r)} can match one path. A file is an output or a result, not both`);
+  }
+  // The repo commits a result, and scratch may hold no file git tracks.
+  for (const g of globs.scratch) {
+    const r = globs.results.find((x) => overlap(norm(g), norm(x)));
+    if (r !== undefined) die(`task "${name}": its "scratch" entry ${JSON.stringify(g)} and its "results" entry ${JSON.stringify(r)} can match one path. The repo commits a result, and scratch is emptied before each run, so take the path out of "scratch"`);
   }
   const definition = {
     run: t.run,
@@ -287,7 +295,7 @@ function refuseClashes(tree, all, { order }) {
   const tasks = Object.entries(all);
   const named = tasks.flatMap(([, task]) => task.results.filter((g) => !hasWildcard(g) && !g.endsWith('/')));
   const files = [...new Set([...tree.files()
-    .filter((f) => !ALWAYS_IGNORED(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
+    .filter((f) => !ALWAYS_IGNORED(f.path) && lstatOf(f.abs))
     .map((f) => f.path), ...named])]
     .sort();
   for (const f of files) {
@@ -465,7 +473,8 @@ export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
     if (ALWAYS_IGNORED(f)) continue;
     const into = task.isOutput(f) ? outputs : task.isResult(f) ? results : task.isInput(f) ? files : null;
     if (!into) continue;
-    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    // A tracked file whose folder is now a file is not there, as one deleted is not.
+    const st = lstatOf(abs);
     let hash = null;
     if (st?.isFile()) {
       // Where git does not read the bit from the disk, it is the one git records.
@@ -910,24 +919,38 @@ function resultFiles(root, isResult) {
   });
 }
 
-/** Copies the file or link at `from` to `to`, making the folders above `to`. */
-function copyEntry(from, to) {
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  fs.rmSync(to, { force: true });
-  if (fs.lstatSync(from).isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
+// Paths here are bytes, as git gives a name, so a name that is not UTF-8 comes back as it was.
+const bytes = (p) => (Buffer.isBuffer(p) ? p : Buffer.from(p));
+const join = (dir, rel) => Buffer.concat([bytes(dir), Buffer.from('/'), bytes(rel)]);
+const folderOf = (p) => p.subarray(0, p.lastIndexOf(0x2f));
+
+/**
+ * Copies the file or link at `from` to `to`, making the folders above `to`. Whatever is at
+ * `to`, or in the way of a folder above it, is removed first: it is in the area the task
+ * wrote, or left from a run cut off partway.
+ */
+function copyEntry(from, to, top) {
+  const dir = folderOf(to);
+  for (let d = dir; d.length > top.length; d = folderOf(d)) {
+    const st = lstatOf(d);
+    if (st && !st.isDirectory()) fs.rmSync(d, { force: true });
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  fs.rmSync(to, { force: true, recursive: true });
+  if (fs.lstatSync(from).isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from, { encoding: 'buffer' }), to);
   else fs.copyFileSync(from, to);
 }
 
-/** Each file and link under `dir`, as a path relative to it. */
-function entriesUnder(dir, rel = '') {
+/** Each file and link under `dir`, as its path's bytes relative to it. */
+function entriesUnder(dir, rel = Buffer.alloc(0)) {
   let ents;
   try {
-    ents = fs.readdirSync(path.join(dir, rel), { withFileTypes: true });
+    ents = fs.readdirSync(rel.length ? join(dir, rel) : bytes(dir), { withFileTypes: true, encoding: 'buffer' });
   } catch {
     return [];
   }
   return ents.flatMap((e) => {
-    const r = rel ? `${rel}/${e.name}` : e.name;
+    const r = rel.length ? join(rel, e.name) : e.name;
     return e.isDirectory() ? entriesUnder(dir, r) : [r];
   });
 }
@@ -942,15 +965,18 @@ export const heldDirs = (store, name) => ({
 /**
  * Copies each file a task's "results" match to the folder `before` that heldDirs names, then
  * removes it from the tree. The copies are made under `making` and renamed into place, so a
- * run killed while copying leaves the tree whole and no partial set of copies.
+ * run killed while copying leaves the tree whole and no partial set of copies. They carry
+ * this process's id, so another command leaves them alone while it runs.
  */
 export function setAside(root, store, name, task) {
   const { before, making } = heldDirs(store, name);
   fs.rmSync(making, { recursive: true, force: true });
   fs.mkdirSync(path.join(making, 'files'), { recursive: true });
+  const files = path.join(making, 'files');
   const found = resultFiles(root, task.isResult);
-  for (const f of found) copyEntry(f.abs, path.join(making, 'files', f.path));
+  for (const f of found) copyEntry(f.abs, join(files, f.raw), bytes(files));
   fs.writeFileSync(path.join(making, 'results.json'), JSON.stringify(task.results));
+  fs.writeFileSync(path.join(making, 'pid'), String(process.pid));
   fs.mkdirSync(path.dirname(before), { recursive: true });
   fs.renameSync(making, before);
   for (const f of found) fs.unlinkSync(f.abs);
@@ -972,7 +998,7 @@ export function putBack(root, store, name) {
   }
   for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
   const files = path.join(before, 'files');
-  for (const rel of entriesUnder(files)) copyEntry(path.join(files, rel), path.join(root, rel));
+  for (const rel of entriesUnder(files)) copyEntry(join(files, rel), join(root, rel), bytes(root));
   fs.rmSync(before, { recursive: true, force: true });
 }
 
@@ -984,20 +1010,46 @@ export function keepResults(root, store, name, task) {
   const { kept } = heldDirs(store, name);
   fs.rmSync(kept, { recursive: true, force: true });
   fs.mkdirSync(kept, { recursive: true });
-  for (const f of resultFiles(root, task.isResult)) copyEntry(f.abs, path.join(kept, f.path));
+  for (const f of resultFiles(root, task.isResult)) copyEntry(f.abs, join(kept, f.raw), bytes(kept));
   return kept;
 }
 
-/** Puts back the copies of every task a command killed partway left in `store`. */
+/** Puts the kept files of a plain run in the tree, over what is there. */
+function placeFiles(root, kept) {
+  for (const rel of entriesUnder(kept)) copyEntry(join(kept, rel), join(root, rel), bytes(root));
+}
+
+/** Whether the process `pid` names is running, other than this one. */
+const running = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+
+/**
+ * Puts back the copies of every task a command killed partway left in `store`. Copies whose
+ * command is still running are its own, and stay.
+ */
 export function putBackAll(root, store) {
-  fs.rmSync(path.join(store, 'making'), { recursive: true, force: true });
   let names;
   try {
     names = fs.readdirSync(path.join(store, 'before'));
   } catch {
     return;
   }
-  for (const name of names) putBack(root, store, name);
+  for (const name of names) {
+    let pid;
+    try {
+      pid = Number(fs.readFileSync(path.join(heldDirs(store, name).before, 'pid'), 'utf8'));
+    } catch {
+      pid = null;
+    }
+    if (!running(pid)) putBack(root, store, name);
+  }
 }
 
 // ---------- what run does, and what check and list say ----------
@@ -1531,7 +1583,7 @@ function cli(root, argv) {
         const { kept } = heldDirs(localStore(), name);
         if (!fs.existsSync(kept)) return false;
         setAside(root, localStore(), name, task);
-        for (const rel of entriesUnder(kept)) copyEntry(path.join(kept, rel), path.join(root, rel));
+        placeFiles(root, kept);
         tree.drop();
         if (snapshot(root, task, process.env, tree).resultHash === before.local.stamp.resultHash) return true;
         putBack(root, localStore(), name);
@@ -1665,7 +1717,7 @@ function cli(root, argv) {
       if (state !== 'fresh' || stamp.enforced !== true) {
         const reason = state === 'fresh' ? 'the stamp was written by a run that did not enforce the task\'s globs'
           : state === 'unsigned' ? 'the stamp is not signed by this repo\'s key'
-          : state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs' : 'inputs'} here`;
+          : state === 'unreadable' ? unreadableLine(name, why) : `the stamp does not match the ${state === 'altered' ? 'outputs or results' : 'inputs'} here`;
         console.log(`${(state === 'fresh' ? 'UNENFORCED' : state.toUpperCase()).padEnd(8)} ${name}  (not audited: ${reason})`);
         unaudited++;
         continue;
