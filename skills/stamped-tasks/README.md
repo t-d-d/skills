@@ -63,6 +63,11 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.
 
+| Old | New |
+|---|---|
+| `"result": "<path>"` | `"results": ["<path>"]` |
+| the stamp's `result` field | `resultHash` and `results` |
+
 **What a copy does.**
 
 1. In `stamp.config.json`, rename each task's `result` to `results` and make it a list, as `"results": ["evals/x/scores.json"]`. A task that renamed a file over its result under a scratch folder can name the folder instead, as `"results": ["out/**"]`, and drop it from `scratch`.
