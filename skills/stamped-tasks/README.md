@@ -10,7 +10,7 @@ A skill, a script and the script's tests. A task is a slow check (LLM evals, lar
 - A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
 - A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so files that differ by machine cannot be outputs.
-- An enforced task may write only what it names as scratch, as an output or as its result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
+- An enforced task may write only what it names as scratch, as an output or as a result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
 
@@ -58,6 +58,19 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## Changes
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
+
+### 2026-12-14: a `results` key in place of `result`
+
+**What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.
+
+**What a copy does.**
+
+1. In `stamp.config.json`, rename each task's `result` to `results` and make it a list, as `"results": ["evals/x/scores.json"]`. A task that renamed a file over its result under a scratch folder can name the folder instead, as `"results": ["out/**"]`, and drop it from `scratch`.
+2. Commit each such file, and take it out of `.gitignore`.
+3. Keep the files out of formatters and end-of-line rules, since a rewrite makes the task `ALTERED`.
+4. Take the new `assets/github-workflow.yml`, whose commit step commits these files with `.stamps` and gets `STAMP_KEY`.
+
+**What to expect.** A task that had `result` goes stale once, and its next CI run commits its results. A task with neither key keeps its stamp: the format version did not rise.
 
 ### 2026-12-13: the skill's tests run as a stamped task
 

@@ -1,0 +1,260 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  NO_SIGN, PASS, SCRIPT, commitStamp, committedOf, config, enforceNeeds, git, hasCommitted, hasStamp, lib, localStore,
+  makeRepo, runStep, runUnenforced, stamp, stampOf, tempDir, write,
+} from './stamp.helpers.mjs';
+
+// The `results` key: files a run writes that the repo commits and whose bytes differ from run
+// to run, such as an eval's scores or a screenshot. They change only when .stamps does: every
+// run empties them first, and only a stamped `run --write` keeps what the task wrote.
+
+const { skip } = await enforceNeeds();
+const body = (repo, f) => readFileSync(join(repo, f), 'utf-8');
+const kept = (repo, task, f) => join(localStore(repo), 'results', task, f);
+// A task whose scores differ on each run, as a model's would.
+const EVAL = { run: 'mkdir -p rep && date +%s%N > rep/score.txt', inputs: ['src/**'], results: ['rep/**'] };
+
+describe('stamp.mjs: the results key', () => {
+  test('a task with the "result" key exits 2, and the line names "results"', () => {
+    const r = stamp(makeRepo({ t: { ...PASS, result: 'out.json' } }), ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /task "t".*"result".*"results"/);
+  });
+
+  test('a "results" entry with a wildcard elsewhere than P/**, a "!" pattern, or under .git or .stamps exits 2', () => {
+    for (const results of [['rep/*.txt'], ['!rep/a.txt'], ['.stamps/x'], ['.git/**'], 'rep/a.txt']) {
+      const r = stamp(makeRepo({ t: { ...PASS, results } }), ['check']);
+      assert.equal(r.status, 2, `${JSON.stringify(results)}: ${r.out}`);
+      assert.match(r.out, /task "t".*"results"/);
+    }
+  });
+
+  test('a path both "outputs" and "results" of one task match exits 2', () => {
+    for (const [outputs, results] of [[['out/**'], ['out/r.json']], [['out/r.json'], ['out/**']], [['out/**'], ['out/sub/**']], [['r.json'], ['r.json']]]) {
+      const r = stamp(makeRepo({ t: { ...PASS, outputs, results } }), ['check']);
+      assert.equal(r.status, 2, `${outputs} ${results}: ${r.out}`);
+      assert.match(r.out, /task "t".*"outputs".*"results"/);
+    }
+  });
+
+  test('a task whose "inputs" or "covered" match a file another task\'s "results" match exits 2 before any task runs, naming both', () => {
+    for (const reader of [{ run: 'touch ran', inputs: ['src/**', 'rep/**'] }, { run: 'touch ran', inputs: ['src/**'], covered: ['rep/score.txt'] }]) {
+      const repo = makeRepo({ ev: EVAL, docs: reader }, { 'rep/score.txt': '1\n' });
+      const r = runUnenforced(repo);
+      assert.equal(r.status, 2, r.out);
+      for (const word of [/\bev\b/, /\bdocs\b/, /rep\/score\.txt/]) assert.match(r.out, word);
+      assert.ok(!existsSync(join(repo, 'ran')), 'no task ran');
+    }
+    // A file named with no wildcard counts before the task has ever written it.
+    const repo = makeRepo({ ev: { ...EVAL, results: ['rep/score.txt'] }, docs: { run: 'true', inputs: ['src/**', 'rep/**'] } });
+    assert.equal(runUnenforced(repo).status, 2);
+  });
+
+  test('a task with neither key has a stamp without "resultHash" or "result", and the input hash a stamp from before this change holds', async () => {
+    const { snapshot, buildTask, FORMAT } = await lib();
+    const repo = makeRepo({ t: PASS });
+    assert.equal(runUnenforced(repo).status, 0);
+    const s = stampOf(repo, 't');
+    assert.ok(!Object.hasOwn(s, 'resultHash') && !Object.hasOwn(s, 'results') && !Object.hasOwn(s, 'result'), JSON.stringify(s));
+    // The hash as the script before this change worked it out, with `result: null` in the definition.
+    const sha = (d) => createHash('sha256').update(d).digest('hex');
+    const definition = { run: PASS.run, inputs: PASS.inputs, covered: [], scratch: [], env: [], tools: [], result: null, outputs: [] };
+    const files = { 'src/a.txt': sha('a\n'), 'src/b.txt': sha('b\n'), 'stamp.config.json': undefined };
+    delete files['stamp.config.json'];
+    const old = sha(JSON.stringify({ format: FORMAT, definition, files, env: {}, tools: {} }));
+    assert.equal(snapshot(repo, buildTask('t', PASS)).inputHash, old);
+    assert.equal(s.inputHash, old);
+  });
+
+  test('changing a file "results" match leaves the input hash as it was, and "results" is part of it', async () => {
+    const { snapshot, buildTask } = await lib();
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
+    const t = buildTask('t', { ...EVAL, inputs: ['src/**', 'rep/**'] });
+    const was = snapshot(repo, t);
+    write(repo, 'rep/score.txt', '2\n');
+    const now = snapshot(repo, t);
+    assert.equal(now.inputHash, was.inputHash);
+    assert.notEqual(now.resultHash, was.resultHash);
+    assert.deepEqual(Object.keys(now.results), ['rep/score.txt']);
+    assert.notEqual(snapshot(repo, buildTask('t', { ...EVAL, results: ['rep/score.txt'] })).inputHash, was.inputHash);
+  });
+
+  test('a plain run that ends STAMPED leaves each results file as it was, keeps the task\'s files in the git folder, prints where, and check passes', () => {
+    const repo = makeRepo({ t: { ...EVAL, run: 'mkdir -p rep && echo new > rep/a.txt && echo new > rep/b.txt' } }, { 'rep/a.txt': 'old\n' });
+    write(repo, 'rep/a.txt', 'edited, not committed\n');
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t\s+\(2 files, 2 results/);
+    assert.equal(body(repo, 'rep/a.txt'), 'edited, not committed\n');
+    assert.ok(!existsSync(join(repo, 'rep/b.txt')), 'a file that was not there before the run is gone');
+    assert.equal(readFileSync(kept(repo, 't', 'rep/a.txt'), 'utf-8'), 'new\n');
+    assert.equal(readFileSync(kept(repo, 't', 'rep/b.txt'), 'utf-8'), 'new\n');
+    assert.ok(r.out.includes(join(localStore(repo), 'results', 't')), r.out);
+    const s = stampOf(repo, 't');
+    assert.match(s.resultHash, /^[0-9a-f]{64}$/);
+    assert.deepEqual(Object.keys(s.results).sort(), ['rep/a.txt', 'rep/b.txt']);
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 0, c.out);
+    assert.doesNotMatch(c.out, /ALTERED/);
+  });
+
+  test('a task that passes and writes none of its results gets no stamp, and the files from before the run are back', () => {
+    const repo = makeRepo({ t: { ...EVAL, run: 'true' } }, { 'rep/score.txt': 'old\n' });
+    write(repo, 'rep/score.txt', 'an earlier run\n');
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /NO RESULT t\b.*"results"/);
+    assert.ok(!hasStamp(repo, 't'));
+    assert.equal(body(repo, 'rep/score.txt'), 'an earlier run\n');
+  });
+
+  test('a plain run where the task fails puts back the files from before the run', () => {
+    const repo = makeRepo({ t: { ...EVAL, run: 'mkdir -p rep && echo new > rep/score.txt && echo new > rep/x.txt && exit 3' } }, { 'rep/score.txt': 'old\n' });
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.equal(body(repo, 'rep/score.txt'), 'old\n');
+    assert.ok(!existsSync(join(repo, 'rep/x.txt')));
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+  });
+
+  test('a plain run killed while the task runs leaves the copies, and the next check or run puts them back first', () => {
+    const kill = { ...EVAL, run: 'mkdir -p rep && echo new > rep/score.txt && kill -9 $PPID' };
+    for (const next of [['check'], ['run', 'u']]) {
+      const repo = makeRepo({ t: kill, u: PASS }, { 'rep/score.txt': 'old\n' });
+      write(repo, 'rep/score.txt', 'uncommitted\n');
+      runUnenforced(repo, ['t']);
+      assert.equal(body(repo, 'rep/score.txt'), 'new\n', 'the run was killed with the task\'s bytes in the tree');
+      stamp(repo, next, { STAMP_LANDLOCK_MAX_ABI: '1' });
+      assert.equal(body(repo, 'rep/score.txt'), 'uncommitted\n', `${next.join(' ')} puts back what was there`);
+      assert.ok(!existsSync(join(localStore(repo), 'before', 't')), 'the copies are gone once back');
+    }
+  });
+
+  test('run --write stamps a task whose results differ from the last commit, and the files stay in the tree', { skip }, () => {
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': 'committed\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t/);
+    const s = committedOf(repo, 't');
+    assert.ok(!Object.hasOwn(s, 'result'));
+    assert.match(s.resultHash, /^[0-9a-f]{64}$/);
+    const now = body(repo, 'rep/score.txt');
+    assert.notEqual(now, 'committed\n');
+    assert.equal(s.results['rep/score.txt'], createHash('sha256').update(now).digest('hex').slice(0, 12));
+    assert.equal(stamp(repo, ['check']).status, 0);
+    assert.ok(!existsSync(join(localStore(repo), 'before', 't')), 'the copies are dropped');
+  });
+
+  test('run --write still ends DIFFERS and exits 1 where an output of the same task differs from the last commit', { skip }, () => {
+    const repo = makeRepo({ t: { ...EVAL, run: `${EVAL.run} && mkdir -p out && echo built > out/o.txt`, outputs: ['out/**'] } }, { 'rep/score.txt': 'committed\n', 'out/o.txt': 'old\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /DIFFERS\s+t/);
+    assert.ok(!hasCommitted(repo, 't'));
+    assert.equal(body(repo, 'rep/score.txt'), 'committed\n', 'a run that ends DIFFERS puts the results back');
+  });
+
+  test('run --write where the task fails leaves each results file as it was', { skip }, () => {
+    const repo = makeRepo({ t: { ...EVAL, run: `${EVAL.run} && exit 1` } }, { 'rep/score.txt': 'committed\n' });
+    write(repo, 'rep/score.txt', 'edited\n');
+    assert.equal(stamp(repo, ['run', '--write']).status, 1);
+    assert.equal(body(repo, 'rep/score.txt'), 'edited\n');
+  });
+
+  test('check prints ALTERED where a results file is edited after run --write, and run --write then runs the task', { skip }, () => {
+    const repo = makeRepo({ t: EVAL });
+    assert.equal(stamp(repo, ['run', '--write']).status, 0);
+    write(repo, 'rep/score.txt', 'edited by hand\n');
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 1, c.out);
+    assert.match(c.out, /ALTERED\s+t/);
+    assert.match(c.out, /results \(1\):\s+changed\s+rep\/score\.txt/);
+    const again = stamp(repo, ['run', '--write']);
+    assert.match(again.out, /RUN\s+t/);
+    assert.equal(stamp(repo, ['check']).status, 0);
+  });
+
+  test('run --write after a plain run copies the stamp and puts the task\'s files from the git folder in the tree', { skip }, () => {
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': 'committed\n' });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    const ran = readFileSync(kept(repo, 't', 'rep/score.txt'), 'utf-8');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /COPIED\s+t/);
+    assert.equal(body(repo, 'rep/score.txt'), ran);
+    const c = stamp(repo, ['check']);
+    assert.equal(c.status, 0, c.out);
+    assert.match(c.out, /^fresh\s+t/m);
+  });
+
+  test('audit passes where a rerun writes different results, prints the path, and leaves the tree as it found it', { skip }, () => {
+    const repo = makeRepo({ t: EVAL });
+    assert.equal(stamp(repo, ['run', '--write']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamps');
+    const r = stamp(repo, ['audit']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /agree\s+t/);
+    assert.match(r.out, /results that differ from the stamped ones \(1\):\s+changed\s+rep\/score\.txt/);
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+  });
+
+  test('audit still fails where an output differs, and puts the results back', { skip }, () => {
+    const t = { ...EVAL, run: `${EVAL.run} && mkdir -p out && echo "\${X:-a}" > out/o.txt`, outputs: ['out/**'] };
+    const repo = makeRepo({ t }, { 'out/o.txt': 'a\n' });
+    assert.equal(stamp(repo, ['run', '--write']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'stamps');
+    const r = stamp(repo, ['audit'], { X: 'b' });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /DISAGREE t: the rerun wrote outputs/);
+    assert.equal(git(repo, 'status', '--porcelain'), 'M out/o.txt', 'the outputs stay, so git diff shows how, and the results are back');
+  });
+
+  test('outputs --results prints the paths the "results" of the tasks fresh in .stamps match', () => {
+    const repo = makeRepo({ t: EVAL, u: { ...EVAL, results: ['other/**'], run: 'mkdir -p other && echo 1 > other/x' } }, { 'rep/score.txt': '1\n', 'other/x': '1\n' });
+    runUnenforced(repo);
+    // Put the kept files in the tree and the stamp in .stamps, as run --write leaves them.
+    write(repo, 'rep/score.txt', readFileSync(kept(repo, 't', 'rep/score.txt'), 'utf-8'));
+    commitStamp(repo, 't');
+    const r = stamp(repo, ['outputs', '--results']);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.out, 'rep/score.txt\n');
+    assert.equal(stamp(repo, ['outputs']).out, '', 'outputs alone prints the "outputs" paths');
+  });
+});
+
+describe('the example workflow: the commit step and results', () => {
+  test('commits the results of a task fresh in .stamps with .stamps, and not those of a task that is not', () => {
+    const origin = makeRepo({ t: EVAL, u: { ...EVAL, results: ['other/**'], run: 'false' } }, { 'rep/score.txt': '1\n', 'other/x': '1\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    write(work, 'rep/score.txt', readFileSync(kept(work, 't', 'rep/score.txt'), 'utf-8'));
+    commitStamp(work, 't');
+    write(work, 'other/x', 'not stamped\n');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(git(origin, 'show', '--name-only', '--format=', 'main').split('\n').sort(), ['.stamps/t.json', 'rep/score.txt']);
+    assert.equal(git(origin, 'show', 'main:rep/score.txt'), body(work, 'rep/score.txt').trim());
+  });
+
+  test('a config with no results commits .stamps alone, as before', () => {
+    const origin = makeRepo({ t: PASS });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    config(work, { t: PASS });
+    runUnenforced(work);
+    commitStamp(work, 't');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+});

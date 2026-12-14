@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { temps, tempDir, git, write, makeRepo, stamp, stampOf, hasStamp, makeLinkedRepo, LINKED, refusedReads, enforceNeeds, committedOf } from './stamp.helpers.mjs';
 
 // stamp.mjs: tasks run with the kernel enforcing their globs, end to end, second half:
-// scratch, .git and .stamps, folders a task may not remove, the result file, and folders
+// scratch, .git and .stamps, folders a task may not remove, a results file, and folders
 // above the repo. The cases skip where this machine cannot enforce. stamp.helpers.mjs holds
 // what the files share.
 
@@ -147,38 +147,39 @@ describe('stamp.mjs: a task may empty a scratch or output folder, and may not re
   });
 });
 
-describe('stamp.mjs: the result file', () => {
-  const MSG = /^t: the task tried to remove or replace result\.json, which its "result" names\. .* Put the file in a folder the task owns, as "result": "out\/result\.json" with "scratch": \["out\/\*\*"\]\.$/m;
+describe('stamp.mjs: a results file', () => {
+  const MSG = /^t: the task tried to remove or replace result\.json, which its "results" names\. .* Put the file in a folder the task owns, as "results": \["out\/\*\*"\] in place of "results": \["out\/result\.json"\]\.$/m;
 
-  test('a result left by an earlier run is not copied into the stamp where the task no longer writes one', { skip }, () => {
-    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], result: 'result.json' } }, { '.gitignore': 'result.json\n' });
+  test('a results file left by an earlier run gets no stamp where the task no longer writes one, and is back after', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt', inputs: ['src/**'], results: ['result.json'] } });
     write(repo, 'result.json', '{"old": true}\n');
     const r = stamp(repo, ['run']);
-    assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 't').result, null);
-    assert.match(r.out, /note: t names "result\.json" as its "result", and the run did not write it/);
+    assert.equal(r.status, 1, r.out);
+    assert.ok(!hasStamp(repo, 't'));
+    assert.match(r.out, /NO RESULT t\b/);
+    assert.equal(readFileSync(join(repo, 'result.json'), 'utf-8'), '{"old": true}\n');
   });
 
-  test('a task that removes its result gets the line that says so, and the fix', { skip }, () => {
-    const repo = makeRepo({ t: { run: 'cat src/a.txt && rm result.json', inputs: ['src/**'], result: 'result.json' } }, { '.gitignore': 'result.json\n' });
+  test('a task that removes its results file gets the line that says so, and the fix', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt && rm result.json', inputs: ['src/**'], results: ['result.json'] } });
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, MSG);
   });
 
-  test('a task that renames a temporary file over its result gets the line that says so', { skip }, () => {
-    const repo = makeRepo({ t: { run: 'f=$(mktemp) && echo 1 > "$f" && mv -f "$f" result.json; cat src/a.txt', inputs: ['src/**'], result: 'result.json' } }, { '.gitignore': 'result.json\n' });
+  test('a task that renames a temporary file over its results file gets the line that says so', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'f=$(mktemp) && echo 1 > "$f" && mv -f "$f" result.json; cat src/a.txt', inputs: ['src/**'], results: ['result.json'] } });
     const r = stamp(repo, ['run']);
     assert.match(r.out, MSG);
-    assert.ok(!hasStamp(repo, 't') || stampOf(repo, 't').result === null, r.out);
+    assert.ok(!hasStamp(repo, 't'), r.out);
   });
 
-  test('the same task with its result under a scratch folder works', { skip }, () => {
+  test('the same task with "results" naming the folder works', { skip }, () => {
     const run = 'f=$(mktemp -p out) && echo 1 > "$f" && mv -f "$f" out/result.json && cat src/a.txt';
-    const repo = makeRepo({ t: { run, inputs: ['src/**'], result: 'out/result.json', scratch: ['out/**'] } }, { '.gitignore': 'out/\n' });
+    const repo = makeRepo({ t: { run, inputs: ['src/**'], results: ['out/**'] } });
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 't').result, 1);
+    assert.deepEqual(Object.keys(stampOf(repo, 't').results), ['out/result.json']);
   });
 });
 

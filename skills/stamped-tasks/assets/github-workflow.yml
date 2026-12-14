@@ -2,7 +2,8 @@
 #
 # Four jobs:
 #   stamp  pull requests and manual runs: run stale tasks with the kernel
-#          enforcing their globs, and commit the stamps to the same branch.
+#          enforcing their globs, and commit the stamps, with the files a
+#          task's `results` match, to the same branch.
 #          A task whose outputs differ from the commit ends DIFFERS and gets
 #          no stamp: its author commits what the task writes.
 #   fork   pull requests from a fork: check every stamp, read-only.
@@ -117,17 +118,21 @@ jobs:
       # stamps: give it a timeout-minutes long enough for its stale tasks.
       - name: Commit stamps
         if: ${{ !cancelled() }}
-        # The stamps alone: run --write stamps a task only where its outputs
-        # are the files the last commit holds.
+        # The stamps, and the files the "results" of the tasks fresh in .stamps
+        # match, which differ on each run. Not the outputs: run --write stamps
+        # a task only where its outputs are the files the last commit holds.
+        env:
+          STAMP_KEY: ${{ secrets.STAMP_KEY }}
         run: |
           [ -d .stamps ] || exit 0
-          git add -A -- .stamps
-          if git diff --cached --quiet -- .stamps; then
+          mapfile -d '' results < <(node "$STAMP" outputs --results --nul)
+          git add -A -- .stamps "${results[@]}"
+          if git diff --cached --quiet -- .stamps "${results[@]}"; then
             echo "No stamp changed."
             exit 0
           fi
           git -c user.name=stamp-bot -c user.email=stamp-bot@users.noreply.github.com \
-            commit -q -m "stamp: update stamps" -- .stamps
+            commit -q -m "stamp: update stamps" -- .stamps "${results[@]}"
           git push -q
       - name: Report the run's status
         env:

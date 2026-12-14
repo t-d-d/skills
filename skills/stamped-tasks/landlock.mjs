@@ -89,8 +89,8 @@ const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirect
 
 /**
  * The policy landlock.py applies for `task` in the repo at `root`. `task` holds the globs as
- * the config writes them, with a leading ./ taken off, and `result`, a path or null. A
- * "scratch" or "outputs" entry is `P/**`, `P/` or a path with no wildcard, as buildTask
+ * the config writes them, with a leading ./ taken off. A "scratch", "outputs" or "results"
+ * entry is `P/**`, `P/` or a path with no wildcard, as buildTask
  * checks. Makes each such folder P, so it can be granted whole.
  *
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
@@ -104,12 +104,12 @@ export function buildPolicy(root0, task, { report }) {
   const root = fs.realpathSync(root0);
   const inputs = task.inputs ?? [];
   const covered = task.covered ?? [];
-  const writable = [...(task.scratch ?? []), ...(task.outputs ?? [])];
+  const writable = [...(task.scratch ?? []), ...(task.outputs ?? []), ...(task.results ?? [])];
   const isDeclared = matcher(inputs);
   const isCovered = matcher(covered);
   // The files named with no wildcard. Under a folder P/** names, the folder's rule writes them.
   const named = new Set(writable.filter((g) => !g.endsWith('/') && !/[*?]/.test(g)));
-  const isWritable = (f) => named.has(f) || f === task.result;
+  const isWritable = (f) => named.has(f);
 
   // A folder rule lands on the folder a path names, so none goes through a link in the repo,
   // where it would grant the link's target.
@@ -129,11 +129,10 @@ export function buildPolicy(root0, task, { report }) {
     fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
     writableDirs.push(p);
   }
-  // A covered folder whose one rule only reads, but where a writable glob or the result may name
-  // a file. Its files are walked for those.
+  // A covered folder whose one rule only reads, but where a writable glob may name a file. Its
+  // files are walked for those.
   const prefix = (g) => g.slice(0, g.search(/[*?[]|$/));
-  const mayWrite = (d) => d === task.result || (task.result ?? '').startsWith(`${d}/`)
-    || writable.some((g) => prefix(g).startsWith(`${d}/`) || `${d}/`.startsWith(prefix(g)));
+  const mayWrite = (d) => writable.some((g) => prefix(g).startsWith(`${d}/`) || `${d}/`.startsWith(prefix(g)));
   const readDirs = coveredDirs.filter((d) => !mayWrite(d));
   const writeInRead = coveredDirs.filter(mayWrite);
 

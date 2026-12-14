@@ -31,7 +31,7 @@ const TASK = {
   covered: ['node_modules/**'],
   scratch: ['scratch/**'],
   outputs: [],
-  result: 'res.json',
+  results: ['res.json'],
 };
 
 /** The toy repo, committed, by its real path. */
@@ -222,7 +222,7 @@ allowed('git rev-parse', () => 'git rev-parse HEAD', (repo, r) => assert.match(r
 allowed('node starts', () => 'node -e 0');
 allowed('a write in scratch', () => 'echo NEW > scratch/new', (repo) => assert.equal(body(repo, 'scratch/new'), 'NEW\n'));
 allowed('a rename within scratch', () => 'mv scratch/keep scratch/moved', (repo) => assert.equal(body(repo, 'scratch/moved'), 'keep\n'));
-allowed('a rewrite of the result in place', () => 'echo \'{"new":1}\' > res.json', (repo) => assert.equal(body(repo, 'res.json'), '{"new":1}\n'));
+allowed('a rewrite of a results file in place', () => 'echo \'{"new":1}\' > res.json', (repo) => assert.equal(body(repo, 'res.json'), '{"new":1}\n'));
 allowed('reading a file beside the repo', () => {
   const side = beside();
   writeFileSync(join(side, 'f'), 'BESIDE-MARKER\n');
@@ -370,10 +370,10 @@ test('buildPolicy: linked leaves out a file a pattern ignores, and a folder that
   assert.deepEqual(linked, []);
 });
 
-test('buildPolicy: a result under a covered folder gets a write rule', () => {
+test('buildPolicy: a results file under a covered folder gets a write rule', () => {
   const repo = toyRepo();
   write(repo, 'node_modules/res.json', '{}\n');
-  const policy = buildPolicy(repo, { ...TASK, result: 'node_modules/res.json' }, { report: '/nowhere' });
+  const policy = buildPolicy(repo, { ...TASK, results: ['node_modules/res.json'] }, { report: '/nowhere' });
   assert.deepEqual(policy.rules.find((r) => r.path === 'node_modules/res.json')?.rights, ['ALL_FILE']);
   assert.ok(policy.rules.some((r) => r.path === 'node_modules'), 'the covered folder keeps its one rule');
 });

@@ -13,8 +13,11 @@
 //                                  (Landlock, with strace to read what it refused), and
 //                                  write stamps. A task that read a file its globs do not
 //                                  declare gets none, and so does one that changed what was
-//                                  there before it ran, outside its "scratch", its "outputs"
-//                                  and its "result". Scratch is emptied before the task runs.
+//                                  there before it ran, outside its "scratch", "outputs" and
+//                                  "results". Scratch is emptied before the task runs, and
+//                                  its results are set aside. Only a stamped run --write
+//                                  leaves the results the task wrote in the tree.
+//                                  A task that reads another task's results exits 2.
 //                                  A task listed before one whose "outputs" it reads exits 2.
 //                                  A plain run remembers each stamp on this machine, in the
 //                                  repo's git folder, and leaves .stamps as it is. Where it
@@ -35,11 +38,14 @@
 //                                  if a stamp says pass and the rerun fails, or the rerun
 //                                  writes an output that differs from the stamped one, or a
 //                                  task's stamp there is not fresh and enforced, so it could
-//                                  not be audited. A result that differs from the stamped one
-//                                  is printed and does not fail.
+//                                  not be audited. A results file that differs from the
+//                                  stamped one is printed and does not fail, and the results
+//                                  are put back after.
 //   list                           Show each task's state.
-//   outputs [task...] [--nul]      Print each path the "outputs" of the tasks fresh in .stamps
-//                                  match, one a line.
+//   outputs [task...] [--nul] [--results]
+//                                  Print each path the "outputs" of the tasks fresh in .stamps
+//                                  match, one a line, or with --results each path their
+//                                  "results" match.
 //
 // Config: stamp.config.json at the repo root. Stamps: .stamps/<task>.json, committed, and
 // <git-dir>/stamps/<task>.json, which each clone and worktree keeps for itself.
@@ -132,8 +138,20 @@ export function matcher(patterns = []) {
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // The keys a task may have. Any other is refused, so a misspelt one is not ignored.
-const TASK_KEYS = ['run', 'inputs', 'covered', 'scratch', 'outputs', 'env', 'tools', 'result'];
-const GLOB_KEYS = ['inputs', 'covered', 'scratch', 'outputs'];
+const TASK_KEYS = ['run', 'inputs', 'covered', 'scratch', 'outputs', 'results', 'env', 'tools'];
+const GLOB_KEYS = ['inputs', 'covered', 'scratch', 'outputs', 'results'];
+// The keys a task writes to: each entry is P/** or a file named with no wildcard.
+const WRITE_KEYS = ['scratch', 'outputs', 'results'];
+
+/** Whether two P/** or wildcard-free entries can match one path. */
+const overlap = (a, b) => {
+  const folder = (g) => (g.endsWith('/**') ? g.slice(0, -3) : null);
+  const [fa, fb] = [folder(a), folder(b)];
+  if (fa !== null && fb !== null) return fa === fb || fa.startsWith(`${fb}/`) || fb.startsWith(`${fa}/`);
+  if (fa !== null) return b.startsWith(`${fa}/`);
+  if (fb !== null) return a.startsWith(`${fb}/`);
+  return a === b;
+};
 
 /**
  * A task as the rest of the script reads it, from its config as written, or exit 2 naming the
@@ -156,54 +174,61 @@ export function buildTask(name, t) {
   for (const key of ['ci', 'local']) {
     if (Object.hasOwn(t, key)) die(`task "${name}": the "${key}" key is gone, so delete it. A stamp no longer says who wrote it, and CI reruns a task whose inputs changed`);
   }
+  if (Object.hasOwn(t, 'result')) {
+    die(`task "${name}": the "result" key is gone. Name the file in "results", a list, as "results": [${JSON.stringify(typeof t.result === 'string' ? t.result : 'out/result.json')}], commit it, and take it out of .gitignore`);
+  }
   for (const key of Object.keys(t)) {
     if (!TASK_KEYS.includes(key)) die(`task "${name}": "${key}" is not a key a task takes. It takes ${TASK_KEYS.map((k) => `"${k}"`).join(', ')}`);
   }
   if (typeof t.run !== 'string') die(`task "${name}" needs a "run" command`);
   if (!Array.isArray(t.inputs) || t.inputs.length === 0) die(`task "${name}" needs "inputs" globs`);
-  for (const key of ['inputs', 'covered', 'scratch', 'env', 'tools', 'outputs']) {
+  for (const key of ['inputs', 'covered', 'scratch', 'env', 'tools', 'outputs', 'results']) {
     const v = t[key];
     if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) {
       die(`task "${name}": "${key}" must be a list of strings`);
     }
   }
-  if (t.result !== undefined && typeof t.result !== 'string') die(`task "${name}": "result" must be a path`);
-  // An empty "result" names no file, as it did before the check below. A trailing slash comes
-  // off, as the file the task writes has none.
-  const result = t.result ? path.posix.normalize(t.result).replace(/(.)\/+$/, '$1') : null;
-  if (result !== null && (path.posix.isAbsolute(result) || result === '.' || result === '..' || result.startsWith('../') || ALWAYS_IGNORED(result))) {
-    die(`task "${name}": "result" must be a path to a file in the repo, outside .git and .stamps, not ${JSON.stringify(t.result)}`);
-  }
   const globs = Object.fromEntries(GLOB_KEYS.map((key) => [key, (t[key] ?? []).map((g) => g.replace(/^(!?)(?:\.\/)+/, '$1'))]));
-  for (const key of ['scratch', 'outputs']) {
+  for (const key of WRITE_KEYS) {
     // The kernel grants a folder whole or not at all, so an entry names one as P/**, or a file.
     const odd = globs[key].findIndex((g) => g.startsWith('!') || (hasWildcard(g) && !(g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))));
-    if (odd !== -1) die(`task "${name}": "${key}" entry ${JSON.stringify(t[key][odd])}: scratch and outputs name a whole folder as P/** or a file by its name, since the kernel grants a folder whole or not at all`);
+    if (odd !== -1) die(`task "${name}": "${key}" entry ${JSON.stringify(t[key][odd])}: scratch, outputs and results name a whole folder as P/** or a file by its name, since the kernel grants a folder whole or not at all`);
     // An enforced task may not write under .git or .stamps, so no glob may say it does.
     const bad = globs[key].find((g) => ALWAYS_IGNORED(g.slice(0, g.search(/[*?]|$/)).replace(/\/+$/, '')));
     if (bad !== undefined) die(`task "${name}": "${key}" may not name a path under .git or .stamps, as ${JSON.stringify(bad)} does`);
   }
+  // A file is a build's output, the same on every machine, or one run's result, and not both.
+  const norm = (g) => (g.endsWith('/') ? `${g}**` : g);
+  for (const o of globs.outputs) {
+    const r = globs.results.find((x) => overlap(norm(o), norm(x)));
+    if (r !== undefined) die(`task "${name}": its "outputs" entry ${JSON.stringify(o)} and its "results" entry ${JSON.stringify(r)} can match one path. A file is an output or a result, not both`);
+  }
+  const definition = {
+    run: t.run,
+    inputs: t.inputs,
+    covered: t.covered ?? [],
+    scratch: t.scratch ?? [],
+    env: t.env ?? [],
+    tools: t.tools ?? [],
+    // The "result" key is gone. Its default stays in the hash, so a stamp written before it went
+    // stays fresh.
+    result: null,
+    outputs: t.outputs ?? [],
+  };
+  // Only a task that has results hashes them, for the same reason.
+  if (globs.results.length) definition.results = t.results;
   return {
     name,
     run: t.run,
     ...globs,
     env: t.env ?? [],
     tools: t.tools ?? [],
-    result,
     isInput: matcher(globs.inputs),
     isCovered: matcher(globs.covered),
     isScratch: matcher(globs.scratch),
     isOutput: matcher(globs.outputs),
-    definition: {
-      run: t.run,
-      inputs: t.inputs,
-      covered: t.covered ?? [],
-      scratch: t.scratch ?? [],
-      env: t.env ?? [],
-      tools: t.tools ?? [],
-      result: t.result ?? null,
-      outputs: t.outputs ?? [],
-    },
+    isResult: matcher(globs.results),
+    definition,
   };
 }
 
@@ -251,20 +276,31 @@ const repoFiles = (root) => {
 };
 
 /**
- * Exit 2 where the "outputs" of two tasks match one file git sees, naming both and the file.
- * With `order`, exit 2 too where a task's "outputs" match a file that the "inputs" of a task
- * listed before it match, since that task would read the file before it is written.
+ * Exit 2 where the "outputs" or "results" of two tasks match one file git sees, naming both and
+ * the file, and where a task's "inputs" or "covered" match a file another task's "results"
+ * match: each run of that task would make the reader stale. A file "results" names with no
+ * wildcard counts before any run has written it. With `order`, exit 2 too where a task's
+ * "outputs" match a file that the "inputs" of a task listed before it match, since that task
+ * would read the file before it is written.
  */
 function refuseClashes(tree, all, { order }) {
   const tasks = Object.entries(all);
-  const files = tree.files()
+  const named = tasks.flatMap(([, task]) => task.results.filter((g) => !hasWildcard(g) && !g.endsWith('/')));
+  const files = [...new Set([...tree.files()
     .filter((f) => !ALWAYS_IGNORED(f.path) && fs.lstatSync(f.abs, { throwIfNoEntry: false }))
-    .map((f) => f.path)
+    .map((f) => f.path), ...named])]
     .sort();
   for (const f of files) {
-    const writers = tasks.filter(([, task]) => task.isOutput(f)).map(([name]) => name);
-    if (writers.length > 1) die(`the "outputs" of ${writers[0]} and ${writers[1]} both match ${f}. A file may be the output of one task only`);
-    if (!order || writers.length === 0) continue;
+    const writers = tasks.filter(([, task]) => task.isOutput(f) || task.isResult(f)).map(([name]) => name);
+    if (writers.length > 1) die(`the "outputs" or "results" of ${writers[0]} and ${writers[1]} both match ${f}. A file may be written by one task only`);
+    if (writers.length === 0) continue;
+    const writer = all[writers[0]];
+    if (writer.isResult(f)) {
+      const reader = tasks.find(([name, task]) => name !== writers[0] && (task.isInput(f) || task.isCovered(f)));
+      if (reader) die(`${f} matches the "results" of ${writers[0]} and the "inputs" or "covered" of ${reader[0]}. A task may not read another task's results, since each run of ${writers[0]} would make ${reader[0]} stale`);
+      continue;
+    }
+    if (!order) continue;
     const at = tasks.findIndex(([name]) => name === writers[0]);
     const reader = tasks.slice(0, at).find(([, task]) => task.isInput(f));
     if (reader) die(`list ${writers[0]} before ${reader[0]} in stamp.config.json: ${f} matches the "outputs" of ${writers[0]} and the "inputs" of ${reader[0]}`);
@@ -416,16 +452,18 @@ function hashLink(abs) {
 /**
  * The task's inputs as they stand: a hash per file, each tool's output, and one hash over all
  * of it. Its outputs as they stand too: a hash per file git sees that "outputs" matches, and
- * one hash over those, null for a task that declares none. A file "outputs" matches is never
- * one of the same task's inputs, so a build does not make itself stale.
+ * one hash over those, null for a task that declares none. Its results the same way, as
+ * `results` and `resultHash`. A file "outputs" or "results" matches is never one of the same
+ * task's inputs, so a build does not make itself stale, and new scores do not either.
  */
 export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
   const files = {};
   const outputs = {};
+  const results = {};
   const recorded = (f) => tree.recorded(f);
   for (const { path: f, abs } of [...tree.files()].sort(byPath)) {
     if (ALWAYS_IGNORED(f)) continue;
-    const into = task.isOutput(f) ? outputs : task.isInput(f) ? files : null;
+    const into = task.isOutput(f) ? outputs : task.isResult(f) ? results : task.isInput(f) ? files : null;
     if (!into) continue;
     const st = fs.lstatSync(abs, { throwIfNoEntry: false });
     let hash = null;
@@ -454,7 +492,8 @@ export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
   }
   const inputHash = sha(JSON.stringify({ format: FORMAT, definition: task.definition, files, env: envHashes, tools }));
   const outputHash = task.outputs.length ? sha(JSON.stringify(outputs)) : null;
-  return { inputHash, files, tools, toolsFailed, outputs, outputHash };
+  const resultHash = task.results.length ? sha(JSON.stringify(results)) : null;
+  return { inputHash, files, tools, toolsFailed, outputs, outputHash, results, resultHash };
 }
 
 const shorten = (files) => Object.fromEntries(Object.entries(files).map(([f, h]) => [f, h.slice(0, 12)]));
@@ -602,7 +641,7 @@ export function changedSince(root, before, exempt = () => false) {
 /**
  * The places a task may change, from its scratch globs, `before`, the tree from before the
  * run, and `files`, paths that are scratch whatever the globs say, with all under them, as
- * the result file is.
+ * a file `run`'s own output goes to is.
  * `has` says whether a path is in one. A folder is in one when a glob takes everything under
  * it, so `tmp/**` takes `tmp` too and `tmp/*` does not, and when nothing it held before the
  * run is left out, as a "!" pattern leaves a path out of every glob.
@@ -700,7 +739,7 @@ export function enforcementGap(env = process.env) {
   return null;
 }
 
-// ---------- scratch and the result, before a task's command runs ----------
+// ---------- scratch, before a task's command runs ----------
 
 const hasWildcard = (g) => /[*?]/.test(g);
 // What lstat says of a path, or undefined where nothing can be there, as under a file.
@@ -813,8 +852,8 @@ function makeFolder(root, rel) {
 
 /**
  * Readies the repo for a task's command, wherever the script runs one: empties its scratch,
- * makes its "result" file empty whether or not it was there, and makes empty each file its
- * "scratch" or "outputs" names with no wildcard that is not there, so a policy can grant it.
+ * and makes empty each file its "scratch", "outputs" or "results" names with no wildcard that
+ * is not there, so a policy can grant it.
  * Gives `made`, the files it made, and `done()`, which removes each the task left empty, and
  * the folders made for them where they are empty.
  */
@@ -822,13 +861,9 @@ function prepare(root, task) {
   emptyScratch(root, task);
   const made = [];
   const folders = [];
-  const ready = (rel, empty) => {
+  const ready = (rel) => {
     const abs = path.join(root, rel);
-    const st = lstatOf(abs);
-    if (st) {
-      if (empty && st.isFile()) fs.closeSync(fs.openSync(abs, fs.constants.O_WRONLY | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW));
-      return;
-    }
+    if (lstatOf(abs)) return;
     const dirs = makeFolder(root, path.posix.dirname(rel));
     if (dirs === null) return;
     folders.push(...dirs);
@@ -837,9 +872,8 @@ function prepare(root, task) {
     fs.utimesSync(abs, 0, 0);
     made.push(rel);
   };
-  if (task.result) ready(task.result, true);
-  for (const g of [...task.scratch, ...task.outputs]) {
-    if (!g.startsWith('!') && !g.endsWith('/') && !hasWildcard(g) && !ALWAYS_IGNORED(g)) ready(g, false);
+  for (const g of [...task.scratch, ...task.outputs, ...task.results]) {
+    if (!g.startsWith('!') && !g.endsWith('/') && !hasWildcard(g) && !ALWAYS_IGNORED(g)) ready(g);
   }
   const done = () => {
     for (const rel of made) {
@@ -855,6 +889,115 @@ function prepare(root, task) {
     }
   };
   return { made, done };
+}
+
+// ---------- results, held aside while a task runs ----------
+//
+// A task's results change only when .stamps does. Before a task's command runs, each file its
+// "results" match is copied to <git-dir>/stamps/before/<task> and removed from the tree, so a
+// file the stamp then hashes is one this run wrote. After the run, `putBack` removes what the
+// task wrote and puts the copies back, or, for a run --write that ends STAMPED, `dropAside`
+// drops them and the task's files stay. A plain run that ends STAMPED first copies the task's
+// files to <git-dir>/stamps/results/<task>, beside the stamp it remembers. A run killed partway
+// leaves the copies, and the next command puts them back before it does anything else.
+
+/** The files git sees that `isResult` matches and that are there, as repoFiles gives them. */
+function resultFiles(root, isResult) {
+  return repoFiles(root).filter((f) => {
+    if (ALWAYS_IGNORED(f.path) || !isResult(f.path)) return false;
+    const st = lstatOf(f.abs);
+    return st !== undefined && !st.isDirectory();
+  });
+}
+
+/** Copies the file or link at `from` to `to`, making the folders above `to`. */
+function copyEntry(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.rmSync(to, { force: true });
+  if (fs.lstatSync(from).isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
+  else fs.copyFileSync(from, to);
+}
+
+/** Each file and link under `dir`, as a path relative to it. */
+function entriesUnder(dir, rel = '') {
+  let ents;
+  try {
+    ents = fs.readdirSync(path.join(dir, rel), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return ents.flatMap((e) => {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    return e.isDirectory() ? entriesUnder(dir, r) : [r];
+  });
+}
+
+/** Where a task's results are held in the local store: the copies, and the task's own files a plain run kept. */
+export const heldDirs = (store, name) => ({
+  before: path.join(store, 'before', name),
+  making: path.join(store, 'making', name),
+  kept: path.join(store, 'results', name),
+});
+
+/**
+ * Copies each file a task's "results" match to the folder `before` that heldDirs names, then
+ * removes it from the tree. The copies are made under `making` and renamed into place, so a
+ * run killed while copying leaves the tree whole and no partial set of copies.
+ */
+export function setAside(root, store, name, task) {
+  const { before, making } = heldDirs(store, name);
+  fs.rmSync(making, { recursive: true, force: true });
+  fs.mkdirSync(path.join(making, 'files'), { recursive: true });
+  const found = resultFiles(root, task.isResult);
+  for (const f of found) copyEntry(f.abs, path.join(making, 'files', f.path));
+  fs.writeFileSync(path.join(making, 'results.json'), JSON.stringify(task.results));
+  fs.mkdirSync(path.dirname(before), { recursive: true });
+  fs.renameSync(making, before);
+  for (const f of found) fs.unlinkSync(f.abs);
+}
+
+/**
+ * Removes each file in the tree that the held "results" match, puts the copies back, and drops
+ * them. The globs are the ones held with the copies, so a config changed since still gets
+ * back what was there. Each step can be done again, so a command killed here is safe too.
+ */
+export function putBack(root, store, name) {
+  const { before } = heldDirs(store, name);
+  let globs;
+  try {
+    globs = JSON.parse(fs.readFileSync(path.join(before, 'results.json'), 'utf8'));
+  } catch {
+    fs.rmSync(before, { recursive: true, force: true });
+    return;
+  }
+  for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
+  const files = path.join(before, 'files');
+  for (const rel of entriesUnder(files)) copyEntry(path.join(files, rel), path.join(root, rel));
+  fs.rmSync(before, { recursive: true, force: true });
+}
+
+/** Drops the copies setAside made, so the task's files stay in the tree. */
+export const dropAside = (store, name) => fs.rmSync(heldDirs(store, name).before, { recursive: true, force: true });
+
+/** Copies the files a task's "results" match to the folder `kept` that heldDirs names, in place of what it held. */
+export function keepResults(root, store, name, task) {
+  const { kept } = heldDirs(store, name);
+  fs.rmSync(kept, { recursive: true, force: true });
+  fs.mkdirSync(kept, { recursive: true });
+  for (const f of resultFiles(root, task.isResult)) copyEntry(f.abs, path.join(kept, f.path));
+  return kept;
+}
+
+/** Puts back the copies of every task a command killed partway left in `store`. */
+export function putBackAll(root, store) {
+  fs.rmSync(path.join(store, 'making'), { recursive: true, force: true });
+  let names;
+  try {
+    names = fs.readdirSync(path.join(store, 'before'));
+  } catch {
+    return;
+  }
+  for (const name of names) putBack(root, store, name);
 }
 
 // ---------- what run does, and what check and list say ----------
@@ -910,7 +1053,7 @@ export function verdict(st) {
 // runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
 // the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
 // UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from the last commit),
-// NO OUTPUT, else STAMPED. Neither judgeRun
+// NO OUTPUT, NO RESULT, else STAMPED. Neither judgeRun
 // nor render reads a file, the process or the env.
 
 /** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
@@ -937,8 +1080,11 @@ export function judgeRefusals(name, task, policy, refusals, exists = (abs) => fs
   };
   const reads = refusals.reads.filter((f) => !above(f, readable, true));
   const left = refusals.writes.filter((f) => !above(f, writable, false));
-  const folders = [['scratch', wholeFolders(task.scratch)], ['outputs', wholeFolders(task.outputs)]];
-  const single = (f) => (f === task.result ? '"result"' : [...task.scratch, ...task.outputs].includes(f) ? `"${task.scratch.includes(f) ? 'scratch' : 'outputs'}"` : null);
+  const folders = WRITE_KEYS.map((key) => [key, wholeFolders(task[key])]);
+  const single = (f) => {
+    const key = WRITE_KEYS.find((k) => task[k].includes(f));
+    return key ? `"${key}"` : null;
+  };
   const notes = [];
   const own = left.filter((f) => ALWAYS_IGNORED(f));
   if (own.length) {
@@ -952,7 +1098,7 @@ export function judgeRefusals(name, task, policy, refusals, exists = (abs) => fs
     if (key) {
       notes.push(`${name}: the task tried to remove or rename the folder ${f}, which its "${key}" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf ${f}" to "find ${f} -mindepth 1 -delete".`);
     } else if (single(f)) {
-      notes.push(`${name}: the task tried to remove or replace ${f}, which its ${single(f)} names. An enforced task may write or empty such a file in place, and may not remove it or rename another file over it. Put the file in a folder the task owns, as "result": "out/result.json" with "scratch": ["out/**"].`);
+      notes.push(`${name}: the task tried to remove or replace ${f}, which its ${single(f)} names. An enforced task may write or empty such a file in place, and may not remove it or rename another file over it. Put the file in a folder the task owns, as "results": ["out/**"] in place of "results": ["out/result.json"].`);
     } else {
       writes.push(f);
     }
@@ -1028,9 +1174,9 @@ function execute(root, task, { enforce }) {
       // that clears the temporary folder does, leaves no record of what the kernel refused.
       if (!fs.existsSync(log)) return { ...done, unread: true };
       const refusals = readRefusals(linesOf(log), root, canRead);
-      // What the run itself may change: the result file, the run's own folder where the temp
-      // folder is in the repo, and a file in the repo that this command's own output goes to.
-      const own = task.result ? [task.result] : [];
+      // What the run itself may change: the run's own folder where the temp folder is in the
+      // repo, and a file in the repo that this command's own output goes to.
+      const own = [];
       if (inRepo) own.push(tmp.slice(root.length + 1));
       for (const fd of [1, 2]) {
         try {
@@ -1041,10 +1187,10 @@ function execute(root, task, { enforce }) {
           // closed
         }
       }
-      // A task may change its outputs as it may change its scratch. A file that only gained or
-      // lost a name was not written: under Landlock the task cannot link a repo file, so
-      // another program did it.
-      const area = scratchOf([...task.scratch, ...task.outputs], before, own);
+      // A task may change its outputs and results as it may change its scratch. A file that
+      // only gained or lost a name was not written: under Landlock the task cannot link a repo
+      // file, so another program did it.
+      const area = scratchOf([...task.scratch, ...task.outputs, ...task.results], before, own);
       const differs = changedSince(root, before, area.has).filter((d) => d.what !== 'linked');
       return { ...done, refusals, policy, differs };
     } finally {
@@ -1055,38 +1201,13 @@ function execute(root, task, { enforce }) {
   }
 }
 
-// Why the "result" a task names was not read, or null where it was, or it names none. The file
-// is made empty before the run, so one left empty is one the task did not write.
-function resultProblem(root, task) {
-  if (!task.result) return null;
-  try {
-    return fs.readFileSync(path.join(root, task.result)).length === 0 ? 'the run did not write it' : null;
-  } catch (e) {
-    return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'the run did not write it' : `it cannot be read: ${e.message}`;
-  }
-}
-function readResult(root, task) {
-  if (!task.result) return null;
-  try {
-    const text = fs.readFileSync(path.join(root, task.result), 'utf8');
-    if (text === '') return null;
-    try {
-      return JSON.parse(text);
-    } catch {
-      return text.trim().slice(0, 2000);
-    }
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Runs a task and finds the facts judgeRun reads: `unlisted` where the tree could not be read,
  * `linked` where an undeclared file git does not ignore has a second name, else `exit` and `seconds`, and then
  * `refusedToStart` where the helper would not start the task, `unread` where the task removed
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
- * task's snapshot, `differs`, `enforced`, and the "result" the run wrote as `result` and `lost`.
+ * task's snapshot, `differs` and `enforced`.
  * `run --write` adds `offCommit`, the outputs that differ from the last commit.
  */
 function gatherRun(tree, task, name, { enforce }) {
@@ -1108,8 +1229,6 @@ function gatherRun(tree, task, name, { enforce }) {
     after,
     differs: res.differs ?? [],
     enforced: enforce,
-    result: readResult(root, task),
-    lost: resultProblem(root, task),
   };
 }
 
@@ -1150,6 +1269,7 @@ export function judgeRun(facts, { name, task, today, before }) {
   if (facts.differs?.length) return out('CHANGED', { lists: [{ label: 'differs', items: facts.differs.map((d) => `${d.what.padEnd(8)} ${d.path}`) }] });
   if (facts.offCommit?.length) return out('DIFFERS', { lists: [{ label: 'outputs', items: facts.offCommit }] });
   if (after.outputHash !== null && Object.keys(after.outputs).length === 0) return out('NO OUTPUT');
+  if (after.resultHash !== null && Object.keys(after.results).length === 0) return out('NO RESULT');
   const stamp = {
     task: name,
     format: FORMAT,
@@ -1160,11 +1280,11 @@ export function judgeRun(facts, { name, task, today, before }) {
     run: task.run,
     tools: after.tools,
     definition: task.definition,
-    result: facts.result,
     files: shorten(after.files),
   };
   if (after.outputHash !== null) Object.assign(stamp, { outputHash: after.outputHash, outputs: shorten(after.outputs) });
-  return out('STAMPED', { stamp, lost: facts.lost, resultPath: task.result });
+  if (after.resultHash !== null) Object.assign(stamp, { resultHash: after.resultHash, results: shorten(after.results) });
+  return out('STAMPED', { stamp });
 }
 
 const OFF_COMMIT = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
@@ -1201,7 +1321,7 @@ export function render(r) {
     lines.push(
       `CHANGED  ${name}: what was there before the run differs after it. No stamp written.`,
       ...lists(),
-      '    An enforced task may write only under its "scratch" and "outputs" and its "result", but it can still',
+      '    An enforced task may write only under its "scratch", "outputs" and "results", but it can still',
       '    change the mode or times of a file it may read, as chmod and touch do, and another program may write',
       '    in the repo while the task runs. Leave the inputs as they are, and stop any such program.',
     );
@@ -1209,12 +1329,14 @@ export function render(r) {
     lines.push(`DIFFERS  ${name}  (no stamp written)`, `    ${OFF_COMMIT}`, ...lists());
   } else if (code === 'NO OUTPUT') {
     lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
+  } else if (code === 'NO RESULT') {
+    lines.push(`NO RESULT ${name}: the task passed, and wrote no file its "results" match that git sees. A file git ignores cannot be a result. No stamp written.`);
   } else {
     const { stamp } = r;
     const how = stamp.enforced ? 'enforced' : 'unenforced';
     const wrote = stamp.outputs === undefined ? '' : `${Object.keys(stamp.outputs).length} outputs, `;
-    lines.push(`STAMPED  ${name}  (${Object.keys(stamp.files).length} files, ${wrote}${how}, ${stamp.seconds}s)`);
-    if (r.lost) lines.push(`note: ${name} names "${r.resultPath}" as its "result", and ${r.lost}. The stamp holds null.`);
+    const found = stamp.results === undefined ? '' : `${Object.keys(stamp.results).length} results, `;
+    lines.push(`STAMPED  ${name}  (${Object.keys(stamp.files).length} files, ${wrote}${found}${how}, ${stamp.seconds}s)`);
   }
   return lines;
 }
@@ -1281,8 +1403,10 @@ function cli(root, argv) {
   const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
 
   // How a stamp stands against a snapshot: fresh | unsigned | stale | missing | unreadable |
-  // altered. An altered task's inputs match its stamp and its outputs do not: one was edited,
-  // added or removed after the run that wrote the stamp. With a key, a stamp in .stamps that
+  // altered. An altered task's inputs match its stamp and its outputs do not, or, for a stamp
+  // in .stamps, its results do not: one was edited, added or removed after the run that wrote
+  // the stamp. A plain run puts back the results that were there before it, so a local stamp
+  // is not held to them. With a key, a stamp in .stamps that
   // would be fresh and does not verify is unsigned. A local stamp is never asked for a signature.
   const judge = (read, snap, name, local) => {
     if (!read) return { state: 'missing', stamp: null };
@@ -1290,6 +1414,7 @@ function cli(root, argv) {
     const { stamp } = read;
     if (stamp.inputHash !== snap.inputHash) return { state: 'stale', stamp };
     if ((stamp.outputHash ?? null) !== snap.outputHash) return { state: 'altered', stamp };
+    if (!local && (stamp.resultHash ?? null) !== snap.resultHash) return { state: 'altered', stamp };
     return { state: !local && key && !verifyStamp(stamp, name, key) ? 'unsigned' : 'fresh', stamp };
   };
   // The state of the stamp in .stamps, with `snap`, and with `local`, the state of the stamp
@@ -1353,8 +1478,9 @@ function cli(root, argv) {
         const fix = st.stuck ? 'fix or delete it' : `fix or delete it, or have "stamp run --write ${name}" write a new one`;
         console.log(`UNREADABLE ${name}  (${unreadableLine(name, st.why)}, so ${fix})`);
       } else if (code === 'ALTERED') {
-        console.log(`ALTERED  ${name}  (an output is not the one the stamped run wrote)`);
-        printList('outputs', fileDrift(stamp.outputs, snap.outputs));
+        console.log(`ALTERED  ${name}  (an output or a result is not the one the stamped run wrote)`);
+        if ((stamp.outputHash ?? null) !== snap.outputHash) printList('outputs', fileDrift(stamp.outputs, snap.outputs));
+        if (shown === st && (stamp.resultHash ?? null) !== snap.resultHash) printList('results', fileDrift(stamp.results, snap.results));
       } else {
         console.log(`${state.toUpperCase().padEnd(8)} ${name}`);
         if (stamp) printList('drift', describeDrift(stamp, snap, task));
@@ -1398,20 +1524,39 @@ function cli(root, argv) {
       const blocked = [...failed].flatMap((other) => {
         return [...inputs].filter(byName.get(other).isOutput).sort().map((f) => [other, f]);
       });
+      const held = task.results.length > 0;
+      // The stamp a plain run remembers vouches for the results it kept in the git folder, so
+      // they go in the tree with the copied stamp. Where they are gone or differ, the task runs.
+      const placeKept = () => {
+        const { kept } = heldDirs(localStore(), name);
+        if (!fs.existsSync(kept)) return false;
+        setAside(root, localStore(), name, task);
+        for (const rel of entriesUnder(kept)) copyEntry(path.join(kept, rel), path.join(root, rel));
+        tree.drop();
+        if (snapshot(root, task, process.env, tree).resultHash === before.local.stamp.resultHash) return true;
+        putBack(root, localStore(), name);
+        tree.drop();
+        return false;
+      };
       if (p.copy && !blocked.length) {
         const off = offCommit(task);
         if (off?.length) {
           for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
           return false;
         }
-        try {
-          writeStamp(name, before.local.stamp, false);
-        } catch (e) {
-          console.log(`UNWRITABLE ${name}: its stamp could not be written to .stamps: ${e.message}`);
-          return false;
+        if (!held || placeKept()) {
+          try {
+            writeStamp(name, before.local.stamp, false);
+          } catch (e) {
+            if (held) putBack(root, localStore(), name);
+            tree.drop();
+            console.log(`UNWRITABLE ${name}: its stamp could not be written to .stamps: ${e.message}`);
+            return false;
+          }
+          if (held) dropAside(localStore(), name);
+          console.log(`COPIED   ${name}  (the stamp this machine remembers is fresh and enforced, so it is written to .stamps without a run)`);
+          return true;
         }
-        console.log(`COPIED   ${name}  (the stamp this machine remembers is fresh and enforced, so it is written to .stamps without a run)`);
-        return true;
       }
       if (write && before.state === 'unreadable') {
         console.log(`note: ${unreadableLine(name, before.why)}. ${name} runs as if it had no stamp.`);
@@ -1422,16 +1567,40 @@ function cli(root, argv) {
         return false;
       }
       let facts;
-      if (blocked.length) {
-        facts = { blocked };
-      } else {
-        const { enforce } = p.run;
-        console.log(`RUN      ${name}: ${task.run}`);
-        executed = true;
-        facts = gatherRun(tree, task, name, { enforce });
+      // Whether this run set the task's results aside, and so must put them back or drop the copies.
+      let aside = false;
+      // Puts the results that were there before the run back, where it set them aside.
+      const settle = (keep) => {
+        if (!aside) return null;
+        let kept = null;
+        if (keep && !write) kept = keepResults(root, localStore(), name, task);
+        if (keep && write) dropAside(localStore(), name);
+        else putBack(root, localStore(), name);
+        tree.drop();
         changed = undefined;
-        // run --write stamps outputs only where they are the files the last commit holds.
-        if (write && facts.after) facts.offCommit = offCommit(task);
+        return kept;
+      };
+      try {
+        if (blocked.length) {
+          facts = { blocked };
+        } else {
+          // A copy that could not be made runs the task, and only run --write copies.
+          const enforce = p.run?.enforce ?? canEnforce;
+          console.log(`RUN      ${name}: ${task.run}`);
+          executed = true;
+          if (held) {
+            setAside(root, localStore(), name, task);
+            aside = true;
+            tree.drop();
+          }
+          facts = gatherRun(tree, task, name, { enforce });
+          changed = undefined;
+          // run --write stamps outputs only where they are the files the last commit holds.
+          if (write && facts.after) facts.offCommit = offCommit(task);
+        }
+      } catch (e) {
+        settle(false);
+        throw e;
       }
       const today = new Date().toISOString().slice(0, 10);
       const result = judgeRun(facts, { name, task, today, before });
@@ -1443,12 +1612,15 @@ function cli(root, argv) {
         try {
           writeStamp(name, result.stamp, !write);
         } catch (e) {
+          settle(false);
           console.log(`UNWRITABLE ${name}: the task passed, and its stamp could not be written: ${e.message}`);
           return false;
         }
         if (!write) remembered = true;
       }
+      const kept = settle(result.code === 'STAMPED');
       for (const line of lines.slice(shown)) console.log(line);
+      if (kept) console.log(`    The results this run wrote are kept in ${kept}, and the files there before the run are back in the tree.`);
       return result.code === 'STAMPED';
     };
 
@@ -1499,24 +1671,39 @@ function cli(root, argv) {
         continue;
       }
       console.log(`AUDIT    ${name}: ${task.run}`);
-      const res = execute(root, task, { enforce: false });
-      tree.drop();
+      // The results are put back after the rerun, so the audit leaves them as it found them.
+      const held = task.results.length > 0;
+      if (held) {
+        setAside(root, localStore(), name, task);
+        tree.drop();
+      }
+      let res;
+      let rerun;
+      try {
+        res = execute(root, task, { enforce: false });
+        tree.drop();
+        if (res.exit === 0) rerun = snapshot(root, task, process.env, tree);
+      } finally {
+        if (held) {
+          putBack(root, localStore(), name);
+          tree.drop();
+        }
+      }
       if (res.exit !== 0) {
         console.log(`DISAGREE ${name}: the stamp says pass, and the rerun exited ${res.exit}.`);
         lies++;
         continue;
       }
       // The rerun's outputs stay in the working tree, so `git diff` shows how they differ.
-      const rerun = snapshot(root, task, process.env, tree);
       if (rerun.outputHash !== (stamp.outputHash ?? null)) {
         console.log(`DISAGREE ${name}: the rerun wrote outputs that differ from the stamped ones.`);
         printList('outputs', fileDrift(stamp.outputs, rerun.outputs));
         lies++;
         continue;
       }
-      const now = JSON.stringify(readResult(root, task));
-      const then = JSON.stringify(stamp.result ?? null);
-      console.log(`agree    ${name}${now !== then ? `\n    the result differs: stamped ${then}\n                        now     ${now}` : ''}`);
+      // Results differ from run to run, so a rerun's are shown and do not fail the audit.
+      console.log(`agree    ${name}`);
+      if (held) printList('results that differ from the stamped ones', fileDrift(stamp.results, rerun.results));
     }
     if (unaudited) console.log(`\n${unaudited} task(s) not audited. Each needs "stamp run --write", or the same env and tools as where it was stamped.`);
     return lies || unaudited ? 1 : 0;
@@ -1535,12 +1722,13 @@ function cli(root, argv) {
     return 0;
   };
 
-  // The paths the "outputs" of the tasks fresh in .stamps match, among the files git sees. A
-  // tracked one the run removed is printed too, so `git add -A` on the list stages the removal.
-  // A task whose stamp there is not fresh and enforced prints none: no stamp in .stamps vouches
-  // for what a failed build left.
+  // The paths the "outputs" of the tasks fresh in .stamps match, among the files git sees, or
+  // with --results the paths their "results" match. A tracked one the run removed is printed
+  // too, so `git add -A` on the list stages the removal. A task whose stamp there is not fresh
+  // and enforced prints none: no stamp in .stamps vouches for what a failed build left.
   const outputs = (tasks, flags) => {
-    const isOutput = tasks.filter(([name, task]) => verdict(stateOf(name, task)).code === 'fresh').map(([, task]) => task.isOutput);
+    const key = flags.has('--results') ? 'isResult' : 'isOutput';
+    const isOutput = tasks.filter(([name, task]) => verdict(stateOf(name, task)).code === 'fresh').map(([, task]) => task[key]);
     // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
     const paths = tree.files().filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
     const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
@@ -1560,9 +1748,12 @@ function cli(root, argv) {
       // As an enforced run does: temporary files and Python's caches outside the repo.
       fs.mkdirSync(path.join(tmp, 'tmp'));
       const env = { ...process.env, PWD: root, GIT_OPTIONAL_LOCKS: '0', TMPDIR: path.join(tmp, 'tmp'), PYTHONPYCACHEPREFIX: path.join(tmp, 'pycache') };
-      const prep = prepare(root, task);
+      const held = task.results.length > 0;
+      if (held) setAside(root, localStore(), name, task);
+      let prep;
       let r;
       try {
+        prep = prepare(root, task);
         const log = path.join(tmp, 'discover.log');
         r = spawnSync('strace', [...DISCOVER_STRACE, '-o', log, 'sh', '-c', task.run], { cwd: root, env, stdio: 'inherit' });
         tree.drop();
@@ -1571,10 +1762,11 @@ function cli(root, argv) {
           return st && !st.isDirectory();
         });
         const snap = snapshot(root, task, process.env, tree);
-        const isDeclared = (f) => task.isInput(f) || task.isCovered(f) || task.isScratch(f) || task.isOutput(f) || f === task.result;
+        const isDeclared = (f) => task.isInput(f) || task.isCovered(f) || task.isScratch(f) || task.isOutput(f) || task.isResult(f);
         for (const line of printDiscovery(name, files, isDeclared, Object.keys(snap.files))) console.log(line);
       } finally {
-        prep.done();
+        prep?.done();
+        if (held) putBack(root, localStore(), name);
       }
       return r.status ?? 1;
     } finally {
@@ -1588,13 +1780,13 @@ function cli(root, argv) {
     run: { '--force': false, '--write': false },
     audit: {},
     list: {},
-    outputs: { '--nul': false },
+    outputs: { '--nul': false, '--results': false },
     discover: {},
   };
   const [cmd, ...rest] = argv;
   const commands = { check, run, audit, list, outputs, discover };
   if (!Object.hasOwn(commands, cmd)) {
-    console.error('usage: stamp.mjs <check|run|audit|list|outputs|discover> [task...] [--force] [--write] [--nul]');
+    console.error('usage: stamp.mjs <check|run|audit|list|outputs|discover> [task...] [--force] [--write] [--nul] [--results]');
     return 2;
   }
   const flags = new Map();
@@ -1608,6 +1800,8 @@ function cli(root, argv) {
     if (!takesValue && eq >= 0) die(`${flag} takes no value`);
     flags.set(flag, takesValue ? a.slice(eq + 1) : true);
   }
+  // A command killed while a task ran left that task's results aside. They go back first.
+  putBackAll(root, localStore());
   const names = rest.filter((a) => !a.startsWith('--'));
   if (cmd === 'discover' && names.length !== 1) die('discover takes exactly one task name, and no flag');
   const all = loadTasks(root);

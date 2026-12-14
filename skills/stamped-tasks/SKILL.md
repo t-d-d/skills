@@ -13,9 +13,9 @@ A task is a slow check, or a build whose outputs the repo commits. Its passing r
 
 Everything rests on two checks. The script `stamp.mjs`, beside this file, implements both. § Running it here names where this repo keeps it.
 
-1. **Freshness** (`check`, runs every time, takes milliseconds to seconds). Hash the files matched by the task's globs, plus its command, pinned tool versions and named env vars. Compare with the hash in the stamp. A mismatch means the recorded result no longer describes this tree. For a build, hash its committed outputs too, and compare them with the hashes the stamp holds. A mismatch there means an output is not the one the stamped run wrote.
+1. **Freshness** (`check`, runs every time, takes milliseconds to seconds). Hash the files matched by the task's globs, plus its command, pinned tool versions and named env vars. Compare with the hash in the stamp. A mismatch means the recorded result no longer describes this tree. For a build, hash its committed outputs too, and compare them with the hashes the stamp holds. A mismatch there means an output is not the one the stamped run wrote. A task's `results` are compared the same way with the stamp in `.stamps`.
 
-2. **Coverage** (inside `run`, only when a task actually executes). Run the task under a Landlock ruleset built from its globs, so the kernel lets it read only the files its globs declare and write only what its `scratch`, `outputs` and `result` name. A read of a repo file the globs do not declare is refused, and the run gets no stamp, so the freshness check cannot have a blind spot the run used. This is what makes the globs trustworthy instead of hopeful.
+2. **Coverage** (inside `run`, only when a task actually executes). Run the task under a Landlock ruleset built from its globs, so the kernel lets it read only the files its globs declare and write only what its `scratch`, `outputs` and `results` name. A read of a repo file the globs do not declare is refused, and the run gets no stamp, so the freshness check cannot have a blind spot the run used. This is what makes the globs trustworthy instead of hopeful.
 
 `run` also compares the tree before and after the task, and a task that changed what was there before it ran gets no stamp. § What an enforced task may write gives the rules.
 
@@ -30,12 +30,11 @@ Coverage is re-verified on every full run, and a full run happens when the input
   "tasks": {
     "eval-summaries": {
       "run": "npm run eval:summaries",
-      "inputs": ["evals/summaries/**", "src/prompts/**", "package-lock.json", "!evals/summaries/result.json", "!evals/summaries/report/**"],
+      "inputs": ["evals/summaries/**", "src/prompts/**", "package-lock.json"],
       "covered": ["node_modules/**"],
-      "scratch": ["evals/summaries/report/**"],
+      "results": ["evals/summaries/scores.json", "evals/summaries/report/**"],
       "env": ["EVAL_MODEL"],
-      "tools": ["node --version"],
-      "result": "evals/summaries/result.json"
+      "tools": ["node --version"]
     },
     "api-client": {
       "run": "npm run generate:client",
@@ -49,19 +48,19 @@ Coverage is re-verified on every full run, and a full run happens when the input
 ```
 
 - `inputs`: globs of repo files that are hashed. `!` excludes. Only tracked or untracked-not-ignored files count, so a git-ignored file can never be an input. A file is hashed by its bytes and by its executable bit, so a `chmod -x` makes the stamp stale. Where `core.fileMode` is false, as git sets it on Windows, the bit is the one git records. A file whose name holds a newline, or is not UTF-8, is hashed as any other. A submodule is an input by its folder's name, as `"lib"`, and is hashed by the commit it is at and by what `git status` shows changed in it. One not checked out is hashed by the commit git records, and one checked out at that commit with nothing changed hashes the same. A submodule inside it counts by its commit and its status line alone. A glob such as `lib/**` matches nothing to hash in it, so name its files in `covered`, as `"covered": ["lib/**"]`.
-- Globs in `inputs`, `covered`, `scratch` and `outputs`: only `*`, `**`, `?`, a trailing `/` and a leading `!` are special, and `scratch` and `outputs` take only `P/**` and paths with no wildcard. `*` and `?` stay within one folder, `**` crosses folders, and a trailing `/` takes everything under the folder. Braces and brackets match themselves, so `src/{a,b}.js` names one file with braces in its name. `*` matches a name that starts with a dot.
+- Globs in `inputs`, `covered`, `scratch`, `outputs` and `results`: only `*`, `**`, `?`, a trailing `/` and a leading `!` are special, and `scratch`, `outputs` and `results` take only `P/**` and paths with no wildcard. `*` and `?` stay within one folder, `**` crosses folders, and a trailing `/` takes everything under the folder. Braces and brackets match themselves, so `src/{a,b}.js` names one file with braces in its name. `*` matches a name that starts with a dot.
 - `covered`: files the task may read without being hashed, because a hashed input already pins them. `node_modules/**` pinned by the lockfile is the standard case. Anything listed here without a pinning input is a hole, so say what pins it when you add one.
-- `scratch`: globs of files the task may make, rewrite, remove and rename, such as a report or a build folder. `run` empties them before the task runs, so name only what the task makes, and never a file git tracks. Each is `P/**` or a file's name, as § Naming scratch and outputs says. Keep them out of `inputs`. See § What an enforced task may write.
+- `scratch`: globs of files the task may make, rewrite, remove and rename, such as a report or a build folder. `run` empties them before the task runs, so name only what the task makes, and never a file git tracks. Each is `P/**` or a file's name, as § Naming scratch, outputs and results says. Keep them out of `inputs`. See § What an enforced task may write.
 - `env`: variable names whose values affect the result. Values are hashed, never stored.
 - `tools`: commands whose output pins a version (`node --version`, `npx playwright --version`). The hash covers what each prints on stdout and on stderr, and its exit status, so `java -version`, which prints on stderr, pins too. A tool must print the same on each call: one whose stderr holds a process id or a first-run notice ends its task `UNSTABLE`. A tool that exits non-zero or cannot be found gives its task no stamp: `run` prints `TOOL` with the task, the tool and the first line of its error, does not run the task, and exits 1. `check` reads a stamp whose tool now fails as stale, and names the tool in the drift.
-- `result`: optional file the task writes (scores, counts). It is copied into the stamp so drift shows up in the git diff. Exclude it from `inputs`. `run` makes it empty before the task runs, so a result in the stamp is always one this run wrote. The task may write it, and read it back, without naming it in `scratch`. It may write it in place only: to have the task rename a file over it, put it under a scratch folder, as `"result": "out/result.json"` with `"scratch": ["out/**"]`.
 - `outputs`: globs of the files a build writes that the repo commits. Each is `P/**` or a file's name, as `scratch` is. See § Outputs.
+- `results`: globs of the files a run writes that the repo commits and whose bytes differ from run to run, such as scores, a report or screenshots. Each is `P/**` or a file's name, as `scratch` is. See § Results.
 
-A stamp holds the input hash, whether the run was enforced (`enforced`), the date, the result, and a per-file hash manifest so `check` can say which file changed. § Where stamps live says where it is kept.
+A stamp holds the input hash, whether the run was enforced (`enforced`), the date, a per-file hash manifest so `check` can say which file changed, and the hashes of the task's outputs and results. § Where stamps live says where it is kept.
 
 ## Outputs
 
-`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So files that differ by machine, such as screenshots, cannot be `outputs`. Write them to `scratch` and have the task judge them. A task that reads another task's outputs lists them as inputs and comes after it in the config.
+`outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So files that differ by machine, such as screenshots, cannot be `outputs`. List them under `results`, or write them to `scratch` and have the task judge them. A task that reads another task's outputs lists them as inputs and comes after it in the config.
 
 - `run --write` stamps a task with `outputs` only where each file they match is the one the last commit holds: none changed, none added, none missing. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
 - A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale.
@@ -70,16 +69,31 @@ A stamp holds the input hash, whether the run was enforced (`enforced`), the dat
 - The task may write them as it may its `scratch`, and `run` never removes or moves one.
 - `stamp outputs` prints the paths the `outputs` of each task fresh in `.stamps` match, one a line, or ending in a NUL with `--nul`. A tracked output the run removed is printed too, so `git add -A` on the list stages the removal. A task not fresh there prints nothing, so a failed build's files are not committed.
 
+## Results
+
+Outputs come out the same on every machine, and results are what CI's run wrote. The stamp holds `resultHash`, a hash of the task's results alone, and the hash of each file, beside `outputHash` and `outputs`. `resultHash` contains neither `inputHash` nor `outputHash`, and neither contains it. A signature covers every field, so a signed stamp ties the three hashes to one run. What `results` gives up: `resultHash` says CI wrote the file in the run that passed, and does not say a rerun would write the same file.
+
+- A file `results` match is never one of the same task's inputs, so new scores do not make the stamp stale. Where another task's `inputs` or `covered` match it, `run` and `check` exit 2 before any task runs, and name both tasks and the file: each CI run would make the reading task stale. A file named with no wildcard counts before any run has written it.
+- A path both `outputs` and `results` of one task match exits 2, and so does a file the `outputs` or `results` of two tasks match.
+- They change only when `.stamps` does. Before the task's command, `run`, `run --write`, `discover` and `audit` copy each file `results` match to `<git-dir>/stamps/before/<task>` and remove it from the tree, so a file the stamp hashes is one this run wrote. A `run --write` that ends `STAMPED` leaves the task's files in the tree. A plain `run` that ends `STAMPED` moves them to `<git-dir>/stamps/results/<task>`, beside the stamp it remembers, puts the copies back, and prints where it kept them. Any other run, and any other outcome, removes what the task wrote and puts the copies back. What comes back is what was there before the run, uncommitted changes included, so a plain run after a local `run --write` keeps the bytes `.stamps` vouches for.
+- A run killed partway leaves the copies, and the next command puts them back before it does anything else.
+- `run --write` does not compare them with the last commit. Where it copies the stamp a plain run remembers, it puts the files that run kept in the tree, and runs the task where they are gone or differ from the stamp.
+- `check` prints `ALTERED` where one differs from the stamp in `.stamps`. It does not compare them with the stamp this machine remembers.
+- Keep them out of formatters and end-of-line rules, such as a `text` or `eol` attribute in `.gitattributes`: a rewrite makes one `ALTERED`, and CI runs the task again.
+- Keep them out of `.gitignore`. A task that passes and writes no file its `results` match that git sees gets no stamp, and `run` prints `NO RESULT`.
+- The example workflow commits them with `.stamps`. `stamp outputs --results` prints the paths the `results` of each task fresh in `.stamps` match.
+- CI commits new bytes on every input change, even where a screenshot looks the same, and two branches that both change the inputs conflict on the file. A repo that does not want CI to commit new bytes on every input change writes such files to `scratch` and has the task judge them.
+- `results` is part of the task's hash, so changing it makes the stamp stale.
+
 ## Stamping an eval
 
-An eval's verdict is stamped. Its scores are recorded, not compared. The command exits 0 only when the scores clear its pass mark, so set the mark where the eval clears it every time. It writes its scores to the `result` file, and `stamp` copies them into the stamp: the scores and the pass are one file in one commit, and a change in them shows in the diff. Do not list a report under `outputs`, since its bytes differ on each run. The model's API key reaches the task from the environment and is never listed in `env`. List there what picks the model. `audit` reruns the eval nightly and prints scores that differ from the stamped ones. Different scores alone do not fail it: a failing eval does. The audit job needs the key as the `stamp` job does.
+An eval's verdict is stamped. Its scores are recorded, not compared. The command exits 0 only when the scores clear its pass mark, so set the mark where the eval clears it every time. It writes its scores and its report to files named in `results`, and CI commits them with the stamp: the scores and the pass are in one commit, and a change in them shows in the diff. Do not list a report under `outputs`, since its bytes differ on each run. The model's API key reaches the task from the environment and is never listed in `env`. List there what picks the model. `audit` reruns the eval nightly and prints each results file whose bytes differ from the stamped ones. Different scores alone do not fail it: a failing eval does. The audit job needs the key as the `stamp` job does.
 
 ```json
 "eval-summaries": {
   "run": "npm run eval:summaries",
-  "inputs": ["evals/summaries/**", "src/prompts/**", "!evals/summaries/result.json", "!evals/summaries/report/**"],
-  "scratch": ["evals/summaries/report/**"],
-  "result": "evals/summaries/result.json",
+  "inputs": ["evals/summaries/**", "src/prompts/**"],
+  "results": ["evals/summaries/scores.json", "evals/summaries/report/**"],
   "env": ["EVAL_MODEL"]
 }
 ```
@@ -99,15 +113,16 @@ stamp discover eval-summaries            # run one task unenforced, list what it
 stamp audit                              # rerun the tasks fresh in .stamps, fail if a stamp disagrees
 stamp list
 stamp outputs --nul                      # the paths the outputs of the tasks fresh in .stamps match
+stamp outputs --results --nul            # the paths their results match
 ```
 
-`check` prints each task as `fresh`, `fresh (here)` (fresh only by the stamp this machine remembers), `UNENFORCED` (the stamp in `.stamps` is from a run that did not enforce), `UNSIGNED` (CI did not sign the stamp in `.stamps`: let CI write it), `STALE` (the inputs changed), `MISSING` (no stamp), `UNREADABLE` (the stamp in `.stamps` is not a JSON object, as one left with merge conflict markers), or `ALTERED` (the inputs match the stamp and an output does not). It lists the files under each, and the stamp's path and fault for `UNREADABLE`. `run` runs a task that is not fresh. `run --write` writes over an unreadable stamp, except where nothing can be written at its path, as with a folder there: then it names the file and says to fix or delete it. A task that passes without writing the `result` it names, or leaves one that cannot be read, gets its stamp, with a note that names the path.
+`check` prints each task as `fresh`, `fresh (here)` (fresh only by the stamp this machine remembers), `UNENFORCED` (the stamp in `.stamps` is from a run that did not enforce), `UNSIGNED` (CI did not sign the stamp in `.stamps`: let CI write it), `STALE` (the inputs changed), `MISSING` (no stamp), `UNREADABLE` (the stamp in `.stamps` is not a JSON object, as one left with merge conflict markers), or `ALTERED` (the inputs match the stamp and an output does not, or a result does not match the stamp in `.stamps`). It lists the files under each, and the stamp's path and fault for `UNREADABLE`. `run` runs a task that is not fresh. `run --write` writes over an unreadable stamp, except where nothing can be written at its path, as with a folder there: then it names the file and says to fix or delete it. A task that passes without writing a file its `results` match gets no stamp: `NO RESULT`.
 
-`discover` runs one task with no Landlock under strace and writes no stamp. It empties the task's scratch first, as `run` does, then lists the files the task read that its globs do not declare, and those they declare that it never read. It exits with the task's exit status. It takes exactly one task name and no flag, and exits 2 otherwise, or where strace is missing.
+`discover` runs one task with no Landlock under strace and writes no stamp. It empties the task's scratch and sets its results aside first, as `run` does, and puts the results back after. It lists the files the task read that its globs do not declare, and those they declare that it never read. It exits with the task's exit status. It takes exactly one task name and no flag, and exits 2 otherwise, or where strace is missing.
 
-A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools` or `outputs` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `result` that is absolute, leads out of the repo or lies under `.git` or `.stamps`, a `scratch` or `outputs` glob that names a path under `.git` or `.stamps`, or that is not `P/**` or a path with no wildcard, a `scratch` glob that matches a file git tracks, a task that is not an object, a task that still has the `untraceable` key, which is gone, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2.
+A flag the command does not take, or one missing its value, exits 2 and names it. So does a task whose `inputs`, `covered`, `scratch`, `env`, `tools`, `outputs` or `results` is not a list of strings, a task with a key not listed above, such as `output` for `outputs`, a `scratch`, `outputs` or `results` glob that names a path under `.git` or `.stamps`, or that is not `P/**` or a path with no wildcard, a `scratch` glob that matches a file git tracks, a task that is not an object, a task that still has the `untraceable` key, which is gone, and a `stamp.config.json` that is not valid JSON. A glob may start with `./`, and matches the files it would match without it. The hash reads the globs as written, so changing that spelling makes the stamp stale once. A command the script does not have prints the usage and exits 2.
 
-What is gone exits 2 and says so: the task keys `ci` and `local`, `check --require-runner` and `--require-author`, and the enforcement flags `--require-enforced`, `--no-enforce`, `--require-traced`, `--strict` and `--no-trace`. `STAMP_RUNNER` is ignored, and a stamp's `runner` field is read as if it were not there.
+What is gone exits 2 and says so: the task keys `ci` and `local`, the task key `result`, whose line names `results`, `check --require-runner` and `--require-author`, and the enforcement flags `--require-enforced`, `--no-enforce`, `--require-traced`, `--strict` and `--no-trace`. `STAMP_RUNNER` is ignored, and a stamp's `runner` field is read as if it were not there.
 
 The script carries a format version that is part of every input hash. It rises only when the hashing or coverage rules change, and then every stamp goes stale once. An update of the script that changes neither leaves stamps fresh.
 
@@ -121,24 +136,23 @@ The script carries a format version that is part of every input hash. It rises o
 
    Where the task's own tooling knows its dependency graph better than a run does, prefer that as a second source. Page tests are the main case: a dev server reads everything, so ask the bundler which modules a page imports. See `references/task-types.md`.
 
-   Then `stamp run <task>`. The kernel refuses a read the globs do not declare, and the run ends `REFUSED` with the paths. It refuses a write outside the task's `scratch`, `outputs` and `result` too: the task goes on, and `run` prints the paths under a note. Name them in `scratch`, or in `outputs` where the repo commits them, or have the task write them elsewhere. A run that ends `CHANGED` changed what was there before it ran: § What an enforced task may write says what it may do.
+   Then `stamp run <task>`. The kernel refuses a read the globs do not declare, and the run ends `REFUSED` with the paths. It refuses a write outside the task's `scratch`, `outputs` and `results` too: the task goes on, and `run` prints the paths under a note. Name them in `scratch`, or in `outputs` where the repo commits them, or have the task write them elsewhere. A run that ends `CHANGED` changed what was there before it ran: § What an enforced task may write says what it may do.
 
 3. **Commit the change.** Edit, `stamp run`, commit the code and a build's outputs. The run remembers the pass on this machine, so the pre-push `stamp check` does not run the task again. CI runs it and commits the stamp.
 
    Tasks run in the order `stamp.config.json` lists them, and tasks named on the command line run in that order too, each once. A task that reads what another writes lists those files in its `inputs` and must sit after it. Where a file in the tree that one task's `outputs` match is matched by the `inputs` of a task listed before it, `run` exits 2 before any task runs, with `list <writer> before <reader>` and the file. After each task runs, it holds the files the task made to the same rule, and stops the same way. The rule holds for the whole config, whichever tasks are named. Two tasks that read each other's outputs cannot be listed in order, so `run` refuses them. A later task that changes an earlier one's inputs through files its `outputs` do not match, such as its `scratch`, leaves that task `STALE`, and `run` exits 1. A task that got no stamp in the run may have left outputs that no stamp vouches for, so `run` does not run a task whose inputs hold one. It prints `BLOCKED` with the files, and exits 1.
 
 4. **Wire the gates.** Copy `assets/github-workflow.yml` to `.github/workflows/stamp.yml` and adjust the lines marked ADJUST. Each job runs the repo's copy of the script. `stamp.ci.test.mjs` runs the workflow's steps from `assets/github-workflow.yml`, so change a step in both files. Every job sets up the same tools and sees the same variables, because a stamp hashes its task's `tools` output and `env` values: set what a task's `env` names in the workflow's top-level `env`, and keep the setup steps alike in every job. It has four jobs:
-   - `stamp` on PRs and manual dispatch: `run --write`, then commits `.stamps` onto the same branch, then verifies with `check`. A task whose outputs differ from the branch's commit ends `DIFFERS` and fails the job: its author commits what it writes. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets an enforced run. It stamps a task with `outputs` only where the branch already holds what the task writes.
+   - `stamp` on PRs and manual dispatch: `run --write`, then commits `.stamps`, with the files the `results` of the tasks fresh there match, onto the same branch, then verifies with `check`. A task whose outputs differ from the branch's commit ends `DIFFERS` and fails the job: its author commits what it writes. Manual dispatch (`gh workflow run stamp.yml --ref my-branch`) is how someone on a Mac gets an enforced run. It stamps a task with `outputs` only where the branch already holds what the task writes.
    - `fork` on PRs from a fork, which get a read-only token and so skip `stamp`: `check`, so a stale stamp fails on the PR and not on main.
    - `gate` on pushes to main: `check`.
-   - `audit` nightly: reruns every task whose stamp in `.stamps` is fresh and enforced, and fails if a rerun fails or writes an output whose bytes differ from the stamped one. The rerun's outputs stay in the working tree, so `git diff` shows how. Where a task names a `result` file, it prints a result that differs from the stamped one, and that alone does not fail the audit. It runs the tasks unenforced. This is what catches nondeterminism and anything enforcement does not see, and it is where exploratory twins run. A task whose stamp reads anything but fresh and enforced there, such as stale, missing or `UNENFORCED`, fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
+   - `audit` nightly: reruns every task whose stamp in `.stamps` is fresh and enforced, and fails if a rerun fails or writes an output whose bytes differ from the stamped one. The rerun's outputs stay in the working tree, so `git diff` shows how. Where a task has `results`, it prints each results file whose bytes differ from the stamped ones, and that alone does not fail the audit. It puts back the results that were there before the rerun. It runs the tasks unenforced. This is what catches nondeterminism and anything enforcement does not see, and it is where exploratory twins run. A task whose stamp reads anything but fresh and enforced there, such as stale, missing or `UNENFORCED`, fails the audit, since it was not rerun. The usual cause is an `env` value or a tool set up in the `stamp` job and not in `audit`.
 
 ## What an enforced task may write
 
-An enforced task may read the files its `inputs` and `covered` globs match, and its `scratch`, `outputs` and `result`. It may write only these:
+An enforced task may read the files its `inputs` and `covered` globs match, and its `scratch`, `outputs` and `results`. It may write only these:
 
-- Files its `scratch` and `outputs` globs match. Under a folder a `P/**` glob names, it may make, rewrite, remove and rename files and folders. A file named with no wildcard it may write in place.
-- Its `result` file, in place.
+- Files its `scratch`, `outputs` and `results` globs match. Under a folder a `P/**` glob names, it may make, rewrite, remove and rename files and folders. A file named with no wildcard it may write in place.
 - Anything outside the repo, but a new entry directly in a folder above the repo.
 
 The kernel refuses any other write. A refused write alone does not stop a stamp: the task could not change the tree, so `run` prints the paths under a note and goes on. Most tasks then fail, since a program seldom goes on after a write it was refused. A refused read ends the run `REFUSED` with no stamp, whether the task passed or failed.
@@ -148,20 +162,21 @@ The kernel refuses any other write. A refused write alone does not stop a stamp:
 Before the task runs, `run` sets up what it may write:
 
 - It empties the task's scratch: it removes every file a `scratch` glob matches, links as links, and every folder under a `P/**` folder this leaves empty. `P` itself stays, or is made. So a read under scratch is a read of what this run wrote, and needs no `covered` glob. `discover`, `audit` and an unenforced run do the same, so a task behaves alike in each.
-- It makes the `result` file empty, and makes empty each missing file a `scratch` or `outputs` glob names with no wildcard. After the run it removes each it made that the task left empty.
+- It sets the task's results aside, as § Results says.
+- It makes empty each missing file a `scratch`, `outputs` or `results` glob names with no wildcard. After the run it removes each it made that the task left empty.
 - It leaves outputs alone. `run` never removes or moves a file under `outputs`, before or after a task.
 
-The kernel enforces what a task reads and writes. `run` also compares the tree after the task with the tree before it: it notes each file's inode, size, mode, times and link count before the task, and compares after it. That catches a change the kernel allows, such as a `chmod` or a `touch` of a declared input. The line is `CHANGED  <task>: what was there before the run differs after it.`, with the paths under it. A folder is held to being the same folder with the same mode and owner, since making a file in it changes its times. Another program that writes in the repo while the task runs, such as an editor or a dev server, ends the run the same way: stop it, or name what it writes in `scratch`. Scratch, outputs, the result file and the files `run`'s own output is sent to are left out of the comparison.
+The kernel enforces what a task reads and writes. `run` also compares the tree after the task with the tree before it: it notes each file's inode, size, mode, times and link count before the task, and compares after it. That catches a change the kernel allows, such as a `chmod` or a `touch` of a declared input. The line is `CHANGED  <task>: what was there before the run differs after it.`, with the paths under it. A folder is held to being the same folder with the same mode and owner, since making a file in it changes its times. Another program that writes in the repo while the task runs, such as an editor or a dev server, ends the run the same way: stop it, or name what it writes in `scratch`. Scratch, outputs, results and the files `run`'s own output is sent to are left out of the comparison.
 
 `run` does not start a task where it cannot list a folder in the repo, or look at a name in it, since what the folder holds is not known. The line is `UNLISTED <task>`, with the folders under it. Give the user that runs the task read and search access to the folder, or remove it.
 
 `run` does not start a task where an undeclared file in the repo that git does not ignore has a second name, a hard link, since the task could read it through a name outside the repo. The line is `LINKED   <task>`, with the files under it. Declare them, or remove the other name. A file the repo's git ignores can never be an input, so the check leaves it out: a task in a repo where pnpm or uv links `node_modules` or `.venv` from its store runs without naming the folder. git's listing of ignored files stops at a submodule or a nested repo, so a file only that repo's `.gitignore` ignores still counts. Name such a folder in `covered`.
 
-### Naming scratch and outputs
+### Naming scratch, outputs and results
 
 - Name a folder as `P/**`, or a file by its name. Any other glob, and any `!` pattern, exits 2: the kernel grants a folder whole or not at all. Generated files that share a folder with files you write by hand go in a folder of their own.
-- A task may empty a scratch or output folder, and may not remove it. Where it tries, `run` prints `<task>: the task tried to remove or rename the folder dist, which its "outputs" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf dist" to "find dist -mindepth 1 -delete".` So a build that clears its output folder first does it as `find dist -mindepth 1 -delete`.
-- A file a glob names with no wildcard, and the `result` file, may be written or emptied in place, and not removed, or replaced by a rename. Where the task tries, `run` names the file and says to put it in a folder the task owns. Where such a file is missing, `run` makes it empty, dated long ago so a make-style build still builds it, and removes it after where the task left it empty. A tool that will not write over a file, as one that makes it with `O_EXCL` or `ln -s` does, fails on it, and an output meant to be empty is removed. Name such a file's folder as `P/**` instead.
+- A task may empty a scratch, output or results folder, and may not remove it. Where it tries, `run` prints `<task>: the task tried to remove or rename the folder dist, which its "outputs" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf dist" to "find dist -mindepth 1 -delete".` So a build that clears its output folder first does it as `find dist -mindepth 1 -delete`.
+- A file a glob names with no wildcard may be written or emptied in place, and not removed, or replaced by a rename. Where the task tries, `run` names the file and says to put it in a folder the task owns. Where such a file is missing, `run` makes it empty, dated long ago so a make-style build still builds it, and removes it after where the task left it empty. A tool that will not write over a file, as one that makes it with `O_EXCL` or `ln -s` does, fails on it, and an output meant to be empty is removed. Name such a file's folder as `P/**` instead.
 - A task may make a folder or a file outside the repo, but not directly in a folder above the repo. Where it tries, `run` names the path. For a folder it prints the `mkdir -p` line to run before `stamp run`.
 - Name only what the task writes. Never put a source file under `scratch`: `run` would remove it. A `scratch` glob that matches a file git tracks exits 2.
 - A build that reads what it wrote last time reads its own outputs, so that file is no input. Build from the sources alone.
@@ -249,7 +264,7 @@ State these limits to the user when setting the tier up, because they decide wha
 What enforcement stops, besides an undeclared read:
 
 - A new entry directly in a folder above the repo.
-- A rename into place of a `result` or a single output outside a scratch folder.
+- A rename into place of a file a glob names with no wildcard.
 - A mount, and anything else the kernel refuses a Landlock domain, such as gaining privileges through a setuid program.
 - A task that goes on after a refusal. An enforced run may stop at the first refusal, since most programs fail where a read or a write fails. `discover` lists every undeclared read in one go.
 

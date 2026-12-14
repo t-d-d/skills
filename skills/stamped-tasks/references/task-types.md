@@ -8,8 +8,8 @@ Good fit, and usually the most expensive thing in the repo.
 
 - **Inputs:** prompts, eval cases, graders, the harness code, the lockfile.
 - **Pin:** the exact model version, through an env var listed in `env` or a config file in `inputs`. An alias such as "latest" drifts without any file changing, so the stamp would go on claiming a result that no longer reproduces.
-- **Result:** write scores to the `result` file. Gate on a threshold inside the task (exit non-zero below it) so the stamp records the number and the git diff shows drift over time.
-- **Nondeterminism:** sampling makes reruns differ. Use temperature 0 where the provider allows, enough cases that the aggregate is stable, and a threshold with margin. `audit` compares exit status and prints result differences without failing on them, which suits scores that wobble slightly.
+- **Results:** list the scores and the report under `results`, as `"results": ["evals/x/scores.json", "evals/x/report/**"]`. CI commits them with the stamp. Gate on a threshold inside the task (exit non-zero below it), so a stamp means the scores cleared it and the git diff shows drift over time.
+- **Nondeterminism:** sampling makes reruns differ. Use temperature 0 where the provider allows, enough cases that the aggregate is stable, and a threshold with margin. `audit` compares exit status and prints each results file that differs without failing on it, which suits scores that wobble slightly.
 - **Twin:** the same eval against the newest model version, scheduled, non-gating.
 
 ## Property-based tests
@@ -28,8 +28,8 @@ Good fit when the page is tested in isolation with data stubbed. End-to-end test
 - **Dependency source:** `stamp discover` is weak here, and enforcement needs wide globs, because a dev server or bundler reads far more than one page uses. Take the per-page module list from the bundler (for example the module graph a Vite or Rollup build can emit) and either generate the `inputs` globs from it or diff it against them as a second coverage check. One task per page keeps reruns narrow.
 - **Pin:** browser version and fonts, by running in a fixed container image and listing the browser version command in `tools`. Rendering differences between machines otherwise look like regressions.
 - **Fan-out:** a change to a shared component or token reruns every page that uses it. That is correct.
-- **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`, and write new captures to a folder named in `scratch`, since a second run writes over the first run's captures.
-- **Rendered assets that ship:** images that differ between machines by fonts and rendering cannot be stamped as `outputs` for now: CI's rebuild of them ends `DIFFERS`. Build them in an ordinary CI step.
+- **Screenshots:** visual baselines are already checked-in evidence and sit naturally beside the stamp. Keep baselines in `inputs`. Captures that the repo commits, as CI's run took them, go in a folder named in `results`. Otherwise write them to a folder named in `scratch` and have the task compare them with the baselines, so CI does not commit new bytes on every input change.
+- **Rendered assets that ship:** images that differ between machines by fonts and rendering cannot be `outputs`, since CI's rebuild of them ends `DIFFERS`. List them under `results`, and CI commits the ones its run wrote.
 - **Twin:** the same pages on the newest browser release.
 
 ## Model checking and proofs
