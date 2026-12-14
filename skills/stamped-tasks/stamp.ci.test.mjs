@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
+import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
 
 // stamp.mjs: where a stamp is written and read, and the example workflow's steps, run as a
 // GitHub runner runs them. stamp.helpers.mjs holds what the files share.
@@ -469,5 +469,70 @@ describe('the example workflow', () => {
     assert.match(fork, /contents: read/);
     assert.match(fork, /node "\$STAMP" check$/m);
     assert.doesNotMatch(fork, /secrets\.|git push/);
+  });
+});
+
+// A task whose scores differ on each run, and where a plain run keeps the files it wrote.
+const EVAL = { run: 'mkdir -p rep && date +%s%N > rep/score.txt', inputs: ['src/**'], results: ['rep/**'] };
+const kept = (repo, task, f) => join(localStore(repo), 'results', task, f);
+const body = (repo, f) => readFileSync(join(repo, f), 'utf-8');
+
+describe('the example workflow: the commit step and results', () => {
+  test('commits the results of a task fresh in .stamps with .stamps, and not those of a task that is not', () => {
+    const origin = makeRepo({ t: EVAL, u: { ...EVAL, results: ['other/**'], run: 'false' } }, { 'rep/score.txt': '1\n', 'other/x': '1\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    write(work, 'rep/score.txt', readFileSync(kept(work, 't', 'rep/score.txt'), 'utf-8'));
+    commitStamp(work, 't');
+    write(work, 'other/x', 'not stamped\n');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(git(origin, 'show', '--name-only', '--format=', 'main').split('\n').sort(), ['.stamps/t.json', 'rep/score.txt']);
+    assert.equal(git(origin, 'show', 'main:rep/score.txt'), body(work, 'rep/score.txt').trim());
+  });
+
+  test('a config with no results commits .stamps alone, as before', () => {
+    const origin = makeRepo({ t: PASS });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    config(work, { t: PASS });
+    runUnenforced(work);
+    commitStamp(work, 't');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+
+  test('commits a results file whose name holds pathspec magic as that file alone', () => {
+    // Git reads "rep/[ab].txt" as a glob that matches rep/a.txt, which is no result.
+    const t = { ...EVAL, results: ['rep/[ab].txt'], run: 'mkdir -p rep && date +%s%N > "rep/[ab].txt"' };
+    const origin = makeRepo({ t }, { 'rep/[ab].txt': '1\n', 'rep/a.txt': 'committed\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    write(work, 'rep/[ab].txt', readFileSync(kept(work, 't', 'rep/[ab].txt'), 'utf-8'));
+    write(work, 'rep/a.txt', 'an unrelated edit\n');
+    commitStamp(work, 't');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(git(origin, 'show', '--name-only', '--format=', 'main').split('\n').sort(), ['.stamps/t.json', 'rep/[ab].txt']);
+    assert.equal(git(work, 'diff', '--cached', '--name-only'), '', 'nothing else was staged');
+  });
+
+  test('fails, and commits nothing, where the script cannot list the results', () => {
+    const origin = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    commitStamp(work, 't');
+    const head = git(origin, 'rev-parse', 'main');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: join(work, 'no-such-script.mjs') }, work);
+    assert.notEqual(r.status, 0);
+    assert.equal(git(origin, 'rev-parse', 'main'), head);
   });
 });
