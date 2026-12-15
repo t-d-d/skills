@@ -8,13 +8,18 @@
 # every entry beside the path from / down to the repo's parent gets all of them, so only the
 # repo and the folders on that path are restricted. In the repo, a task gets only what the
 # policy's rules give. Each path is opened with O_PATH|O_NOFOLLOW, so a rule lands on a link
-# itself; a link in the repo gets no rule, so its target has to be declared itself.
+# itself; a link in the repo gets no rule, so its target has to be declared itself. A rule in the
+# repo is opened with openat2 and RESOLVE_NO_SYMLINKS, so one whose folder became a link after
+# the policy was built grants nothing.
 #
 # Where it refuses to start, the helper writes {"refused": "<reason>"} to the policy's
 # `report` file, prints the reason to stderr after "stamp landlock: ", and exits 125.
-import ctypes, json, os, stat, struct, sys
+import ctypes, errno, json, os, stat, struct, sys
 
 CREATE, ADD, RESTRICT = 444, 445, 446  # the same syscall numbers on every architecture
+OPENAT2 = 437  # the same on every architecture too
+AT_FDCWD = -100
+RESOLVE_NO_SYMLINKS = 0x04
 RULE_PATH_BENEATH = 1
 CREATE_RULESET_VERSION = 1
 PR_SET_NO_NEW_PRIVS = 38
@@ -121,6 +126,17 @@ def check_descriptors(root, rules):
             refuse(f'descriptor {fd} reads the undeclared repo file {rel}; run the task with it elsewhere')
 
 
+def open_no_links(p):
+    """Opens absolute path `p` with O_PATH|O_NOFOLLOW, and fails with ELOOP where a folder on it is a link."""
+    how = struct.pack('=QQQ', os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW, 0, RESOLVE_NO_SYMLINKS)
+    fd = libc.syscall(L(OPENAT2), L(AT_FDCWD), ctypes.c_char_p(os.fsencode(p)),
+                      ctypes.create_string_buffer(how, len(how)), L(len(how)))
+    if fd < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e), p)
+    return fd
+
+
 def apply(root, rules, max_abi):
     """Restricts this process to the rules, and closes every descriptor from 3 up."""
     abi = kernel_abi()
@@ -147,9 +163,13 @@ def apply(root, rules, max_abi):
 
     def add(p, rights, in_repo):
         try:
-            fd = os.open(p, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+            fd = open_no_links(p) if in_repo else os.open(p, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
         except (FileNotFoundError, NotADirectoryError):
             return  # gone since the policy was built, or its folder is now a file: nothing to grant
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return  # a folder on its path is now a link, which would land the rule on its target
+            raise
         try:
             st = os.fstat(fd)
             if in_repo and stat.S_ISLNK(st.st_mode):

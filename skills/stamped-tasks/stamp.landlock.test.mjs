@@ -434,6 +434,25 @@ test('allowed: a rule whose folder became a file after the policy was built is l
   assert.doesNotMatch(r.stderr, /Traceback/);
 });
 
+test('refused: a rule whose folder became a link after the policy was built grants nothing', { skip: NO_REFUSAL }, () => {
+  const repo = toyRepo();
+  write(repo, 'secret/deep/in.txt', `${SECRET}\n`);
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  const policy = buildPolicy(repo, TASK, { report: join(side, 'report.json') });
+  assert.ok(pathsOf(policy).includes('src/in.txt'), JSON.stringify(pathsOf(policy)));
+  writeFileSync(policyPath, JSON.stringify(policy));
+  // src is now a link to secret/deep, so src/in.txt names the secret through a folder.
+  rmSync(join(repo, 'src'), { recursive: true });
+  symlinkSync('secret/deep', join(repo, 'src'));
+  assert.ok(plain(repo, 'cat src/in.txt').stdout.includes(SECRET), 'no leak without Landlock');
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', 'cat src/in.txt']);
+  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+  assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+  assert.notEqual(r.status, 0, 'the command exits 0');
+  assert.match(r.stderr, DENIED);
+});
+
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();
   const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);
