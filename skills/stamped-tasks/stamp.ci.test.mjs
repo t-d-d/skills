@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -460,6 +460,35 @@ describe('the example workflow', () => {
       const runs = lines.findIndex((l) => l.includes('node "$STAMP"'));
       assert.ok(runs > got.at, `the ${name} job runs the script before it installs strace`);
     }
+  });
+
+  // In a fresh clone the index is written in the same second as the files, so
+  // git cannot trust an entry and reads every tracked file. A task that runs
+  // `git diff` then reads files it did not declare. Each job that runs tasks
+  // refreshes the index first, a second after the checkout.
+  describe('the refresh step', () => {
+    test('the stamp and audit jobs refresh the index after their setup and before they run tasks', () => {
+      const all = jobs();
+      for (const [name, runs] of [['stamp', 'node "$STAMP" run'], ['audit', 'node "$STAMP" audit']]) {
+        const lines = all[name];
+        const at = lines.findIndex((l) => l.trim() === '- name: Refresh the index');
+        assert.ok(at >= 0, `the ${name} job has no "Refresh the index" step`);
+        const setupAt = Math.max(...lines.map((l, i) => (/ADJUST: setup|- name: Install strace and python3/.test(l) ? i : -1)));
+        assert.ok(at > setupAt, `the ${name} job refreshes the index before its setup ends`);
+        assert.ok(lines.findIndex((l) => l.includes(runs)) > at, `the ${name} job runs tasks before it refreshes the index`);
+      }
+    });
+
+    test('leaves no tracked file racy in a clone made the same second', () => {
+      const origin = makeRepo({ t: PASS });
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+      const r = runStep('Refresh the index', { HOME: work }, work);
+      assert.equal(r.status, 0, r.stderr);
+      const secs = (f) => Math.floor(statSync(join(work, f)).mtimeMs / 1000);
+      const newest = Math.max(...git(work, 'ls-files').split('\n').map(secs));
+      assert.ok(secs('.git/index') > newest, 'the index is no newer than a tracked file, so git reads it again');
+    });
   });
 
   test("a fork's pull request is checked read-only, so a stale stamp fails before main", () => {
