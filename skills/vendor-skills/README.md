@@ -4,6 +4,14 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ## Changes
 
+### 2026-12-15: an update reads changes made before the skill's folder moved
+
+**What changed.** Where the upstream skill's folder moved within its repo after the pin, "Update a copy" reads what changed over both the old path and the new one. Before, it read only the new path, so it missed changes made before the move and could skip their change log entries.
+
+**What a copy does.** Nothing.
+
+**What to expect.** An update of a copy whose upstream folder moved takes the changes made before the move as well as after it.
+
 ### 2026-12-15: a copy pinned before the log takes entries by ancestry
 
 **What changed.** Where a copy was pinned before the upstream skill kept a change log, "Update a copy" takes an entry only where its change is among the commits since the pin, by ancestry, whatever the entry's date. Before, it skipped every entry dated before the pin's date, so it could skip a change that was pushed before the pin and merged after it.
