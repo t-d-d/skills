@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -492,6 +492,62 @@ describe('the example workflow', () => {
       const runs = lines.findIndex((l) => l.includes('node "$STAMP"'));
       assert.ok(runs > got.at, `the ${name} job runs the script before it installs strace`);
     }
+  });
+
+  // In a fresh clone the index is written in the same second as the files, so
+  // git cannot trust an entry and reads every tracked file. In an enforced run,
+  // a task that runs `git diff` then reads files it did not declare. The stamp
+  // job refreshes the index first, a second after its setup. The other jobs run
+  // no task enforced, so they need no refresh.
+  describe('the refresh step', () => {
+    test('the stamp job alone refreshes the index, after its setup and before it runs tasks', () => {
+      const all = jobs();
+      for (const [name, lines] of Object.entries(all)) {
+        const at = lines.findIndex((l) => l.trim() === '- name: Refresh the index');
+        if (name !== 'stamp') {
+          assert.equal(at, -1, `the ${name} job runs no task enforced, so it needs no refresh`);
+          continue;
+        }
+        assert.ok(at >= 0, 'the stamp job has no "Refresh the index" step');
+        const setupAt = Math.max(...lines.map((l, i) => (/ADJUST: setup|- name: Install strace and python3/.test(l) ? i : -1)));
+        assert.ok(at > setupAt, 'the stamp job refreshes the index before its setup ends');
+        assert.ok(lines.findIndex((l) => l.includes('node "$STAMP" run')) > at, 'the stamp job runs tasks before it refreshes the index');
+      }
+    });
+
+    /** Gives the index at `index` and every file git tracks in `dir` the same second, as a checkout can. */
+    const racy = (dir, index) => {
+      const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+      for (const f of [index, ...git(dir, 'ls-files').split('\n').map((f) => join(dir, f))]) utimesSync(f, now, now);
+    };
+    const secs = (f) => Math.floor(statSync(f).mtimeMs / 1000);
+    const newestTracked = (dir) => Math.max(...git(dir, 'ls-files').split('\n').map((f) => secs(join(dir, f))));
+
+    test('leaves no tracked file racy where the checkout wrote the index in the same second', () => {
+      const origin = makeRepo({ t: PASS });
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+      const index = join(work, '.git', 'index');
+      racy(work, index);
+      const r = runStep('Refresh the index', { HOME: work }, work);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(secs(index) > newestTracked(work), 'the index is no newer than a tracked file, so git reads it again');
+    });
+
+    test('refreshes the index of each submodule too', () => {
+      const sub = makeRepo({ t: PASS });
+      const origin = makeRepo({ t: PASS });
+      git(origin, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', `file://${sub}`, 'sub');
+      git(origin, ...NO_SIGN, 'commit', '-qm', 'sub');
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), '-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules', ...NO_SIGN, `file://${origin}`, work);
+      const subDir = join(work, 'sub');
+      const index = git(subDir, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+      racy(subDir, index);
+      const r = runStep('Refresh the index', { HOME: work }, work);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(secs(index) > newestTracked(subDir), "the submodule's index is no newer than its files, so git status reads them again");
+    });
   });
 
   test("a fork's pull request is checked read-only, so a stale stamp fails before main", () => {
