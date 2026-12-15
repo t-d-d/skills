@@ -74,9 +74,9 @@ def main(args):
         if isinstance(report, str) and not report.startswith('/'):
             report = os.path.join(os.getcwd(), report)  # the task starts in the repo, before a refusal can come
         root = policy['root']
-        if not isinstance(root, str) or not root.startswith('/') or (
-                root != '/' and any(x in ('', '.', '..') for x in root[1:].split('/'))):
-            raise ValueError(f'the root {root!r} is not an absolute path with no empty, . or .. part')
+        if not isinstance(root, str) or not root.startswith('/') or any(
+                x in ('', '.', '..') for x in root[1:].split('/')):
+            raise ValueError(f'the root {root!r} is not an absolute path below / with no empty, . or .. part')
         rules = [(r['path'], r['rights']) for r in policy['rules']]
         for p, rights in rules:
             if not isinstance(rights, list) or not all(isinstance(n, str) for n in rights):
@@ -238,7 +238,8 @@ def apply(root, rules, max_abi):
             refuse(f'the repo, {here}, is a link since the policy was built' if here == root
                    else f'{here}, on the path to the repo, is a link since the policy was built')
         if not stat.S_ISDIR(mode):
-            refuse(f'{here}, on the path to the repo, is not a folder')
+            refuse(f'the repo, {here}, is not a folder' if here == root
+                   else f'{here}, on the path to the repo, is not a folder')
 
     # In the repo, each rule is opened from the repo's descriptor, or from / where it starts with
     # /. Sorted by folder, so the last folder's descriptor is kept for the next rule.

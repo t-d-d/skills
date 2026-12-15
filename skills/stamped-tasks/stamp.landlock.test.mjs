@@ -541,6 +541,7 @@ for (const [what, change] of [
   ['a root with . in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/./$1'); }],
   ['a root with .. in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/$1/../$1'); }],
   ['a relative root', (p) => { p.root = p.root.slice(1); }],
+  ['/ as its root', (p) => { p.root = '/'; }],
   ['a root that is not a string', (p) => { p.root = null; }],
   ['rights that are not a list', (p) => { p.rules[0].rights = null; }],
   ['a right that is not a string', (p) => { p.rules[0].rights = [1]; }],
