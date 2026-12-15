@@ -70,6 +70,24 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
 
+### 2026-12-15: the example workflow refreshes the index before it runs tasks enforced
+
+**What changed.** The `stamp` job in `assets/github-workflow.yml` has a "Refresh the index" step after its setup steps. It waits a second, then runs `git update-index -q --refresh` in the repo and in each submodule. A checkout writes the index in the same second as the files, so git cannot trust an entry and reads every tracked file. A task that runs `git status` or `git diff` then reads files it did not declare, and ends `REFUSED`. The refresh does not help with a file an earlier task in the run rewrote: git reads that file again.
+
+**What a copy does.**
+
+1. Add the step to the `stamp` job, before "Run stale tasks" and after any setup step that writes tracked files:
+
+   ```yaml
+   - name: Refresh the index
+     run: |
+       sleep 1
+       git update-index -q --refresh
+       git submodule foreach --recursive --quiet git update-index -q --refresh
+   ```
+
+**What to expect.** The `stamp` job takes a second longer. The `audit` job runs tasks unenforced, so nothing refuses what git reads there, and it gets no such step. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: a fork's branch no longer shares a concurrency group with a branch here
 
 **What changed.** The example workflow's two concurrency groups, the workflow's and the `stamp` job's, now hold the head repository as well as the branch name. Before, a pull request from a fork whose branch had the same name as a branch here, or in another fork, fell in the same workflow-level group as that branch's pull-request run, so one cancelled the other.

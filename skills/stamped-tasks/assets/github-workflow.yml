@@ -108,6 +108,17 @@ jobs:
         run: |
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
+      # The checkout wrote the index in the same second as the files, so git
+      # cannot trust an entry and reads every tracked file, and an enforced
+      # task that runs `git diff` reads files it did not declare. A refresh a
+      # second after the last setup step that writes tracked files makes the
+      # index newer than the files, in each submodule too. A file an earlier
+      # task rewrites is read again. The other jobs run no task enforced.
+      - name: Refresh the index
+        run: |
+          sleep 1
+          git update-index -q --refresh
+          git submodule foreach --recursive --quiet git update-index -q --refresh
       # The exit status is kept for the step after the commit, so the tasks
       # that passed keep their stamps when another task failed.
       #
