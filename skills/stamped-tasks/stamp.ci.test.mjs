@@ -1,6 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -388,6 +390,55 @@ describe('the example workflow', () => {
 
   });
 
+  // A job that reaches its own timeout ends cancelled, and the commit step,
+  // which skips a cancelled job, would keep none of the stamps the finished
+  // tasks wrote. A step that reaches its timeout fails, and the job runs on.
+  test('the run step has a timeout of its own, shorter than the stamp job\'s', () => {
+    const lines = jobs().stamp;
+    const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(job, 'the stamp job has no timeout-minutes');
+    const at = lines.findIndex((l) => l.trim() === '- name: Run stale tasks');
+    const indent = lines[at].indexOf('-');
+    let end = at + 1;
+    while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+    const own = lines.slice(at + 1, end).map((l) => l.match(/^\s+timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(own, 'the "Run stale tasks" step has no timeout-minutes');
+    assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);
+  });
+
+  // At a step's timeout the runner sends SIGINT to the step's shell alone,
+  // and SIGTERM 7.5 seconds later if the shell has not ended. A task still
+  // running after the shell ends could write a stamp while the commit step
+  // runs. A stand-in for stamp.mjs starts a task that writes a file later.
+  test('stopped as the runner stops it, the run step ends the script and its task before it ends, and records a failed run', async () => {
+    const dir = tempDir('stamped-stop-');
+    const fake = join(dir, 'fake-stamp.mjs');
+    writeFileSync(fake, [
+      "import { spawnSync } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync('started', '');",
+      "spawnSync('sh', ['-c', 'sleep 2 && echo late > late-task'], { stdio: 'inherit' });",
+      "writeFileSync('late-stamp', '');",
+    ].join('\n'));
+    const out = githubOutput();
+    const sh = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step('Run stale tasks')], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '', STAMP: fake, GITHUB_OUTPUT: out },
+      stdio: 'ignore',
+    });
+    const exited = new Promise((resolve) => sh.on('exit', resolve));
+    const within = (ms) => Promise.race([exited.then(() => true), sleep(ms).then(() => false)]);
+    for (let i = 0; i < 100 && !existsSync(join(dir, 'started')); i++) await sleep(50);
+    assert.ok(existsSync(join(dir, 'started')), 'the stand-in never started');
+    sh.kill('SIGINT');
+    if (!(await within(1000))) sh.kill('SIGTERM');
+    assert.ok(await within(1000), 'the step did not end');
+    await sleep(2500);
+    assert.ok(!existsSync(join(dir, 'late-task')), 'the task ran on after the step ended');
+    assert.ok(!existsSync(join(dir, 'late-stamp')), 'the script ran on after the step ended');
+    assert.match(readFileSync(out, 'utf-8'), /^status=[1-9]\d*\n$/);
+  });
+
   test("the status step exits with the run's status, and fails when there is none", () => {
     assert.equal(runStep("Report the run's status", { STATUS: '1' }).status, 1);
     assert.equal(runStep("Report the run's status", { STATUS: '0' }).status, 0);
@@ -395,7 +446,7 @@ describe('the example workflow', () => {
   });
 
   test('the stamp job runs run --write, gate and fork run a plain check, audit audits, and each runs the script named in STAMP', () => {
-    assert.match(step('Run stale tasks'), /node "\$STAMP" run --write \|\|/);
+    assert.match(step('Run stale tasks'), /^setsid node "\$STAMP" run --write & pid=\$!$/m);
     assert.match(step('Check the stamps on main'), /^node "\$STAMP" check$/);
     assert.match(step('Check every stamp'), /^node "\$STAMP" check$/);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);

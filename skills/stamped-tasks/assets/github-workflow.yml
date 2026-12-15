@@ -68,6 +68,10 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest   # ADJUST: a self-hosted runner needs a kernel with Landlock, and must allow ptrace, for strace
+    # A job that reaches this ends cancelled, and commits no stamp. The "Run
+    # stale tasks" step has a shorter timeout of its own, so the job does not
+    # get here while tasks run.
+    timeout-minutes: 360   # ADJUST: no more than the runner allows a job
     # Keyed by the branch alone. A manual run and a pull-request run on one
     # branch fall in different groups above, and without this both would push
     # stamps to the branch at once. The second job waits, and checks out the
@@ -100,8 +104,21 @@ jobs:
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       # The exit status is kept for the step after the commit, so the tasks
       # that passed keep their stamps when another task failed.
+      #
+      # A step that reaches its timeout fails, and the job runs on, so the
+      # commit step keeps the stamps of the tasks that finished, and the next
+      # run does the rest. A job that reaches its own timeout ends cancelled
+      # and keeps none, so a repo whose stale tasks take longer together than
+      # the job allows would never get its stamps. At the timeout the runner
+      # signals this step's shell alone, and runs the next step once the shell
+      # ends. So the script runs in a process group of its own, and the shell
+      # ends that group, the tasks with it, and waits for the script to end,
+      # so no stamp is written while the commit step runs.
       - name: Run stale tasks
         id: run
+        # ADJUST: the longest the stale tasks may run together, leaving the
+        # job's timeout room for the steps before and after this one.
+        timeout-minutes: 330
         # ADJUST: secrets the tasks need, such as a model API key for evals.
         # A variable set only here is not seen by check, so it must not be
         # one a task names in `env`. Those go in the top-level env.
@@ -110,12 +127,15 @@ jobs:
           # MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: |
           status=0
-          node "$STAMP" run --write || status=$?
+          setsid node "$STAMP" run --write & pid=$!
+          trap 'kill -TERM -- "-$pid" 2>/dev/null || true' INT TERM
+          wait "$pid" || status=$?
+          # A signal ends the wait above before the script ends.
+          wait "$pid" 2>/dev/null || true
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
-      # and not in a cancelled job, which would push stamps from a run
-      # stopped partway. A job that times out is cancelled too, and keeps no
-      # stamps: give it a timeout-minutes long enough for its stale tasks.
+      # and after "Run stale tasks" reaches its timeout. Not in a cancelled
+      # job, which would push stamps from a run stopped partway.
       - name: Commit stamps
         if: ${{ !cancelled() }}
         # The stamps, and the files the "results" of the tasks fresh in .stamps

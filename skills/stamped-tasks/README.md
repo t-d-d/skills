@@ -59,6 +59,17 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the run step has a timeout of its own
+
+**What changed.** In `assets/github-workflow.yml`, the `stamp` job has `timeout-minutes: 360` and its "Run stale tasks" step has `timeout-minutes: 330`. A step that reaches its timeout fails and the job runs on, so "Commit stamps" keeps the stamps of the tasks that finished. Before, a job that reached its timeout ended cancelled and kept none, so a repo whose stale tasks ran longer together than the job allowed never got its stamps. The step now runs `stamp.mjs` under `setsid` in the background and traps SIGINT and SIGTERM. At the timeout the runner signals the step's shell alone. The trap ends the script and its tasks, and the shell waits for the script before it ends. Without that, the script ran on while the commit step ran.
+
+**What a copy does.**
+
+1. In `.github/workflows/stamp.yml`, give the `stamp` job a `timeout-minutes` and the "Run stale tasks" step a shorter one, leaving the job room for the setup before the step and the commit after it. Or take both from `assets/github-workflow.yml` and adjust the numbers.
+2. Take the "Run stale tasks" step's `run:` script from `assets/github-workflow.yml`. A runner needs `setsid`, which Ubuntu has.
+
+**What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. The next run reruns only the tasks left stale. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-14: a `results` key in place of `result`
 
 **What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.
