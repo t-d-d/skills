@@ -648,43 +648,36 @@ export function changedSince(root, before, exempt = () => false) {
 }
 
 /**
- * The places a task may change, from its scratch globs, `before`, the tree from before the
- * run, and `files`, paths that are scratch whatever the globs say, with all under them, as
- * a file `run`'s own output goes to is.
- * `has` says whether a path is in one. A folder is in one when a glob takes everything under
- * it, so `tmp/**` takes `tmp` too and `tmp/*` does not, and when nothing it held before the
- * run is left out, as a "!" pattern leaves a path out of every glob.
- * `areas` gives the globs a path is in, each with the files it `holds`.
+ * The places a task may change, from its scratch, outputs and results entries, each `P/**`,
+ * `P/` or a path with no wildcard as buildTask allows, `before`, the tree from before the
+ * run, and `files`, paths that are scratch with all under them, as a file `run`'s own output
+ * goes to is.
+ * `has` says whether a path is in one. `P/**` takes P too, where P was a folder or was not
+ * there before the run. A folder is not in one where it held, before the run, a path that
+ * none takes.
  */
 export function scratchOf(globs = [], before = new Map(), files = []) {
-  const not = globs.filter((g) => g.startsWith('!')).map((g) => globToRe(g.slice(1)));
-  const out = (f) => not.some((r) => r.test(f));
-  // Names no glob spells out, one, two and three folders down: a glob that takes all three
-  // under a folder takes whatever the folder may hold.
-  const under = ['\u0001', '\u0001/\u0002', '\u0001/\u0002/\u0003'];
-  const areas = globs.filter((g) => !g.startsWith('!')).map((g) => {
-    const re = globToRe(g);
-    const folder = (f) => (before.get(f)?.kind ?? 'd') === 'd' && under.every((u) => re.test(`${f}/${u}`));
-    return { within: (f) => !out(f) && (re.test(f) || folder(f)), holds: (f) => re.test(f) && !out(f) };
+  const areas = globs.map((g) => {
+    const folder = g.endsWith('/**') ? g.slice(0, -3) : g.endsWith('/') ? g.slice(0, -1) : null;
+    if (folder === null) return (f) => f === g;
+    const takesFolder = (before.get(folder)?.kind ?? 'd') === 'd';
+    return (f) => f.startsWith(`${folder}/`) || (f === folder && takesFolder);
   });
-  for (const file of files) {
-    const takes = (f) => f === file || f.startsWith(`${file}/`);
-    areas.push({ within: takes, holds: takes });
-  }
-  // The folders that held, before the run, something no glob takes.
+  for (const file of files) areas.push((f) => f === file || f.startsWith(`${file}/`));
+  // The folders that held, before the run, something no entry takes.
   const keeps = new Set();
   if (areas.length) {
     for (const rel of before.keys()) {
-      if (ALWAYS_IGNORED(rel) || areas.some((a) => a.within(rel))) continue;
+      if (ALWAYS_IGNORED(rel) || areas.some((within) => within(rel))) continue;
       for (let d = path.posix.dirname(rel); d !== '.' && !keeps.has(d); d = path.posix.dirname(d)) keeps.add(d);
     }
   }
   const known = new Map();
   const has = (f) => {
-    if (!known.has(f)) known.set(f, !keeps.has(f) && areas.some((a) => a.within(f)));
+    if (!known.has(f)) known.set(f, !keeps.has(f) && areas.some((within) => within(f)));
     return known.get(f);
   };
-  return { has, areas: (f) => areas.filter((a) => a.within(f)) };
+  return { has };
 }
 
 // ---------- tracing ----------
@@ -783,12 +776,9 @@ const realFolder = (abs) => {
   }
 };
 
-/** The folders P that a task's `P/**` or `P/` globs name, with a literal P. */
+/** The folders P that a task's `P/**` or `P/` entries name. */
 export function wholeFolders(globs) {
-  return globs.filter((g) => !g.startsWith('!'))
-    .map((g) => (g.endsWith('/') ? `${g}**` : g))
-    .filter((g) => g.endsWith('/**') && g.length > 3 && !hasWildcard(g.slice(0, -3)))
-    .map((g) => g.slice(0, -3));
+  return globs.filter((g) => g.endsWith('/**') || g.endsWith('/')).map((g) => g.replace(/\/(\*\*)?$/, '')).filter(Boolean);
 }
 
 /**
@@ -801,62 +791,47 @@ function refuseTrackedScratch(root, tasks) {
     if (!task.scratch.length) continue;
     const file = tracked.find((f) => !ALWAYS_IGNORED(f) && task.isScratch(f));
     if (file === undefined) continue;
-    const glob = task.scratch.find((g) => !g.startsWith('!') && globToRe(g).test(file));
+    const glob = task.scratch.find((g) => globToRe(g).test(file));
     die(`task "${name}": its "scratch" glob ${JSON.stringify(glob)} matches ${file}, which git tracks. A task's scratch is emptied before it runs, so a scratch glob may match no tracked file`);
   }
 }
 
 /**
- * Removes every file the task's "scratch" globs match, links as links, then every folder under
- * a `P/**` folder that this leaves empty. P itself stays, or is made. Nothing under .git or
- * .stamps is touched, and no link is followed.
+ * Removes the files the task's "scratch" names by name and every file under each `P/**` or
+ * `P/` folder, links as links, then every folder under P that this leaves empty. P itself
+ * stays, or is made. A folder named by name stays. Nothing is removed through a link, and
+ * nothing named .git, nor anything in a folder named .git under P.
  */
 export function emptyScratch(root, task) {
-  if (!task.scratch.length) return;
-  const starts = [...new Set(task.scratch.filter((g) => !g.startsWith('!')).map((g) => {
-    const lit = g.slice(0, g.search(/[*?]|$/));
-    return lit.includes('/') ? lit.slice(0, lit.lastIndexOf('/')) : '';
-  }))].sort();
-  const roots = starts.filter((d, i) => !starts.slice(0, i).some((o) => o === '' || d === o || d.startsWith(`${o}/`)));
-  const remove = (rel) => {
-    const abs = path.join(root, rel);
-    const st = lstatOf(abs);
-    if (!st) return;
-    if (st.isDirectory()) {
-      if (abs !== root && !realFolder(abs)) return;
-      let names;
-      try {
-        names = fs.readdirSync(abs);
-      } catch {
-        return; // a folder that cannot be listed holds nothing this can remove
-      }
-      for (const name of names) {
-        const child = rel ? `${rel}/${name}` : name;
-        // A nested repo's git folder is never scratch, though a glob such as vendor/** matches it.
-        if (!ALWAYS_IGNORED(child) && name !== '.git') remove(child);
-      }
-    } else if (task.isScratch(rel)) {
-      fs.unlinkSync(abs);
-    }
+  // The folder a path is in, where no link leads to it.
+  const inRealFolder = (rel) => {
+    const dir = path.posix.dirname(rel);
+    return dir === '.' || realFolder(path.join(root, dir));
   };
-  for (const start of roots) remove(start);
+  const empty = (abs) => {
+    let ents;
+    try {
+      ents = fs.readdirSync(abs, { withFileTypes: true });
+    } catch {
+      return false; // a folder that cannot be listed holds nothing this can remove
+    }
+    for (const e of ents) {
+      const sub = path.join(abs, e.name);
+      // A nested repo's .git folder, or a submodule's .git file, is never scratch, though an
+      // entry such as vendor/** takes it.
+      if (e.name === '.git') continue;
+      if (!e.isDirectory()) fs.unlinkSync(sub);
+      else if (realFolder(sub) && empty(sub)) fs.rmdirSync(sub);
+    }
+    return fs.readdirSync(abs).length === 0;
+  };
+  for (const g of task.scratch) {
+    if (g.endsWith('/**') || g.endsWith('/') || path.posix.basename(g) === '.git') continue;
+    const st = lstatOf(path.join(root, g));
+    if (st && !st.isDirectory() && inRealFolder(g)) fs.unlinkSync(path.join(root, g));
+  }
   for (const p of wholeFolders(task.scratch)) {
-    const abs = path.join(root, p);
-    const prune = (dir) => {
-      let ents;
-      try {
-        ents = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of ents) {
-        if (!e.isDirectory() || e.name === '.git') continue;
-        const sub = path.join(dir, e.name);
-        prune(sub);
-        if (fs.readdirSync(sub).length === 0) fs.rmdirSync(sub);
-      }
-    };
-    if (realFolder(abs)) prune(abs);
+    if (realFolder(path.join(root, p))) empty(path.join(root, p));
     else makeFolder(root, p);
   }
 }
@@ -897,7 +872,7 @@ function prepare(root, task) {
     made.push(rel);
   };
   for (const g of [...task.scratch, ...task.outputs, ...task.results]) {
-    if (!g.startsWith('!') && !g.endsWith('/') && !hasWildcard(g) && !ALWAYS_IGNORED(g)) ready(g);
+    if (!g.endsWith('/') && !hasWildcard(g) && !ALWAYS_IGNORED(g)) ready(g);
   }
   const done = () => {
     for (const rel of made) {
