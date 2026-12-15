@@ -4,6 +4,14 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ## Changes
 
+### 2026-12-15: a copy pinned before the log takes entries by ancestry
+
+**What changed.** Where a copy was pinned before the upstream skill kept a change log, "Update a copy" takes every entry dated after the pin's date, and an entry dated that day or earlier only where its change is among the commits since the pin. Before, it skipped every entry dated before the pin's date, so it could skip a change that was pushed before the pin and merged after it.
+
+**What a copy does.** Nothing.
+
+**What to expect.** The first update of a copy after its upstream skill starts a change log may apply an entry dated before the copy's pin.
+
 ### 2026-12-13: a copy whose comment names another procedure is left to it
 
 **What changed.** "Update a copy" leaves a copy whose comment above `credits:` names another procedure, and lists it as left. "Edit a copy" sends a session to that procedure before it edits such a copy. A copy whose comment points at this skill, or names no procedure, is this skill's, as before. "Copy a skill" replaces any comment the upstream file had above `credits:`.
