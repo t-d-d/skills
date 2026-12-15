@@ -6,7 +6,7 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ### 2026-12-15: a copy pinned before the log takes entries by ancestry
 
-**What changed.** Where a copy was pinned before the upstream skill kept a change log, "Update a copy" takes every entry dated after the pin's date, and an entry dated that day or earlier only where its change is among the commits since the pin. Before, it skipped every entry dated before the pin's date, so it could skip a change that was pushed before the pin and merged after it.
+**What changed.** Where a copy was pinned before the upstream skill kept a change log, "Update a copy" takes an entry only where its change is among the commits since the pin, by ancestry, whatever the entry's date. Before, it skipped every entry dated before the pin's date, so it could skip a change that was pushed before the pin and merged after it.
 
 **What a copy does.** Nothing.
 
