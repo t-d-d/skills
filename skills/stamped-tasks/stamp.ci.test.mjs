@@ -439,9 +439,10 @@ describe('the example workflow', () => {
     assert.equal(m[2], 'false');
   });
 
-  // A fork's branch can share a name with a branch here. Keyed by the branch
-  // alone, a fork's run on `feature` would cancel a run on `feature` here, or
-  // replace its waiting stamp job, and the reverse.
+  // A fork's branch can share a name with a branch here or in another fork,
+  // as every `patch-1` does. Keyed by the branch alone, a fork's run on
+  // `feature` would cancel a run on `feature` here, or replace its waiting
+  // stamp job, and the reverse.
   test('a fork and this repo on branches of one name fall in different concurrency groups', () => {
     /** A group key with each `${{ a || b }}` worked out against `ctx`, as GitHub does. */
     const group = (key, ctx) =>
@@ -459,10 +460,12 @@ describe('the example workflow', () => {
     });
     const here = pr('owner/repo');
     const fork = pr('someone/repo');
+    const other = pr('another/repo');
     const manual = { github: { event_name: 'workflow_dispatch', head_ref: '', ref_name: 'feature', repository: 'owner/repo', event: {} } };
     for (const [name, key] of Object.entries(keys)) {
       assert.ok(key, `no ${name} concurrency group`);
       assert.notEqual(group(key, fork), group(key, here), `the ${name} group is the same for a fork's branch of the same name`);
+      assert.notEqual(group(key, fork), group(key, other), `the ${name} group is the same for two forks' branches of the same name`);
     }
     // A manual run and a pull-request run on one branch here still share the stamp job's group.
     assert.equal(group(keys.stamp, manual), group(keys.stamp, here));

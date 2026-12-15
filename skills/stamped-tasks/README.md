@@ -61,13 +61,13 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: a fork's branch no longer shares a concurrency group with a branch here
 
-**What changed.** The example workflow's two concurrency groups, the workflow's and the `stamp` job's, now hold the head repository as well as the branch name. Before, a pull request from a fork whose branch had the same name as a branch here fell in the same workflow-level group as that branch's pull-request run, so one cancelled the other.
+**What changed.** The example workflow's two concurrency groups, the workflow's and the `stamp` job's, now hold the head repository as well as the branch name. Before, a pull request from a fork whose branch had the same name as a branch here, or in another fork, fell in the same workflow-level group as that branch's pull-request run, so one cancelled the other.
 
 **What a copy does.**
 
 1. In `.github/workflows/stamp.yml`, put `${{ github.event.pull_request.head.repo.full_name || github.repository }}-` before `${{ github.head_ref || github.ref_name }}` in both `group:` lines, or take the new `assets/github-workflow.yml`.
 
-**What to expect.** The group names change, so a run already in progress when the change merges does not cancel or queue behind one that starts after. No stamp goes stale.
+**What to expect.** The group names change, so a run already in progress when the change merges does not cancel or queue behind one that starts after. A manual run takes the workflow from its branch, and a pull-request run from the merge with main, so until a branch merges main, a manual run and a pull-request run on it fall in different `stamp` job groups and can both push. Merge main into the branch first, or run again the stamp job whose push was refused. No stamp goes stale.
 
 ### 2026-12-14: a `results` key in place of `result`
 
