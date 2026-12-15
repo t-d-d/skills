@@ -477,7 +477,7 @@ test('refused to start: a folder above the repo became a link after the policy w
   assert.ok(!r.stdout.includes('RAN'));
 });
 
-for (const [what, bad] of [['a NUL', 'src\u0000x'], ['..', 'src/../secret/s.txt'], ['.. as its folder', '../x']]) {
+for (const [what, bad] of [['a NUL', 'src\u0000x'], ['..', 'src/../secret/s.txt'], ['.. as its folder', '../x'], ['a NUL under a missing folder', 'gone/a\u0000b/x'], ['.. under a missing folder', 'gone/../secret/s.txt']]) {
   test(`refused to start: a rule path with ${what} in it exits 125 with no traceback`, { skip: NO_LANDLOCK }, () => {
     const repo = toyRepo();
     const side = beside();
@@ -489,7 +489,7 @@ for (const [what, bad] of [['a NUL', 'src\u0000x'], ['..', 'src/../secret/s.txt'
     const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
     const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
     r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
-    refusedToStart(r, /cannot apply the policy/);
+    refusedToStart(r, /cannot read the policy/);
     assert.doesNotMatch(r.stderr, /Traceback/);
     assert.ok(!r.stdout.includes('RAN'));
   });

@@ -11,7 +11,8 @@
 # itself; a link in the repo gets no rule, so its target has to be declared itself. A rule in the
 # repo is opened one part at a time, each from the folder before it, so one whose folder became
 # a link after the policy was built grants nothing. The folders from / to the repo are walked
-# the same way, and where one of them became a link the helper refuses to start.
+# the same way, and where one of them became a link the helper refuses to start. A rule path
+# starting with / is walked from /, so one with a link on the way grants nothing either.
 #
 # Where it refuses to start, the helper writes {"refused": "<reason>"} to the policy's
 # `report` file, prints the reason to stderr after "stamp landlock: ", and exits 125.
@@ -72,6 +73,9 @@ def main(args):
         report = policy['report']
         root = policy['root']
         rules = [(r['path'], r['rights']) for r in policy['rules']]
+        for p, _ in rules:
+            if '\0' in p or '..' in p.split('/'):
+                raise ValueError(f'the rule path {p!r} has a NUL or a .. in it')
     except (OSError, ValueError, KeyError, TypeError) as e:
         refuse(f'cannot read the policy {args[0]}: {e}')
     argv = args[2:]
@@ -79,7 +83,6 @@ def main(args):
         apply(root, rules, max_abi)
     except (OSError, KeyError, ValueError) as e:
         refuse(f'cannot apply the policy: {e}')
-    os.chdir(root)
     try:
         os.execvp(argv[0], argv)
     except OSError as e:
@@ -227,9 +230,9 @@ def apply(root, rules, max_abi):
             refuse(f'{here}, on the path to the repo, is not a folder')
 
     # In the repo, each rule is opened from the repo's descriptor, or from / where it starts with
-    # /. The rules come grouped by folder, so the last folder's descriptor is kept for the next.
+    # /. Sorted by folder, so the last folder's descriptor is kept for the next rule.
     last_dir, last_fd = None, None
-    for p, rights in rules:
+    for p, rights in sorted(rules, key=lambda r: os.path.dirname(r[0])):
         base, dir_, name = (top, None, p) if p.startswith('/') else (cur, *os.path.split(p))
         if dir_:
             if dir_ != last_dir:
@@ -249,11 +252,11 @@ def apply(root, rules, max_abi):
                         raise
                     # a folder on the way is now a link: nothing under it to grant
             if last_fd is None:
-                if '..' in name.split('/'):
-                    raise ValueError(f'{p} has .. in it')
                 continue
             base = last_fd
         add(base, name, rights_of(rights), True)
+    # The task starts in the folder the walk reached, not in whatever its name leads to now.
+    os.fchdir(cur)
     for fd in (last_fd, cur, top):
         if fd is not None:
             os.close(fd)
