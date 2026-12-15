@@ -67,6 +67,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** Nothing, unless a run is killed. A run killed before the stamp is written ends as if the task had failed: the next command puts the old results back, and the next run reruns the task.
 
+### 2026-12-15: a loop of links or a file that cannot be read no longer stops the script with a stack trace
+
+**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, an enforced `run` treats the file as gone and goes on, as `check` already did. Where a file a task reads or writes cannot be read, in the repo or as a changed file in a submodule the task reads, the script exits 2 with a line that names the file and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace. A folder that cannot be listed still ends an enforced run `UNLISTED`, as before.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the example workflow commits a stamp the runner's own ignore rules hide
 
 **What changed.** The commit step in `assets/github-workflow.yml` added `.stamps` with a plain `git add`, which follows the runner's `.git/info/exclude` and global `core.excludesFile` as well as the repo's `.gitignore`. A new stamp that such a rule matched by name, such as a global `*.json`, was skipped: the step printed "No stamp changed." and the branch never got the stamp. A rule over the whole `.stamps/` folder made the step fail. The step now lists the files under `.stamps` by the repo's `.gitignore` files alone and adds them with `--force`, as it does the results. A file under `.stamps` that the repo's `.gitignore` ignores is still left out, and a stamp it ignores now fails the step and is named, where before a `*.json` rule there skipped it with no error.
