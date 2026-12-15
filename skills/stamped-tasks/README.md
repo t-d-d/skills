@@ -59,13 +59,13 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
-### 2026-12-15: the example workflow refreshes the index before it runs tasks
+### 2026-12-15: the example workflow refreshes the index before it runs tasks enforced
 
-**What changed.** The `stamp` and `audit` jobs in `assets/github-workflow.yml` have a "Refresh the index" step after their setup steps. It waits a second, then runs `git update-index -q --refresh` in the repo and in each submodule. A checkout writes the index in the same second as the files, so git cannot trust an entry and reads every tracked file. A task that runs `git status` or `git diff` then reads files it did not declare, and ends `REFUSED`. The refresh does not help with a file an earlier task in the run rewrote: git reads that file again.
+**What changed.** The `stamp` job in `assets/github-workflow.yml` has a "Refresh the index" step after its setup steps. It waits a second, then runs `git update-index -q --refresh` in the repo and in each submodule. A checkout writes the index in the same second as the files, so git cannot trust an entry and reads every tracked file. A task that runs `git status` or `git diff` then reads files it did not declare, and ends `REFUSED`. The refresh does not help with a file an earlier task in the run rewrote: git reads that file again.
 
 **What a copy does.**
 
-1. Add the step to the `stamp` job, before "Run stale tasks", and to the `audit` job, before "Audit", after any setup step that writes tracked files:
+1. Add the step to the `stamp` job, before "Run stale tasks" and after any setup step that writes tracked files:
 
    ```yaml
    - name: Refresh the index
@@ -75,7 +75,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
        git submodule foreach --recursive --quiet git update-index -q --refresh
    ```
 
-**What to expect.** Each job takes a second longer. No stamp goes stale: the format version did not rise.
+**What to expect.** The `stamp` job takes a second longer. The `audit` job runs tasks unenforced, so nothing refuses what git reads there, and it gets no such step. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: a fork's branch no longer shares a concurrency group with a branch here
 
