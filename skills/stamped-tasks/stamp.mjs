@@ -1034,9 +1034,14 @@ export const unspend = (store, name) => {
   fs.renameSync(spent, before);
 };
 
-/** Drops the copies setAside made, spent or not, so the task's files stay in the tree. */
+/**
+ * Drops the copies setAside made, spent or not, so the task's files stay in the tree. The
+ * stamp spent copies carry goes after the copies, so a command killed here leaves spent
+ * copies that the next command drops, or none to put back.
+ */
 export const dropAside = (store, name) => {
   const { before, spent } = heldDirs(store, name);
+  for (const f of ['files', 'results.json', 'stamp.json']) fs.rmSync(path.join(spent, f), { recursive: true, force: true });
   fs.rmSync(spent, { recursive: true, force: true });
   fs.rmSync(before, { recursive: true, force: true });
 };
@@ -1115,12 +1120,15 @@ export function dropHalfWritten(dir) {
 export function putBackAll(root, store, stampsDir) {
   for (const name of leftBy(store, 'before')) putBack(root, store, name);
   for (const name of leftBy(store, 'spent')) {
-    const { spent } = heldDirs(store, name);
+    const { before, spent } = heldDirs(store, name);
     const text = readText(path.join(spent, 'stamp.json'));
     if (text !== null && text === readText(path.join(stampsDir, `${name}.json`))) {
+      dropAside(store, name);
+    } else if (!fs.existsSync(path.join(spent, 'results.json'))) {
+      // Dropped partway: the copies went first.
       fs.rmSync(spent, { recursive: true, force: true });
-    } else {
-      fs.rmSync(heldDirs(store, name).before, { recursive: true, force: true });
+    } else if (!fs.existsSync(before)) {
+      // Copies still in `before` are a running command's: the loop above put back the others.
       unspend(store, name);
       putBack(root, store, name);
     }

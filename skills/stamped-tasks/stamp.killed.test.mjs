@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,12 +28,12 @@ function stampWith(repo, hook, args) {
   return { status: r.status, signal: r.signal, out: `${r.stdout}${r.stderr}` };
 }
 
-// Kills the process halfway through writing a stamp, wherever it writes it.
+// Kills the process halfway through writing a stamp: in .stamps, or in a file it renames into place.
 const MID_WRITE = `
 import fs from 'node:fs';
 const real = fs.writeFileSync;
 fs.writeFileSync = function (file, data, ...rest) {
-  if (typeof data === 'string' && data.includes('"inputHash"')) {
+  if (String(file).includes('/.stamps/') || String(file).includes('.writing-')) {
     real.call(this, file, data.slice(0, data.length >> 1), ...rest);
     process.kill(process.pid, 'SIGKILL');
   }
@@ -99,6 +99,47 @@ fs.renameSync = function (from, to) {
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(readdirSync(join(repo, '.stamps')), ['t.json']);
     assert.equal(committedOf(repo, 't').enforced, true);
+  });
+
+  test('killed while it drops copies it spent for a stamp now in .stamps, it leaves the new results, and the next command drops the rest', { skip }, () => {
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': 'committed\n' });
+    const hook = `
+import fs from 'node:fs';
+const real = fs.rmSync;
+fs.rmSync = function (p, ...rest) {
+  real.call(this, p, ...rest);
+  if (String(p).endsWith('/spent/t/files')) process.kill(process.pid, 'SIGKILL');
+};
+`;
+    const r = stampWith(repo, hook, ['run', '--write']);
+    assert.equal(r.signal, 'SIGKILL', r.out);
+    const ran = body(repo, 'rep/score.txt');
+    assert.notEqual(ran, 'committed\n');
+    assert.equal(stamp(repo, ['outputs', '--results']).out, 'rep/score.txt\n');
+    assert.equal(body(repo, 'rep/score.txt'), ran);
+    assert.ok(!existsSync(join(localStore(repo), 'spent', 't')));
+  });
+
+  test('spent copies a killed run left stay while another command runs the same task with copies of its own', () => {
+    const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': 'live\n' });
+    const live = spawn('sleep', ['30']);
+    try {
+      const held = (kind, pid, text) => {
+        const dir = join(localStore(repo), kind, 't');
+        mkdirSync(join(dir, 'files', 'rep'), { recursive: true });
+        writeFileSync(join(dir, 'files', 'rep', 'score.txt'), text);
+        writeFileSync(join(dir, 'results.json'), JSON.stringify(EVAL.results));
+        writeFileSync(join(dir, 'pid'), String(pid));
+      };
+      held('before', live.pid, 'the live run set this aside\n');
+      held('spent', spawnSync('true').pid, 'a killed run spent this\n');
+      writeFileSync(join(localStore(repo), 'spent', 't', 'stamp.json'), '{}\n');
+      stamp(repo, ['check']);
+      assert.equal(body(repo, 'rep/score.txt'), 'live\n');
+      assert.equal(readFileSync(join(localStore(repo), 'before', 't', 'files', 'rep', 'score.txt'), 'utf-8'), 'the live run set this aside\n');
+    } finally {
+      live.kill();
+    }
   });
 
   test('a file a killed command was writing a stamp to is removed by the next command, in .stamps and in the git folder', () => {
