@@ -59,6 +59,16 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the audit step has a timeout of its own
+
+**What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout, ended cancelled and reported nothing. SKILL.md now says the nightly audit must fit in one job.
+
+**What a copy does.**
+
+1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step. Or take both from `assets/github-workflow.yml` and adjust the numbers.
+
+**What to expect.** Nothing changes for an audit that fits in the step's timeout. One that does not fails the "Audit" step every night, rather than ending cancelled. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the run step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.

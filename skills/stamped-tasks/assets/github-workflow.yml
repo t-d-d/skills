@@ -261,6 +261,12 @@ jobs:
   audit:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    # The audit reruns every task in one step of this job, so the tasks must
+    # fit in one job together. A job that reaches this ends cancelled and
+    # reports nothing. The "Audit" step has a shorter timeout of its own, so
+    # an audit that runs too long fails that step instead, and the run shows
+    # that the audit overran.
+    timeout-minutes: 360   # ADJUST: no more than the runner allows a job
     permissions:
       contents: read
     steps:
@@ -274,6 +280,9 @@ jobs:
           command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
           command -v python3 >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3; }
       - name: Audit
+        # ADJUST: the longest the tasks may run together, leaving the job's
+        # timeout room for the steps before this one and any after it.
+        timeout-minutes: 330
         # ADJUST: the same secrets as the stamp job's "Run stale tasks" step.
         env:
           STAMP_KEY: ${{ secrets.STAMP_KEY }}
