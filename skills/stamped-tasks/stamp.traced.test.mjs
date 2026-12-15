@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, PASS, refusedReads, enforceNeeds, runUnenforced, committedOf } from './stamp.helpers.mjs';
+import { createHash } from 'node:crypto';
+import { SCRIPT, tempDir, config, makeRepo, stamp, stampOf, hasStamp, PASS, refusedReads, enforceNeeds, runUnenforced, committedOf, localStore } from './stamp.helpers.mjs';
 
 // stamp.mjs: tasks run with the kernel enforcing their globs, end to end, first half. The
 // cases skip where this machine cannot enforce: they need Linux with Landlock ABI 2 or later,
@@ -63,11 +64,13 @@ describe('stamp.mjs: an enforced run', () => {
     assert.ok(!existsSync(join(repo, '__pycache__')));
   });
 
-  test('a task that writes a "result" file that was not there is STAMPED with the result in the stamp', { skip }, () => {
-    const repo = makeRepo({ t: { run: `cat src/a.txt; echo '{"score": 1}' > score.json`, inputs: ['src/**'], result: 'score.json' } }, { '.gitignore': 'score.json\n' });
+  test('a task that writes a "results" file that was not there is STAMPED with its hash in the stamp, and the file kept aside', { skip }, () => {
+    const repo = makeRepo({ t: { run: `cat src/a.txt; echo '{"score": 1}' > score.json`, inputs: ['src/**'], results: ['score.json'] } });
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
-    assert.deepEqual(stampOf(repo, 't').result, { score: 1 });
+    assert.deepEqual(Object.keys(stampOf(repo, 't').results), ['score.json']);
+    assert.ok(!existsSync(join(repo, 'score.json')), 'a plain run leaves the tree as it found it');
+    assert.equal(readFileSync(join(localStore(repo), 'results', 't', 'score.json'), 'utf-8'), '{"score": 1}\n');
   });
 
   test('a task with an undeclared file hard linked from outside the repo ends LINKED and does not run', { skip }, () => {
@@ -218,13 +221,14 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     assert.deepEqual(refusedReads(r.out), ['lat\ufffdn.txt']);
   });
 
-  test('a new file under scratch, and the result file, need no declaring', { skip }, () => {
+  test('a new file under scratch, and a results file, need no declaring', { skip }, () => {
     const run = 'mkdir -p build && cp src/a.txt build/x && echo 1 > score.json && cat src/a.txt';
-    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], scratch: ['build/**'], result: 'score.json' } });
+    const repo = makeRepo({ t: { run, inputs: ['src/a.txt'], scratch: ['build/**'], results: ['score.json'] } });
     const r = stamp(repo, ['run', '--write']);
     assert.equal(r.status, 0, r.out);
     assert.doesNotMatch(r.out, /refused/);
-    assert.equal(committedOf(repo, 't').result, 1);
+    assert.deepEqual(Object.keys(committedOf(repo, 't').results), ['score.json']);
+    assert.equal(readFileSync(join(repo, 'score.json'), 'utf-8'), '1\n');
   });
 
   test('a run that cannot enforce is held to nothing', () => {
@@ -266,17 +270,18 @@ describe('stamp.mjs: an enforced run, end to end', () => {
     assert.ok(!hasStamp(repo, 't'));
   });
 
-  test('a result file from before the run may be written again', { skip }, () => {
-    const task = { run: `cat src/a.txt; echo '{"score": 0.9}' > result.json`, inputs: ['src/a.txt'], result: 'result.json' };
+  test('a results file from before the run may be written again', { skip }, () => {
+    const task = { run: `cat src/a.txt; echo '{"score": 0.9}' > result.json`, inputs: ['src/a.txt'], results: ['result.json'] };
     const repo = makeRepo({ t: task }, { 'result.json': '{"score": 0.1}\n' });
     const r = stamp(repo, ['run']);
     assert.equal(r.status, 0, r.out);
-    assert.deepEqual(stampOf(repo, 't').result, { score: 0.9 });
+    assert.equal(stampOf(repo, 't').results['result.json'], createHash('sha256').update('{"score": 0.9}\n').digest('hex').slice(0, 12));
+    assert.equal(readFileSync(join(repo, 'result.json'), 'utf-8'), '{"score": 0.1}\n');
   });
 
-  test('a result file given as "./out/r.txt" may be written again', { skip }, () => {
-    const task = { run: 'cat src/a.txt; mkdir -p out; echo 1 > out/r.txt', inputs: ['src/a.txt'], result: './out/r.txt' };
-    const repo = makeRepo({ t: task }, { '.gitignore': 'out/\n' });
+  test('a results file given as "./out/r.txt" may be written again', { skip }, () => {
+    const task = { run: 'cat src/a.txt; mkdir -p out; echo 1 > out/r.txt', inputs: ['src/a.txt'], results: ['./out/r.txt'] };
+    const repo = makeRepo({ t: task });
     assert.equal(stamp(repo, ['run']).status, 0);
     const again = stamp(repo, ['run', '--force']);
     assert.equal(again.status, 0, again.out);

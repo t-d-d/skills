@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lib, git, write, config, makeRepo, stamp, stampOf, hasStamp, hasCommitted, runUnenforced, runToStamps, PASS, BUILD, refusedReads, enforceNeeds, committedOf } from './stamp.helpers.mjs';
+import { lib, git, write, config, makeRepo, stamp, stampOf, hasStamp, hasCommitted, runUnenforced, runToStamps, PASS, BUILD, refusedReads, enforceNeeds, committedOf, commitStamp, localStore } from './stamp.helpers.mjs';
 
 // stamp.mjs: audit, the flags and config it takes or refuses, and the keys and flags that are
 // gone.
@@ -35,14 +35,16 @@ describe('stamp.mjs: audit', () => {
   });
 
   test('prints a result that differs from the stamped one, and still passes', () => {
-    const repo = makeRepo({ t: { run: 'cat note.txt > out.txt', inputs: ['src/**'], result: 'out.txt' } });
-    write(repo, '.gitignore', 'out.txt\nnote.txt\n');
-    write(repo, 'note.txt', 'one\n');
-    runToStamps(repo);
+    const repo = makeRepo({ t: { run: 'cat note.txt > out.txt', inputs: ['src/**'], results: ['out.txt'] } }, { '.gitignore': 'note.txt\n', 'note.txt': 'one\n' });
+    runUnenforced(repo);
+    // The stamp in .stamps, and the result it vouches for in the tree, as run --write leaves them.
+    write(repo, 'out.txt', readFileSync(join(localStore(repo), 'results', 't', 'out.txt'), 'utf-8'));
+    commitStamp(repo, 't');
     write(repo, 'note.txt', 'two\n');
     const r = stamp(repo, ['audit']);
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /agree\s+t\s+the result differs: stamped "one"\s+now\s+"two"/);
+    assert.match(r.out, /agree\s+t\n\s+results that differ from the stamped ones \(1\):\n\s+changed\s+out\.txt/);
+    assert.equal(readFileSync(join(repo, 'out.txt'), 'utf-8'), 'one\n', 'the result the stamp vouches for is back');
   });
 
   test('fails when the rerun writes an output that differs from the stamped one, and names it', () => {
@@ -242,23 +244,24 @@ describe('stamp.mjs: each task built once from its config', async () => {
   const { skip: noEnforce } = await enforceNeeds();
 
   // Every key set, and the plainest task. The values are what the script wrote once FORMAT
-  // rose to 12 (for FULL, once the "untraceable" key was gone), so a change to how a task is
-  // built that moves the hash fails here. A change that raises FORMAT on purpose sets them anew.
+  // rose to 12 (for FULL, once "results" took the place of "result"), so a change to how a
+  // task is built that moves the hash fails here. A change that raises FORMAT on purpose sets
+  // them anew.
   const FULL = {
-    run: 'mkdir -p out && cat src/a.txt > out/a.txt',
+    run: 'mkdir -p out reports && cat src/a.txt > out/a.txt && echo 1 > reports/r.json',
     inputs: ['src/**', '!src/b.txt'],
     covered: ['README.md'],
     scratch: ['tmp/**'],
     outputs: ['out/**'],
+    results: ['reports/**'],
     env: ['MODEL'],
     tools: ['echo v1'],
-    result: 'reports/r.json',
   };
   test('the input hash of a fixed task on a fixed tree is the one it was', async () => {
     const repo = makeRepo({ full: FULL, pass: PASS });
     const r = runUnenforced(repo, [], { MODEL: 'a' });
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 'full').inputHash, '4034dfdb6aea8a84fbfa98b417f17dd584af5151926bedf34fff6e81ec2a855d');
+    assert.equal(stampOf(repo, 'full').inputHash, '5ea3b4aeae48783e59ebef1588a622cea633d8252f552abd49bf954bf1d43784');
     assert.equal(stampOf(repo, 'pass').inputHash, '684527c8656d65792d3bac0477f7d2d739a69436d52b82e36f51a629caf7bca3');
     assert.equal((await lib()).FORMAT, 12);
   });
@@ -320,33 +323,12 @@ describe('stamp.mjs: each task built once from its config', async () => {
     });
   }
 
-  for (const result of ['/tmp/r.json', '../r.json', 'out/../../r.json', '.', 'out/..', '.stamps/t.json', '.git/r.json', './.stamps']) {
-    test(`a "result" of ${JSON.stringify(result)}, which is not a file in the repo, exits 2 and names the task`, () => {
-      const r = stamp(makeRepo({ t: { ...PASS, result } }), ['check']);
-      assert.equal(r.status, 2, r.out);
-      assert.match(r.out, /task "t".*"result"/);
-    });
-  }
-
-  test('a "result" that starts ./ is read from where it names', () => {
-    const repo = makeRepo({ t: { run: 'mkdir -p reports && echo \'{"ok":1}\' > reports/r.json', inputs: ['src/**'], result: './reports/r.json' } });
-    write(repo, '.gitignore', 'reports/\n');
-    const r = runUnenforced(repo);
-    assert.equal(r.status, 0, r.out);
-    assert.deepEqual(stampOf(repo, 't').result, { ok: 1 });
-  });
-
-  test('a "result" that ends in a slash names the file without it', async () => {
-    const { buildTask } = await lib();
-    assert.equal(buildTask('t', { ...PASS, result: 'reports/r.json/' }).result, 'reports/r.json');
-  });
-
   test('buildTask fills the defaults and takes ./ off every glob', async () => {
     const { buildTask } = await lib();
-    const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['./out/**', './o/x'], result: './r/./x.json' });
+    const t = buildTask('t', { run: 'true', inputs: ['./src/**', '!./src/b.txt'], covered: ['./c'], scratch: ['././tmp/**'], outputs: ['./out/**', './o/x'], results: ['./r/**'] });
     assert.deepEqual(
-      { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, env: t.env, tools: t.tools, result: t.result },
-      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['out/**', 'o/x'], env: [], tools: [], result: 'r/x.json' },
+      { inputs: t.inputs, covered: t.covered, scratch: t.scratch, outputs: t.outputs, results: t.results, env: t.env, tools: t.tools },
+      { inputs: ['src/**', '!src/b.txt'], covered: ['c'], scratch: ['tmp/**'], outputs: ['out/**', 'o/x'], results: ['r/**'], env: [], tools: [] },
     );
     assert.equal(t.isInput('src/a.txt'), true);
     assert.equal(t.isInput('src/b.txt'), false);
@@ -355,6 +337,7 @@ describe('stamp.mjs: each task built once from its config', async () => {
     assert.equal(t.isOutput('out/a'), true);
     assert.equal(t.isOutput('o/x'), true);
     assert.equal(t.isOutput('o/y'), false);
+    assert.equal(t.isResult('r/x.json'), true);
     assert.deepEqual(t.definition.inputs, ['./src/**', '!./src/b.txt'], 'the hash reads the globs as the config writes them');
   });
 });
@@ -426,7 +409,7 @@ describe('stamp.mjs: what run sets up before a task, enforced or not', () => {
 // P/** or a file by its name, and any other entry exits 2 before a task runs.
 describe('stamp.mjs: the forms "scratch" and "outputs" take', async () => {
   const { skip } = await enforceNeeds();
-  const WHY = 'scratch and outputs name a whole folder as P/\\*\\* or a file by its name, since the kernel grants a folder whole or not at all';
+  const WHY = 'scratch, outputs and results name a whole folder as P/\\*\\* or a file by its name, since the kernel grants a folder whole or not at all';
 
   for (const [key, list, entry] of [
     ['scratch', ['build/**', '!build/vendor/**'], '!build/vendor/**'],

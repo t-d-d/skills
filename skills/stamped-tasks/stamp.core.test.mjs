@@ -250,10 +250,13 @@ describe('stamp.mjs: when a stamp is not written', () => {
     assert.equal(readFileSync(join(repo, 'log.txt'), 'utf-8'), 'ran\n');
   });
 
-  test("a result file's contents are copied into the stamp", () => {
-    const repo = makeRepo({ t: { run: `echo '{"score": 0.9}' > result.json`, inputs: ['src/**'], result: 'result.json' } });
+  test("a results file's hash is in the stamp, and its contents are not", () => {
+    const repo = makeRepo({ t: { run: `echo '{"score": 0.9}' > result.json`, inputs: ['src/**'], results: ['result.json'] } });
     runUnenforced(repo);
-    assert.deepEqual(stampOf(repo, 't').result, { score: 0.9 });
+    const s = stampOf(repo, 't');
+    assert.deepEqual(Object.keys(s.results), ['result.json']);
+    assert.match(s.resultHash, /^[0-9a-f]{64}$/);
+    assert.ok(!Object.hasOwn(s, 'result'));
   });
 });
 
@@ -772,27 +775,31 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     assert.ok(!existsSync(join(repo, 'log.txt')), 'the task did not run');
   });
 
-  test('a "result" that is there and cannot be read gets a note', () => {
-    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], result: 'result.json' } });
+  test('a folder where "results" names a file ends NO RESULT, not a crash, and the folder stays', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], results: ['result.json'] } });
     mkdirSync(join(repo, 'result.json'));
     const r = runUnenforced(repo);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /note: .*\bt\b.*result\.json.*cannot be read/);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /NO RESULT t\b/);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+    assert.ok(existsSync(join(repo, 'result.json')));
   });
 
-  test('a "result" under a path that is a file gets a note, not a crash', () => {
-    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], result: 'out/result.json' }, }, { out: 'a file\n' });
+  test('a "results" file under a path that is a file ends NO RESULT, not a crash', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], results: ['out/result.json'] }, }, { out: 'a file\n' });
     const r = runUnenforced(repo);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /note: .*\bt\b.*out\/result\.json/);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /NO RESULT t\b/);
+    assert.doesNotMatch(r.out, /\n\s+at /);
   });
 
-  test('a task that passes without writing the "result" it names gets a note, and its stamp', () => {
-    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], result: 'result.json' } });
+  test('a task that passes without writing the "results" it names gets no stamp, and the empty file made for it is gone', () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['src/**'], results: ['result.json'] } });
     const r = runUnenforced(repo);
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /note: .*\bt\b.*result\.json/);
-    assert.equal(stampOf(repo, 't').result, null);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /NO RESULT t\b/);
+    assert.ok(!hasStamp(repo, 't'));
+    assert.ok(!existsSync(join(repo, 'result.json')));
   });
 });
 

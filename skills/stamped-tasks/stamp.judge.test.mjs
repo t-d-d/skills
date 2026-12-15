@@ -7,7 +7,7 @@ import { lib } from './stamp.helpers.mjs';
 // before it runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED).
 // After a run, the first of these that applies decides the outcome: FAILED, REFUSED (a
 // refused read), UNSTABLE, CHANGED, DIFFERS (an output differs from the last commit, for run
-// --write), NO OUTPUT, else STAMPED.
+// --write), NO OUTPUT, NO RESULT, else STAMPED.
 // judgeRefusals: which of the refusals the reader found count, and how each is told.
 
 const { judgeRun, render, buildTask, judgeRefusals, FORMAT } = await lib();
@@ -21,6 +21,8 @@ const snap = (over = {}) => ({
   toolsFailed: [],
   outputs: { 'out/a.txt': H('2') },
   outputHash: H('o'),
+  results: {},
+  resultHash: null,
   ...over,
 });
 const none = (over = {}) => ({ reads: [], unplaced: [], writes: [], notes: [], ...over });
@@ -39,8 +41,6 @@ const facts = (over = {}) => ({
   after: snap(),
   differs: [],
   enforced: true,
-  result: null,
-  lost: null,
   ...over,
 });
 const code = (f, c = ctx()) => judgeRun(f, c).code;
@@ -93,8 +93,16 @@ describe('judgeRun: one case per outcome, in order', () => {
     assert.equal(code(facts({ after: snap({ outputs: {}, outputHash: H('e') }) })), 'NO OUTPUT');
   });
 
+  test('NO RESULT: it declares results and git sees none it wrote', () => {
+    const t = task({ results: ['rep/**'] });
+    assert.equal(code(facts({ after: snap({ results: {}, resultHash: H('e') }) }), ctx({ task: t })), 'NO RESULT');
+    assert.deepEqual(render(judgeRun(facts({ after: snap({ results: {}, resultHash: H('e') }) }), ctx({ task: t }))), [
+      'NO RESULT t: the task passed, and wrote no file its "results" match that git sees. A file git ignores cannot be a result. No stamp written.',
+    ]);
+  });
+
   test('STAMPED: the stamp it writes', () => {
-    const r = judgeRun(facts({ result: { ok: true } }), ctx());
+    const r = judgeRun(facts(), ctx());
     assert.equal(r.code, 'STAMPED');
     assert.deepEqual(r.stamp, {
       task: 't',
@@ -106,7 +114,6 @@ describe('judgeRun: one case per outcome, in order', () => {
       run: 'make',
       tools: {},
       definition: task().definition,
-      result: { ok: true },
       files: { 'src/a.txt': H('1').slice(0, 12) },
       outputHash: H('o'),
       outputs: { 'out/a.txt': H('2').slice(0, 12) },
@@ -178,13 +185,13 @@ describe('render: the lines run prints', () => {
     assert.match(lines.join('\n'), /STAMPED\s+t\s+\(1 files/);
   });
 
-  test('STAMPED, unenforced, with a result it did not write', () => {
-    const t = task({ outputs: undefined, result: 'r.json' });
-    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null }), lost: 'the run did not write it' }), ctx({ task: t }));
-    assert.deepEqual(render(r), [
-      'STAMPED  t  (1 files, unenforced, 2s)',
-      'note: t names "r.json" as its "result", and the run did not write it. The stamp holds null.',
-    ]);
+  test('STAMPED, unenforced, with results: the stamp holds their hashes, and the line counts them', () => {
+    const t = task({ outputs: undefined, results: ['rep/**'] });
+    const r = judgeRun(facts({ refusals: null, enforced: false, after: snap({ outputs: {}, outputHash: null, results: { 'rep/a.json': H('3') }, resultHash: H('r') }) }), ctx({ task: t }));
+    assert.equal(r.stamp.resultHash, H('r'));
+    assert.deepEqual(r.stamp.results, { 'rep/a.json': H('3').slice(0, 12) });
+    assert.ok(!Object.hasOwn(r.stamp, 'outputHash'));
+    assert.deepEqual(render(r), ['STAMPED  t  (1 files, 1 results, unenforced, 2s)']);
   });
 
   test('STAMPED with a refused write: the note, the list, then the line', () => {
@@ -275,10 +282,15 @@ describe('judgeRefusals: what counts, and how a refused write is told', () => {
     assert.deepEqual(r.notes, ['t: the task tried to remove or rename the folder dist, which its "outputs" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf dist" to "find dist -mindepth 1 -delete".']);
   });
 
-  test('a refused removal or replacement of the result says to put it in a folder the task owns', () => {
-    const r = judge(task({ result: 'result.json' }), [{ path: 'result.json', rights: ['ALL_FILE'] }], { writes: ['result.json'] });
+  test('a refused removal or replacement of a results file says to put it in a folder the task owns', () => {
+    const r = judge(task({ outputs: undefined, results: ['result.json'] }), [{ path: 'result.json', rights: ['ALL_FILE'] }], { writes: ['result.json'] });
     assert.deepEqual(r.writes, []);
-    assert.match(r.notes[0], /^t: the task tried to remove or replace result\.json, which its "result" names\. .*"result": "out\/result\.json" with "scratch": \["out\/\*\*"\]\.$/);
+    assert.match(r.notes[0], /^t: the task tried to remove or replace result\.json, which its "results" names\. .*"results": \["out\/\*\*"\] in place of "results": \["out\/result\.json"\]\.$/);
+  });
+
+  test('a refused removal of a folder "results" names says to empty it with find', () => {
+    const r = judge(task({ outputs: undefined, results: ['rep/**'] }), [{ path: 'rep', rights: ['ALL'] }], { writes: ['rep'] });
+    assert.deepEqual(r.notes, ['t: the task tried to remove or rename the folder rep, which its "results" names. An enforced task may empty such a folder and may not remove it. Change "rm -rf rep" to "find rep -mindepth 1 -delete".']);
   });
 
   test('a new folder directly in a folder above the repo gives the mkdir -p line, and a new file names the limit', () => {

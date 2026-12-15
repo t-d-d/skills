@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { lib, workflowText, write, makeRepo, stamp, stampOf, hasStamp, committedOf, localStore, runToStamps, runUnenforced, enforceNeeds, PASS } from './stamp.helpers.mjs';
 
@@ -189,7 +189,7 @@ describe('stamp.mjs: signed stamps', async () => {
   });
 
   test("with a key, the key's value is in no output and no stamp", { skip }, () => {
-    const repo = makeRepo({ t: { ...PASS, result: 'out.txt', scratch: ['out.txt'], run: 'echo "${STAMP_KEY:-none}" > out.txt' } });
+    const repo = makeRepo({ t: { ...PASS, results: ['out.txt'], run: 'echo "${STAMP_KEY:-none}" > out.txt' } });
     const outs = [
       stamp(repo, ['check'], withKey),
       stamp(repo, ['run'], withKey),
@@ -204,11 +204,11 @@ describe('stamp.mjs: signed stamps', async () => {
     assert.match(outs[6].out, /^agree\s+t\b/m, outs[6].out);
     const files = [
       ...readdirSync(join(repo, '.stamps')).map((f) => join(repo, '.stamps', f)),
-      ...readdirSync(localStore(repo)).map((f) => join(localStore(repo), f)),
+      ...readdirSync(localStore(repo), { recursive: true }).map((f) => join(localStore(repo), f)).filter((f) => statSync(f).isFile()),
     ];
     assert.ok(files.length >= 2);
     for (const f of files) assert.ok(!readFileSync(f, 'utf-8').includes(KEY), f);
-    assert.equal(committedOf(repo, 't').result, 'none');
+    assert.equal(readFileSync(join(repo, 'out.txt'), 'utf-8'), 'none\n', 'the task ran without the key, and run --write kept what it wrote');
   });
 
   test('a stale stamp with no signature prints STALE, not UNSIGNED', () => {
