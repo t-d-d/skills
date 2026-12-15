@@ -380,9 +380,14 @@ function hashSubmodule(root, rel, abs, recorded) {
     // A rename or a copy is followed by the name it came from.
     if (/[RC]/.test(rec.subarray(0, 2).toString('latin1'))) h.update(listed[++i] ?? '').update('\0');
     const at = Buffer.concat([Buffer.from(`${dir}/`), rec.subarray(3)]);
-    const st = lstatIfThere(at);
-    if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
-    else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
+    const shown = `${rel}/${rec.subarray(3).toString('utf8')}`;
+    const st = lstatIfThere(at, shown);
+    try {
+      if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
+      else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
+    } catch (e) {
+      cannot('read', shown, e);
+    }
     h.update('\0');
   }
   return h.digest('hex');
@@ -766,19 +771,22 @@ export function enforcementGap(env = process.env) {
 
 const hasWildcard = (g) => /[*?]/.test(g);
 /**
- * What lstat says of `abs`, or undefined where nothing is there: no such name, or a file where
- * a folder on the way to it should be, as where a tracked folder has become a file. Any other
- * failure, such as a folder that cannot be searched, throws. lstatOf below takes every failure
- * as nothing there.
+ * What lstat says of `abs`, or undefined where nothing is there: no such name, a file where a
+ * folder on the way to it should be, as where a tracked folder has become a file, or a loop of
+ * links on the way to it. Any other failure, such as a folder that cannot be searched, exits 2
+ * with a line that names `shown`, the path as the user knows it. lstatOf below takes every
+ * failure as nothing there.
  */
-export const lstatIfThere = (abs) => {
+export const lstatIfThere = (abs, shown = abs) => {
   try {
     return fs.lstatSync(abs);
   } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return undefined;
-    throw e;
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'ELOOP') return undefined;
+    return cannot('look at', shown, e);
   }
 };
+// Exits 2 where `shown` could not be looked at or read, saying why, as `EACCES: permission denied`.
+const cannot = (what, shown, e) => die(`could not ${what} ${shown}: ${e.message.split(',')[0]}. Make it readable, or remove it, and run stamp again`);
 // What lstat says of a path, or undefined where it cannot be looked at for any reason, as
 // under a file. lstatIfThere above throws where the failure is not that nothing is there.
 const lstatOf = (abs) => {

@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: a tracked path behind a loop of links or a refused folder no longer stops a run with a stack trace
+
+**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, `run` treats the file as gone and goes on, as `check` already did. Where a tracked path cannot be looked at, as in a folder that cannot be searched, and where a changed file in a submodule that a task reads cannot be read, the script exits 2 with a line that names the path and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
 
 **What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, though a submodule inside one still counts by its `git status` line, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.

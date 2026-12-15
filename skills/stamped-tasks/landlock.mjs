@@ -85,7 +85,7 @@ function coveredFolders(globs) {
   return out;
 }
 
-const isFolder = (abs) => lstatIfThere(abs)?.isDirectory() ?? false;
+const isFolder = (abs, shown) => lstatIfThere(abs, shown)?.isDirectory() ?? false;
 
 /**
  * The policy landlock.py applies for `task` in the repo at `root`. `task` holds the globs as
@@ -119,13 +119,13 @@ export function buildPolicy(root0, task, { report }) {
   };
   // Where a repo path, as `escaped` gives it, is on disk.
   const at = (f) => Buffer.concat([Buffer.from(`${root}/`), unescaped(f)]);
-  const coveredDirs = coveredFolders(covered).filter((p) => isFolder(path.join(root, p)) && real(path.join(root, p)));
+  const coveredDirs = coveredFolders(covered).filter((p) => isFolder(path.join(root, p), p) && real(path.join(root, p)));
   const writableDirs = [];
   for (const p of writableFolders(writable)) {
     const abs = path.join(root, p);
     let have = abs;
-    while (!lstatIfThere(have)) have = path.dirname(have);
-    if (!isFolder(have) || !real(have)) continue;
+    while (!lstatIfThere(have, path.relative(root, have))) have = path.dirname(have);
+    if (!isFolder(have, path.relative(root, have)) || !real(have)) continue;
     fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
     writableDirs.push(p);
   }
@@ -174,7 +174,7 @@ export function buildPolicy(root0, task, { report }) {
     start = i + 1;
     visible.add(f);
     if (skipped(f)) continue;
-    const st = lstatIfThere(at(f));
+    const st = lstatIfThere(at(f), f);
     // A link gets no rule, so its target has to be declared itself. A folder git lists, such as
     // a nested repo, is walked below like an ignored one. A path whose folder is now a link
     // would land on the link's target.
@@ -216,7 +216,7 @@ export function buildPolicy(root0, task, { report }) {
       if (e.isSymbolicLink()) continue;
       if (!visible.has(f)) grant(f, true);
       if (ruled.has(f) || (!visible.has(f) && (inIgnored || ignoredFiles.has(f)))) continue;
-      const st = lstatIfThere(at(f));
+      const st = lstatIfThere(at(f), f);
       if (st && st.nlink > 1) linked.push(unescaped(f).toString('utf8'));
     }
   })('', false);
