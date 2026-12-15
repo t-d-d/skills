@@ -64,10 +64,14 @@ import { DISCOVER_STRACE, REFUSAL_STRACE, printDiscovery, printRefusals, readDis
 // The version of the hashing and coverage rules. It is part of every input hash, so raising
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what a run accepts. A release that changes none of
-// those leaves it alone, and existing stamps stay fresh. 12: the kernel enforces a task's
-// globs in place of the trace reader, and a stamp says `enforced` in place of `traced`, so
-// every stamp runs once under the new model.
-export const FORMAT = 12;
+// those leaves it alone, and existing stamps stay fresh. 13: files are counted by the repo's
+// own .gitignore files alone, not by .git/info/exclude or a global core.excludesFile, so a
+// file only those ignored may now be an input.
+export const FORMAT = 13;
+
+// The ignore rules git lists files by: the repo's .gitignore files, and not .git/info/exclude
+// or the user's core.excludesFile, which differ from machine to machine.
+export const OWN_IGNORES = '--exclude-per-directory=.gitignore';
 
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
@@ -274,7 +278,7 @@ function nulRecords(out) {
 }
 
 /**
- * Tracked files plus untracked ones git does not ignore, each as { path, raw, abs }. An ignored
+ * Tracked files plus untracked ones no .gitignore in the repo ignores, each as { path, raw, abs }. An ignored
  * file cannot be an input. `raw` is the name's bytes as git gives them and `abs` the bytes of
  * where it is, so a name that is not UTF-8 is read where it is. `path` is the text the bytes
  * decode to, as scanTree keys the same name, so a refused read of it matches.
@@ -282,7 +286,7 @@ function nulRecords(out) {
 const repoFiles = (root) => {
   // git lists a path in conflict once for each stage of it.
   const seen = new Set();
-  return gitRecords(root, ['ls-files', '-co', '--exclude-standard', '-z'])
+  return gitRecords(root, ['ls-files', '-co', OWN_IGNORES, '-z'])
     .filter((raw) => !seen.has(raw.toString('latin1')) && seen.add(raw.toString('latin1')))
     .map((raw) => ({ path: raw.toString('utf8'), raw, abs: Buffer.concat([Buffer.from(`${root}/`), raw]) }));
 };
@@ -344,9 +348,10 @@ function hashFile(abs, executable) {
 }
 
 /**
- * A submodule, by the commit its checkout is at and by what `git status` shows changed in it,
- * with the bytes of each file it lists, so a second edit to a changed file shows too. One that
- * is not checked out is hashed by the commit git records for it.
+ * A submodule, by the commit its checkout is at, by what `git status` shows changed in its
+ * tracked files and the submodules inside it, and by its untracked files, which its own
+ * .gitignore files alone decide. Each file listed adds its bytes, so a second edit to a
+ * changed file shows too. One that is not checked out is hashed by the commit git records.
  */
 function hashSubmodule(root, rel, abs, recorded) {
   if (!abs.equals(Buffer.from(path.join(root, rel)))) die(`the submodule at ${rel} has a path that is not UTF-8, so git cannot be run in it`);
@@ -356,7 +361,19 @@ function hashSubmodule(root, rel, abs, recorded) {
   if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
   const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
   h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
-  const listed = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  // git status lists what changed in tracked files and in a submodule inside, which counts by
+  // its status line alone. Its untracked files follow the machine's ignore rules too, so they
+  // are dropped, and ls-files lists them by the submodule's own .gitignore files alone.
+  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=normal']);
+  const listed = [];
+  for (let i = 0; i < status.length; i++) {
+    const rec = status[i];
+    if (rec.subarray(0, 3).toString('latin1') === '?? ') continue;
+    listed.push(rec);
+    // A rename or a copy is followed by the name it came from.
+    if (/[RC]/.test(rec.subarray(0, 2).toString('latin1')) && i + 1 < status.length) listed.push(status[++i]);
+  }
+  listed.push(...gitRecords(dir, ['ls-files', '-o', OWN_IGNORES, '-z']).map((raw) => Buffer.concat([Buffer.from('?? '), raw])));
   for (let i = 0; i < listed.length; i++) {
     const rec = listed[i];
     h.update(rec).update('\0');
@@ -1249,7 +1266,7 @@ function execute(root, task, { enforce }) {
 
 /**
  * Runs a task and finds the facts judgeRun reads: `unlisted` where the tree could not be read,
- * `linked` where an undeclared file git does not ignore has a second name, else `exit` and `seconds`, and then
+ * `linked` where an undeclared file that no .gitignore in the repo ignores has a second name, else `exit` and `seconds`, and then
  * `refusedToStart` where the helper would not start the task, `unread` where the task removed
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
@@ -1374,9 +1391,9 @@ export function render(r) {
   } else if (code === 'DIFFERS') {
     lines.push(`DIFFERS  ${name}  (no stamp written)`, `    ${OFF_COMMIT}`, ...lists());
   } else if (code === 'NO OUTPUT') {
-    lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
+    lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file the repo's .gitignore files ignore cannot be an output. No stamp written.`);
   } else if (code === 'NO RESULT') {
-    lines.push(`NO RESULT ${name}: the task passed, and wrote no file its "results" match that git sees. A file git ignores cannot be a result. No stamp written.`);
+    lines.push(`NO RESULT ${name}: the task passed, and wrote no file its "results" match that git sees. A file the repo's .gitignore files ignore cannot be a result. No stamp written.`);
   } else {
     const { stamp } = r;
     const how = stamp.enforced ? 'enforced' : 'unenforced';

@@ -244,9 +244,8 @@ describe('stamp.mjs: each task built once from its config', async () => {
   const { skip: noEnforce } = await enforceNeeds();
 
   // Every key set, and the plainest task. The values are what the script wrote once FORMAT
-  // rose to 12 (for FULL, once "results" took the place of "result"), so a change to how a
-  // task is built that moves the hash fails here. A change that raises FORMAT on purpose sets
-  // them anew.
+  // rose to 13, so a change to how a task is built that moves the hash fails here. A change
+  // that raises FORMAT on purpose sets them anew.
   const FULL = {
     run: 'mkdir -p out reports && cat src/a.txt > out/a.txt && echo 1 > reports/r.json',
     inputs: ['src/**', '!src/b.txt'],
@@ -261,9 +260,9 @@ describe('stamp.mjs: each task built once from its config', async () => {
     const repo = makeRepo({ full: FULL, pass: PASS });
     const r = runUnenforced(repo, [], { MODEL: 'a' });
     assert.equal(r.status, 0, r.out);
-    assert.equal(stampOf(repo, 'full').inputHash, '5ea3b4aeae48783e59ebef1588a622cea633d8252f552abd49bf954bf1d43784');
-    assert.equal(stampOf(repo, 'pass').inputHash, '684527c8656d65792d3bac0477f7d2d739a69436d52b82e36f51a629caf7bca3');
-    assert.equal((await lib()).FORMAT, 12);
+    assert.equal(stampOf(repo, 'full').inputHash, '567854e9087b445948bdada9a3a7d9368b8ebf1e48c1bb5969fc604b305e63ab');
+    assert.equal(stampOf(repo, 'pass').inputHash, '76a5ece944689c8dae8714ff9bf72dc516a67b93eac1f2093a9b0a7c481c6416');
+    assert.equal((await lib()).FORMAT, 13);
   });
 
   test('an "inputs" glob that starts ./ stamps the files it names, and check reads stale after an edit', () => {

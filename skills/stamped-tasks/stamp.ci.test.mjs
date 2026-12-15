@@ -686,6 +686,33 @@ describe('the example workflow: the commit step and results', () => {
     assert.equal(git(work, 'diff', '--cached', '--name-only'), '', 'nothing else was staged');
   });
 
+  test("commits a results file that only the runner's info/exclude ignores", () => {
+    const origin = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    write(work, '.git/info/exclude', 'rep/\n');
+    runUnenforced(work);
+    write(work, 'rep/score.txt', readFileSync(kept(work, 't', 'rep/score.txt'), 'utf-8'));
+    commitStamp(work, 't');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(git(origin, 'show', '--name-only', '--format=', 'main').split('\n').sort(), ['.stamps/t.json', 'rep/score.txt']);
+  });
+
+  test("leaves out a file under .stamps that the repo's .gitignore ignores", () => {
+    const origin = makeRepo({ t: PASS }, { '.gitignore': '*.orig\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    commitStamp(work, 't');
+    write(work, '.stamps/t.json.orig', 'left over\n');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+
   test('fails, and commits nothing, where the script cannot list the results', () => {
     const origin = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
     const work = join(tempDir('stamped-work-'), 'clone');

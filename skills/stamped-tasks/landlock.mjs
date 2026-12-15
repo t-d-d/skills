@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lstatIfThere, matcher, wholeFolders as writableFolders } from './stamp.mjs';
+import { OWN_IGNORES, lstatIfThere, matcher, wholeFolders as writableFolders } from './stamp.mjs';
 
 /** The absolute path of landlock.py beside this file. */
 export const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'landlock.py');
@@ -96,7 +96,7 @@ const isFolder = (abs) => lstatIfThere(abs)?.isDirectory() ?? false;
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
  * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
  * one name that no rule lets the task read: such a file can be read through a name made
- * outside the repo before the run. It leaves out a file the repo's git ignores, which can never
+ * outside the repo before the run. It leaves out a file the repo's .gitignore files ignore, which can never
  * be an input. pnpm's store links in node_modules are such files. git's listing of ignored files
  * stops at a submodule or a nested repo, so the files those ignore still count.
  */
@@ -163,8 +163,9 @@ export function buildPolicy(root0, task, { report }) {
     return realFolders.get(dir);
   };
 
-  // Files git sees.
-  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  // Files git sees, by the repo's .gitignore files alone, as stamp.mjs lists them: not by
+  // .git/info/exclude or the user's core.excludesFile, which differ from machine to machine.
+  const listed = execFileSync('git', ['ls-files', '-co', OWN_IGNORES, '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const visible = new Set();
   let start = 0;
   for (let i = 0; i < listed.length; i++) {
@@ -182,7 +183,7 @@ export function buildPolicy(root0, task, { report }) {
   }
 
   // What git ignores: a folder, ending in "/", or a file. A file git lists is never ignored.
-  const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-standard', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const ignoredList = execFileSync('git', ['ls-files', '-oi', OWN_IGNORES, '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const ignoredFiles = new Set();
   const ignoredDirs = new Set();
   start = 0;
@@ -194,7 +195,7 @@ export function buildPolicy(root0, task, { report }) {
     else ignoredFiles.add(f);
   }
 
-  // Files git ignores, and a second name of any file git does not ignore.
+  // Files the repo's .gitignore files ignore, and a second name of any other file.
   const linked = [];
   // `inIgnored`: whether `rel` is in a folder git ignores.
   (function walk(rel, inIgnored) {
