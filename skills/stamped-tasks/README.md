@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the example workflow commits a stamp the runner's own ignore rules hide
+
+**What changed.** The commit step in `assets/github-workflow.yml` added `.stamps` with a plain `git add`, which follows the runner's `.git/info/exclude` and global `core.excludesFile` as well as the repo's `.gitignore`. On a runner whose rules covered a stamp, such as a global `*.json`, the new stamp was skipped, the step printed "No stamp changed." and the branch kept the old stamps. The step now lists the files under `.stamps` by the repo's `.gitignore` files alone and adds them with `--force`, as it does the results. A file under `.stamps` that the repo's `.gitignore` ignores is still left out.
+
+**What a copy does.** Take the new commit step from `assets/github-workflow.yml`.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the run step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.
