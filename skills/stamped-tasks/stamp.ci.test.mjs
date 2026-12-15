@@ -285,6 +285,7 @@ describe('stamp.mjs: where stamps live', async () => {
 // the example here to match, so the step stays tested.
 describe('the example workflow', () => {
   const githubOutput = () => join(tempDir('stamped-out-'), 'output');
+  const noSetsid = spawnSync('setsid', ['true']).status !== 0 && 'the run step runs the script under setsid, which is missing here';
 
   test('no script takes a ${{ }} expression, so each runs here as it runs there', () => {
     for (const name of ['Run stale tasks', 'Commit stamps', "Report the run's status"]) assert.doesNotMatch(step(name), /\$\{\{/);
@@ -293,7 +294,7 @@ describe('the example workflow', () => {
   // The step runs `run --write`, which needs Landlock, python3 and strace.
   // Where one is missing, it exits 1 before any task runs, so only that is
   // checked there; the stamps are checked only where the run is enforced.
-  test('the run step writes .stamps and records the exit status without failing', async () => {
+  test('the run step writes .stamps and records the exit status without failing', { skip: noSetsid }, async () => {
     assert.doesNotMatch(workflowText(), /STAMP_RUNNER|--require-|--no-enforce/);
     const { enforcementGap } = await lib();
     const repo = makeRepo({ t: PASS, bad: { run: 'false', inputs: ['src/**'] } });
@@ -410,7 +411,6 @@ describe('the example workflow', () => {
   // and SIGTERM 7.5 seconds later if the shell has not ended. A task still
   // running after the shell ends could write a stamp while the commit step
   // runs. A stand-in for stamp.mjs starts a task that writes a file later.
-  const noSetsid = spawnSync('setsid', ['true']).status !== 0 && 'the step runs the script under setsid, which is missing here';
   test('stopped as the runner stops it, the run step ends the script and its task before it ends, and records a failed run', { skip: noSetsid }, async () => {
     const dir = tempDir('stamped-stop-');
     const fake = join(dir, 'fake-stamp.mjs');
@@ -418,7 +418,8 @@ describe('the example workflow', () => {
       "import { spawnSync } from 'node:child_process';",
       "import { writeFileSync } from 'node:fs';",
       "writeFileSync('started', '');",
-      "spawnSync('sh', ['-c', 'sleep 2 && echo late > late-task'], { stdio: 'inherit' });",
+      // The task cleans up for a moment when it is signalled, as an eval may.
+      "spawnSync('sh', ['-c', 'trap \"sleep 1; echo done > cleaned-up; exit 1\" TERM; sleep 2 & wait; echo late > late-task'], { stdio: 'inherit' });",
       "writeFileSync('late-stamp', '');",
     ].join('\n'));
     const out = githubOutput();
@@ -433,7 +434,8 @@ describe('the example workflow', () => {
     assert.ok(existsSync(join(dir, 'started')), 'the stand-in never started');
     sh.kill('SIGINT');
     if (!(await within(1000))) sh.kill('SIGTERM');
-    assert.ok(await within(1000), 'the step did not end');
+    assert.ok(await within(3000), 'the step did not end');
+    assert.ok(existsSync(join(dir, 'cleaned-up')), 'the step ended before the task had');
     await sleep(2500);
     assert.ok(!existsSync(join(dir, 'late-task')), 'the task ran on after the step ended');
     assert.ok(!existsSync(join(dir, 'late-stamp')), 'the script ran on after the step ended');
