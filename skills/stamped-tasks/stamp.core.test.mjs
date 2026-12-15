@@ -759,6 +759,31 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo, /changed\s+lib/);
   });
 
+  test('an input that cannot be read ends check with a line that names it', {
+    skip: process.getuid?.() === 0 && 'root reads a file whatever its mode',
+  }, () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['a.txt'] } }, { 'a.txt': 'a\n' });
+    stamped(repo);
+    chmodSync(join(repo, 'a.txt'), 0o000);
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /^stamp: .*\ba\.txt\b.*EACCES/m);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  });
+
+  test('a changed file in a submodule that cannot be read ends check with a line that names it', {
+    skip: process.getuid?.() === 0 && 'root reads a file whatever its mode',
+  }, () => {
+    const repo = withSubmodule(SUB);
+    stamped(repo);
+    write(join(repo, 'lib'), 'l.txt', 'edited\n');
+    chmodSync(join(repo, 'lib/l.txt'), 0o000);
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /^stamp: .*lib\/l\.txt\b.*EACCES/m);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  });
+
   test('a submodule named in "inputs" with its files in "covered" stamps an enforced run', { skip: noEnforce }, () => {
     const repo = withSubmodule(SUB);
     const r = stamp(repo, ['run']);
@@ -777,6 +802,30 @@ describe('stamp.mjs: a failure that is reported, not hidden', async () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /STAMPED\s+t/);
     assert.doesNotMatch(r.out, /ENOTDIR/);
+  });
+  test('a tracked folder that has become a link to itself does not stop an enforced run', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat a.txt >/dev/null', inputs: ['a.txt'] } }, { 'a.txt': 'a\n', 'docs/pages/a.html': '<p>\n' });
+    rmSync(join(repo, 'docs/pages'), { recursive: true });
+    symlinkSync('pages', join(repo, 'docs/pages'));
+    const r = stamp(repo, ['run', 't', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t/);
+    assert.doesNotMatch(r.out, /ELOOP/);
+  });
+  test('a tracked folder that cannot be searched ends an enforced run with a line that names it', {
+    skip: skip || (process.getuid?.() === 0 && 'root searches every folder'),
+  }, () => {
+    const repo = makeRepo({ t: { run: 'cat a.txt >/dev/null', inputs: ['a.txt'] } }, { 'a.txt': 'a\n', 'docs/pages/a.html': '<p>\n' });
+    chmodSync(join(repo, 'docs/pages'), 0o000);
+    try {
+      const r = stamp(repo, ['run', 't', '--write']);
+      assert.notEqual(r.status, 0, r.out);
+      assert.match(r.out, /docs\/pages/);
+      assert.doesNotMatch(r.out, /\n\s+at /);
+      assert.equal(hasStamp(repo, 't'), false);
+    } finally {
+      chmodSync(join(repo, 'docs/pages'), 0o755);
+    }
   });
   test('a stamp that is not a JSON object is UNREADABLE: check, list and audit say so, and a plain run leaves it as it is', () => {
     const repo = makeRepo({ t: PASS });
