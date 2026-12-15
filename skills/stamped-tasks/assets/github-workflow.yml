@@ -186,9 +186,16 @@ jobs:
         # the stamps, by the repo's .gitignore files alone, and both are added
         # with --force, since the runner's own ignore rules (info/exclude, a
         # global excludes file) may hide one. A file under .stamps that the
-        # repo's .gitignore ignores is not listed, so it stays out.
+        # repo's .gitignore ignores is not listed, so it stays out, but a stamp
+        # it ignores fails the step, which would otherwise never commit it.
         run: |
           [ -d .stamps ] || exit 0
+          ignored="$(git ls-files -o -i --exclude-per-directory=.gitignore -- '.stamps/*.json')"
+          if [ -n "$ignored" ]; then
+            echo "The repo's .gitignore ignores these stamps. Take .stamps out of it:" >&2
+            echo "$ignored" >&2
+            exit 1
+          fi
           paths="$(git rev-parse --absolute-git-dir)/stamp-paths"
           node "$STAMP" outputs --results --nul > "$paths"
           git ls-files -z -co --exclude-per-directory=.gitignore -- .stamps >> "$paths"
