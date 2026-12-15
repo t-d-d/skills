@@ -9,7 +9,7 @@ A skill, a script and the script's tests. A task is a slow check (LLM evals, lar
 - The stamp is a file in the repo, so it holds on every branch that has the same inputs. There is no cache server.
 - A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
-- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so files that differ by machine cannot be outputs.
+- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes a checkout of the commit writes, so files that differ by machine cannot be outputs.
 - An enforced task may write only what it names as scratch, as an output or as a result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
@@ -58,6 +58,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 ## Changes
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
+
+### 2026-12-15: `run --write` compares outputs with the bytes a checkout writes
+
+**What changed.** `run --write` held a task's outputs to the last commit through `git diff` and `git ls-files -o`. git compares a file after its clean filters, and a stamp hashes the bytes on the disk, so a task could get a stamp for bytes a fresh checkout does not write, and `check` then printed `ALTERED` on main. It now has git write each output the commit holds into a folder of its own, through the repo's eol settings and smudge filters, and compares those bytes with the ones the task wrote. A file marked skip-worktree or assume-unchanged is compared the same way.
+
+**What a copy does.** Nothing.
+
+**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-14: a `results` key in place of `result`
 

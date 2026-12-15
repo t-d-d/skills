@@ -258,7 +258,11 @@ function loadTasks(root) {
 
 /** The NUL-separated records of a git command's output, each as bytes. */
 function gitRecords(root, args) {
-  const out = execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 });
+  return nulRecords(execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 }));
+}
+
+/** The NUL-separated records of bytes, each as bytes. */
+function nulRecords(out) {
   const records = [];
   for (let at = 0; at < out.length; ) {
     const end = out.indexOf(0, at);
@@ -1480,33 +1484,70 @@ function cli(root, argv) {
     return { ...st, local: local.state === 'unreadable' ? { state: 'missing', stamp: null } : local };
   };
 
-  // The files git sees that differ from the last commit, changed, added or removed, or null in a
-  // repo with no commit yet. Found once until a task runs. Any other git failure ends the command.
-  let changed;
-  const uncommitted = () => {
-    if (changed !== undefined) return changed;
-    const git = (...args) => {
-      const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
-      return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
-    };
-    // With renames shown, a rename out of the globs would list only the new path.
-    const found = [];
-    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']]) {
-      const r = git(...args);
-      if (!r.ok) {
-        const head = git('rev-parse', '--verify', '-q', 'HEAD');
-        if (head.status === 1 && !head.out) return (changed = null);
-        die(`git ${args.join(' ')} failed: ${r.why}`);
-      }
-      found.push(...r.out.split('\0').filter(Boolean));
+  // The files the last commit holds, as a Map from the path to { mode, raw }, `raw` the name's
+  // bytes as git gives them, read once, or
+  // null in a repo with no commit yet. Any other git failure ends the command.
+  let head;
+  const headEntries = () => {
+    if (head !== undefined) return head;
+    const r = spawnSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { cwd: root, maxBuffer: 1 << 30 });
+    if (r.status !== 0) {
+      const v = spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, encoding: 'utf8' });
+      if (v.status === 1 && !v.stdout) return (head = null);
+      die(`git ls-tree -r HEAD failed: ${(r.stderr?.toString() || r.error?.message || `exit ${r.status ?? r.signal}`).trim()}`);
     }
-    return (changed = found);
+    head = new Map();
+    for (const rec of nulRecords(r.stdout)) {
+      const tab = rec.indexOf(9);
+      const [mode] = rec.subarray(0, tab).toString('utf8').split(' ');
+      const raw = rec.subarray(tab + 1);
+      head.set(raw.toString('utf8'), { mode, raw });
+    }
+    return head;
   };
-  // The outputs of a task that differ from the last commit, sorted, or null where there is none.
-  const offCommit = (task) => {
+  // What a checkout of the last commit writes for each path, hashed as `snapshot` hashes it, kept
+  // across tasks. git compares a file after its clean filters, so a file it calls unchanged can
+  // still differ on the disk. git writes these paths into a folder of their own, through an index
+  // of its own, so its smudge filters and eol settings give the bytes a checkout gives.
+  const checkoutHashes = new Map();
+  const hashCheckout = (paths) => {
+    if (!paths.length) return;
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-checkout-')));
+    try {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index') };
+      const git = (args, input) => {
+        const r = spawnSync('git', args, { cwd: root, env, input, maxBuffer: 1 << 30 });
+        if (r.status !== 0) die(`git ${args.join(' ')} failed: ${(r.stderr?.toString() || r.error?.message || `exit ${r.status ?? r.signal}`).trim()}`);
+      };
+      git(['read-tree', 'HEAD']);
+      const into = path.join(tmp, 'tree');
+      git(['checkout-index', '-z', '--stdin', `--prefix=${into}/`], Buffer.concat(paths.flatMap((f) => [head.get(f).raw, Buffer.from([0])])));
+      for (const f of paths) {
+        const at = Buffer.concat([Buffer.from(`${into}/`), head.get(f).raw]);
+        const st = fs.lstatSync(at);
+        if (st.isFile()) checkoutHashes.set(f, hashFile(at, head.get(f).mode === '100755'));
+        else if (st.isSymbolicLink()) {
+          // A link is hashed with what it points at, and that is in the working tree.
+          const link = Buffer.concat([Buffer.from(`${root}/`), head.get(f).raw]);
+          const same = lstatOf(link)?.isSymbolicLink() && fs.readlinkSync(link) === fs.readlinkSync(at);
+          checkoutHashes.set(f, same ? hashLink(link) : `symlink\0${fs.readlinkSync(at)}`);
+        }
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  // The outputs of a task whose bytes in `snap` are not the ones a checkout of the last commit
+  // writes, changed, added or removed, sorted, or null where there is no commit.
+  const offCommit = (task, snap) => {
     if (!task.outputs.length) return [];
-    const files = uncommitted();
-    return files && [...new Set(files.filter((f) => !ALWAYS_IGNORED(f) && task.isOutput(f)))].sort();
+    const entries = headEntries();
+    if (!entries) return null;
+    const mine = [...entries].filter(([f, e]) => !ALWAYS_IGNORED(f) && task.isOutput(f) && e.mode !== '160000').map(([f]) => f);
+    hashCheckout(mine.filter((f) => !checkoutHashes.has(f)));
+    const off = new Set(mine.filter((f) => snap.outputs[f] !== checkoutHashes.get(f)));
+    for (const f of Object.keys(snap.outputs)) if (!entries.has(f)) off.add(f);
+    return [...off].sort();
   };
 
   const check = (tasks) => {
@@ -1591,7 +1632,7 @@ function cli(root, argv) {
         return false;
       };
       if (p.copy && !blocked.length) {
-        const off = offCommit(task);
+        const off = offCommit(task, before.snap);
         if (off?.length) {
           for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
           return false;
@@ -1629,7 +1670,6 @@ function cli(root, argv) {
         if (keep && write) dropAside(localStore(), name);
         else putBack(root, localStore(), name);
         tree.drop();
-        changed = undefined;
         return kept;
       };
       try {
@@ -1646,9 +1686,8 @@ function cli(root, argv) {
             tree.drop();
           }
           facts = gatherRun(tree, task, name, { enforce });
-          changed = undefined;
           // run --write stamps outputs only where they are the files the last commit holds.
-          if (write && facts.after) facts.offCommit = offCommit(task);
+          if (write && facts.after) facts.offCommit = offCommit(task, facts.after);
         }
       } catch (e) {
         settle(false);

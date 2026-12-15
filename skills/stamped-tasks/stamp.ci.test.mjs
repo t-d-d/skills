@@ -178,6 +178,50 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.ok(!hasCommitted(removed, 't'));
   });
 
+  // git compares a file after its clean filters, and a stamp hashes the bytes on the disk, so
+  // an output is held to the bytes a checkout of the last commit writes for it.
+  test('run --write prints DIFFERS where git sees no change but a checkout writes other bytes, as with eol=crlf and a task that writes LF', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    assert.equal(git(repo, 'diff', '--name-only', 'HEAD'), '', 'git sees no change before the run');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('run --write stamps a task under eol=crlf that writes the CRLF bytes a checkout writes', { skip }, () => {
+    const repo = makeRepo({ t: { ...BUILD, run: "mkdir -p out && printf 'A\\r\\n' > out/a.txt" } }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write stamps a task whose outputs are the executable file and the link the commit holds, and prints DIFFERS where the link points elsewhere', { skip }, () => {
+    const run = (target) => `mkdir -p out && printf '#!/bin/sh\\n' > out/x.sh && chmod +x out/x.sh && ln -sfn ${target} out/link`;
+    const repo = makeRepo({ t: { ...BUILD, run: run('../src/a.txt') } });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'build');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+    config(repo, { t: { ...BUILD, run: run('../src/b.txt') } });
+    git(repo, 'commit', '-q', '-am', 'point elsewhere');
+    const d = stamp(repo, ['run', '--write']);
+    assert.equal(d.status, 1, d.out);
+    assert.match(d.out, /^DIFFERS  t\b[\s\S]*^\s+out\/link$/m);
+    assert.doesNotMatch(d.out, /^\s+out\/x\.sh$/m);
+  });
+
+  test('run --write prints DIFFERS where an output marked skip-worktree differs from the last commit', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    git(repo, 'update-index', '--skip-worktree', 'out/a.txt');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
   test('a plain run stamps whatever the commit holds, and run --write then copies nothing and prints DIFFERS', { skip }, () => {
     const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
     const p = stamp(repo, ['run']);
