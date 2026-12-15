@@ -65,7 +65,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.** Nothing.
 
-**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. No stamp goes stale: the format version did not rise.
+**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. An output with a smudge filter that fails where `run --write` runs, as git-lfs does without its objects, now ends the command. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-14: a `results` key in place of `result`
 

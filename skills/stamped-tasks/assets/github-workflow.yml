@@ -120,7 +120,8 @@ jobs:
         if: ${{ !cancelled() }}
         # The stamps, and the files the "results" of the tasks fresh in .stamps
         # match, which differ on each run. Not the outputs: run --write stamps
-        # a task only where its outputs are the files the last commit holds.
+        # a task only where its outputs are the bytes a checkout of the last
+        # commit writes.
         env:
           STAMP_KEY: ${{ secrets.STAMP_KEY }}
         # The paths go to git through a file, read literally, so a name git

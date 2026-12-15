@@ -147,7 +147,7 @@ describe('stamp.mjs: where stamps live', async () => {
   });
 
   // run --write stamps a task with outputs only where each is the file the last commit holds.
-  const LINE = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
+  const LINE = 'the outputs differ from what a checkout of the last commit writes. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine, or .gitattributes changes them on checkout.';
   test('run --write prints DIFFERS and writes no stamp where a committed output differs from what the task writes, and stamps it once that is committed', { skip }, () => {
     const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
     const r = stamp(repo, ['run', '--write']);
@@ -189,6 +189,15 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.ok(!hasCommitted(repo, 't'));
   });
 
+  test('run --write reads eol settings from the last commit, not from a .gitattributes changed since', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    write(repo, '.gitattributes', '* -text\n');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
   test('run --write stamps a task under eol=crlf that writes the CRLF bytes a checkout writes', { skip }, () => {
     const repo = makeRepo({ t: { ...BUILD, run: "mkdir -p out && printf 'A\\r\\n' > out/a.txt" } }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
     const r = stamp(repo, ['run', '--write']);
@@ -211,6 +220,17 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.equal(d.status, 1, d.out);
     assert.match(d.out, /^DIFFERS  t\b[\s\S]*^\s+out\/link$/m);
     assert.doesNotMatch(d.out, /^\s+out\/x\.sh$/m);
+  });
+
+  test('run --write stamps a task whose outputs are two committed names that are not UTF-8 and read as the same text', { skip }, () => {
+    const run = `mkdir -p out && printf 'x\\n' > "out/b$(printf '\\376')" && printf 'y\\n' > "out/b$(printf '\\377')"`;
+    const repo = makeRepo({ t: { ...BUILD, run } });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'build');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
   });
 
   test('run --write prints DIFFERS where an output marked skip-worktree differs from the last commit', { skip }, () => {
