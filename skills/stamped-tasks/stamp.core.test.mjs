@@ -657,21 +657,9 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
   });
 
   test('an untracked file in a submodule inside a submodule makes the stamp stale', () => {
-    const nest = tempDir('stamped-nest-');
-    initRepo(nest);
-    write(nest, 'n.txt', 'n\n');
-    git(nest, 'add', '-A');
-    git(nest, 'commit', '-q', '-m', 'nest');
-    const repo = withSubmodule({ run: 'true', inputs: ['lib'] });
-    const lib = join(repo, 'lib');
-    git(lib, 'config', 'user.name', 'someone');
-    git(lib, 'config', 'user.email', 'someone@example.com');
-    git(lib, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', nest, 'nest');
-    git(lib, 'commit', '-q', '-m', 'nest');
-    git(repo, 'add', 'lib');
-    git(repo, 'commit', '-q', '-m', 'lib with nest');
+    const repo = withNested();
     stamped(repo);
-    write(join(lib, 'nest'), 'untracked.txt', 'u\n');
+    write(join(repo, 'lib/nest'), 'untracked.txt', 'u\n');
     stale(repo, /changed\s+lib/);
   });
 
@@ -685,6 +673,57 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.equal(r.status, 0, r.out);
     assert.ok(Object.hasOwn(stampOf(c, 't').files, 'lib'), r.out);
     assert.equal(stamp(c, ['check']).status, 0);
+  });
+
+  // withSubmodule's lib, with a clean submodule of its own at lib/nest, and its index.
+  const withNested = () => {
+    const nest = tempDir('stamped-nest-');
+    initRepo(nest);
+    write(nest, 'n.txt', 'n\n');
+    git(nest, 'add', '-A');
+    git(nest, 'commit', '-q', '-m', 'nest');
+    const repo = withSubmodule({ run: 'true', inputs: ['lib'] });
+    const lib = join(repo, 'lib');
+    git(lib, 'config', 'user.name', 'someone');
+    git(lib, 'config', 'user.email', 'someone@example.com');
+    git(lib, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', nest, 'nest');
+    git(lib, 'commit', '-q', '-m', 'nest');
+    git(repo, 'add', 'lib');
+    git(repo, 'commit', '-q', '-m', 'lib with nest');
+    return repo;
+  };
+
+  test('a submodule inside the submodule moved to a new commit, and staged, makes the stamp stale', () => {
+    const repo = withNested();
+    stamped(repo);
+    const nest = join(repo, 'lib/nest');
+    git(nest, 'config', 'user.name', 'someone');
+    git(nest, 'config', 'user.email', 'someone@example.com');
+    git(nest, 'commit', '-q', '--allow-empty', '-m', 'next');
+    git(join(repo, 'lib'), 'add', 'nest');
+    stale(repo, /changed\s+lib/);
+  });
+
+  test('a stamp written with a clean submodule inside the submodule checked out is fresh where neither is', () => {
+    const repo = withNested();
+    stamped(repo);
+    const copy = tempDir('stamped-clone-');
+    git(copy, 'clone', '-q', repo, 'c');
+    const r = stamp(join(copy, 'c'), ['check']);
+    assert.equal(r.status, 0, r.out);
+  });
+
+  test('a submodule inside the submodule whose name is not UTF-8 is hashed by the commit recorded for it', { skip: noOddName }, () => {
+    const repo = withNested();
+    const lib = join(repo, 'lib');
+    const object = git(lib, 'rev-parse', 'HEAD:nest');
+    // Node passes arguments as UTF-8, so the name's bytes go to git through its input.
+    const r = spawnSync('git', ['update-index', '--index-info'], { cwd: lib, input: Buffer.concat([Buffer.from(`160000 ${object}\t`), Buffer.from([0x6e, 0xe9]), Buffer.from('\n')]) });
+    assert.equal(r.status, 0, r.stderr?.toString());
+    git(lib, 'commit', '-q', '-m', 'odd');
+    git(repo, 'add', 'lib');
+    git(repo, 'commit', '-q', '-m', 'lib with an odd name');
+    stamped(repo);
   });
 
   test('a stamp written with the submodule checked out is fresh where it is not', () => {

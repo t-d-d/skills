@@ -96,7 +96,7 @@ const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirect
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
  * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
  * one name that no rule lets the task read: such a file can be read through a name made
- * outside the repo before the run. It leaves out a file the repo's git ignores, which can never
+ * outside the repo before the run. It leaves out a file the repo's .gitignore files ignore, which can never
  * be an input. pnpm's store links in node_modules are such files. git's listing of ignored files
  * stops at a submodule or a nested repo, so the files those ignore still count.
  */
@@ -195,7 +195,7 @@ export function buildPolicy(root0, task, { report }) {
     else ignoredFiles.add(f);
   }
 
-  // Files git ignores, and a second name of any file git does not ignore.
+  // Files the repo's .gitignore files ignore, and a second name of any other file.
   const linked = [];
   // `inIgnored`: whether `rel` is in a folder git ignores.
   (function walk(rel, inIgnored) {
