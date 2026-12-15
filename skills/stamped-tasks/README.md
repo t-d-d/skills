@@ -9,7 +9,7 @@ A skill, a script and the script's tests. A task is a slow check (LLM evals, lar
 - The stamp is a file in the repo, so it holds on every branch that has the same inputs. There is no cache server.
 - A plain `stamp run` remembers a pass on the machine, in the repo's git folder, so the pre-push check does not run the task again. It leaves `.stamps` alone. CI runs `stamp run --write`, which writes `.stamps` from an enforced run only.
 - A task declares its inputs as globs. Each full run is enforced: the kernel, through Landlock, refuses the task a read of a repo file its globs do not declare, and such a run gets no stamp.
-- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes the commit holds, so files that differ by machine cannot be outputs.
+- A build declares its outputs as globs too. The stamp holds a hash of each, so the cheap check fails on an output edited by hand. CI stamps a build only where it writes the bytes a checkout of the commit writes, so files that differ by machine cannot be outputs.
 - An enforced task may write only what it names as scratch, as an output or as a result, and the kernel refuses any other write in the repo. A task that changes a file from before the run in a way the kernel allows, such as a `chmod`, gets no stamp.
 - `stamp discover <task>` runs a task with nothing enforced and lists what it read that its globs do not declare, to write the globs from.
 - A session and a workflow run the same copy of the script, so they agree on what a stamp means.
@@ -20,7 +20,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## What it needs
 
-- Node 18 or later and git, for the script. It has no other dependency.
+- Node 18 or later and git, for the script, and git 2.42 or later for `run --write`. It has no other dependency.
 - Linux with Landlock ABI 2 or later (kernel 5.19), python3 with `ctypes`, and `strace` 5.15 or later, to enforce a run. ABI 3 (kernel 6.2) is advised. On macOS, and where one of these is missing or ptrace is not allowed, a plain run remembers an unenforced pass, and `run --write` exits 1. A repo whose CI cannot enforce cannot have committed stamps.
 - bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo. The enforced cases skip where enforcement is not possible.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
@@ -69,6 +69,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 2. Take the "Run stale tasks" step's `run:` script from `assets/github-workflow.yml`. A runner needs `setsid`, which Ubuntu has. Keep job control off in that step, as it is by default.
 
 **What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
+
+### 2026-12-15: `run --write` compares outputs with the bytes a checkout writes
+
+**What changed.** `run --write` held a task's outputs to the last commit through `git diff` and `git ls-files -o`. git compares a file after its clean filters, and a stamp hashes the bytes on the disk, so a task could get a stamp for bytes a fresh checkout does not write, and `check` then printed `ALTERED` on main. It now has git write each output the commit holds into a folder of its own, through the repo's eol settings and smudge filters, and compares those bytes with the ones the task wrote. A file marked skip-worktree or assume-unchanged is compared the same way.
+
+**What a copy does.** Nothing.
+
+**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. An output whose filter is marked required and fails where `run --write` runs, as git-lfs does without its objects, now ends the command. `run --write` needs git 2.42 or later. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: the example workflow refreshes the index before it runs tasks enforced
 
