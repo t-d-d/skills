@@ -759,6 +759,18 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo, /changed\s+lib/);
   });
 
+  test('an input that cannot be read ends check with a line that names it', {
+    skip: process.getuid?.() === 0 && 'root reads a file whatever its mode',
+  }, () => {
+    const repo = makeRepo({ t: { run: 'true', inputs: ['a.txt'] } }, { 'a.txt': 'a\n' });
+    stamped(repo);
+    chmodSync(join(repo, 'a.txt'), 0o000);
+    const r = stamp(repo, ['check']);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /^stamp: .*\ba\.txt\b.*EACCES/m);
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  });
+
   test('a changed file in a submodule that cannot be read ends check with a line that names it', {
     skip: process.getuid?.() === 0 && 'root reads a file whatever its mode',
   }, () => {

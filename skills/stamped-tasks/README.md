@@ -59,9 +59,9 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
-### 2026-12-15: a tracked path behind a loop of links or a refused folder no longer stops a run with a stack trace
+### 2026-12-15: a loop of links or a file that cannot be read no longer stops the script with a stack trace
 
-**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, `run` treats the file as gone and goes on, as `check` already did. Where a tracked path cannot be looked at, as in a folder that cannot be searched, and where a changed file in a submodule that a task reads cannot be read, the script exits 2 with a line that names the path and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace.
+**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, an enforced `run` treats the file as gone and goes on, as `check` already did. Where a file a task reads cannot be read, in the repo or as a changed file in a submodule the task reads, the script exits 2 with a line that names the file and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace. A folder that cannot be listed still ends an enforced run `UNLISTED`, as before.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 
