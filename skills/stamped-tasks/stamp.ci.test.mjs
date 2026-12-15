@@ -497,12 +497,13 @@ describe('the example workflow', () => {
   // step runs. A stand-in for stamp.mjs runs `task`, a shell script that
   // writes `started` once it is ready to be signalled. The step is sent
   // SIGINT, and SIGTERM after `term` ms if it has not ended.
-  const stopStep = async (task, { term = 1000, end = 3000 } = {}) => {
+  const stopStep = async (task, { term = 1000, end = 3000, script = [] } = {}) => {
     const dir = tempDir('stamped-stop-');
     const fake = join(dir, 'fake-stamp.mjs');
     writeFileSync(fake, [
       "import { spawnSync } from 'node:child_process';",
       "import { writeFileSync } from 'node:fs';",
+      ...script,
       `spawnSync('sh', ['-c', ${JSON.stringify(task)}], { stdio: 'inherit' });`,
       "writeFileSync('late-stamp', '');",
     ].join('\n'));
@@ -557,6 +558,18 @@ describe('the example workflow', () => {
     for (let i = 0; i < 20 && alive(pid); i++) await sleep(50);
     assert.ok(!alive(pid), 'the task ran on after the step ended');
     assert.match(output(), /^status=[1-9]\d*\n$/);
+  });
+
+  // The 5 seconds count from the signal, and the script is in them too.
+  test('stopped as the runner stops it, the run step kills a script that does not end before the runner kills the step', { skip: noSetsid }, async () => {
+    const { dir, ended } = await stopStep(': > started; sleep 30', {
+      term: 7500,
+      end: 2000,
+      script: ["process.on('SIGTERM', () => {});", "setTimeout(() => writeFileSync('late-timer', ''), 8000);"],
+    });
+    assert.ok(ended, 'the step did not end before the runner would kill it');
+    await sleep(3000);
+    assert.ok(!existsSync(join(dir, 'late-timer')), 'the script ran on after the step was stopped');
   });
 
   test("the status step exits with the run's status, and fails when there is none", () => {

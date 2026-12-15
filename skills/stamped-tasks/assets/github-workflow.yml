@@ -132,8 +132,9 @@ jobs:
       # process group of its own, and the shell signals that group, waits up to
       # 5 seconds for every process in it to end, and kills what is left, so
       # no stamp or task writes while the commit step runs. A process a task
-      # started in a group of its own runs on. setsid starts no group of its
-      # own where job control is on, so leave it off, as a step has it.
+      # started in a group of its own runs on. Leave job control off, as a
+      # step has it: where it is on, setsid forks, and $pid names a process
+      # that has already ended.
       - name: Run stale tasks
         id: run
         # ADJUST: the longest the stale tasks may run together, leaving the
@@ -155,15 +156,15 @@ jobs:
           setsid node "$STAMP" run --write & pid=$!
           [ -z "$stop" ] || end_group TERM
           wait "$pid" || status=$?
-          # A signal ends a wait before the script ends.
-          while kill -0 "$pid" 2>/dev/null; do wait "$pid" || true; done
+          # A signal ends the wait above. The script and its tasks get 5
+          # seconds from then to end, and what is left is killed: the runner
+          # kills this shell 10 seconds after its first signal, and leaves the
+          # group running.
           if [ -n "$stop" ]; then
-            # The tasks get 5 seconds to clean up, and what is left is killed:
-            # the runner kills this shell 10 seconds after its first signal,
-            # and leaves the group running.
             for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
             end_group KILL
           fi
+          wait "$pid" 2>/dev/null || true
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
       # and after "Run stale tasks" reaches its timeout. Not in a cancelled
