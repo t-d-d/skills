@@ -845,6 +845,54 @@ describe('the example workflow: the commit step and results', () => {
     assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
   });
 
+  for (const rule of ['.stamps/', '.stamps/*.json']) {
+    test(`fails, names the stamp and commits nothing, where the repo's .gitignore ignores a stamp with "${rule}"`, () => {
+      const origin = makeRepo({ t: PASS }, { '.gitignore': `${rule}\n` });
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+      git(origin, 'checkout', '-q', '--detach');
+      runUnenforced(work);
+      commitStamp(work, 't');
+      const head = git(origin, 'rev-parse', 'main');
+      const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stdout + r.stderr, /\.stamps\/t\.json/);
+      assert.equal(git(origin, 'rev-parse', 'main'), head);
+    });
+  }
+
+  test("commits a stamp that only the runner's info/exclude ignores", () => {
+    const origin = makeRepo({ t: PASS });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    commitStamp(work, 't');
+    write(work, '.git/info/exclude', '.stamps/*.json\n');
+    assert.equal(git(work, 'check-ignore', '.stamps/t.json'), '.stamps/t.json', 'the rule took effect');
+    const r = runStep('Commit stamps', { HOME: work, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+
+  test("commits a stamp that only the runner's global excludes file ignores, and still leaves out one the repo's .gitignore ignores", () => {
+    const origin = makeRepo({ t: PASS }, { '.gitignore': '*.orig\n' });
+    const work = join(tempDir('stamped-work-'), 'clone');
+    git(tmpdir(), 'clone', '-q', ...NO_SIGN, `file://${origin}`, work);
+    git(origin, 'checkout', '-q', '--detach');
+    runUnenforced(work);
+    commitStamp(work, 't');
+    write(work, '.stamps/t.json.orig', 'left over\n');
+    const home = tempDir('stamped-home-');
+    write(home, 'ignore', '*.json\n');
+    write(home, '.gitconfig', `[core]\n\texcludesFile = ${join(home, 'ignore')}\n`);
+    const global = { GIT_CONFIG_GLOBAL: join(home, '.gitconfig') };
+    assert.equal(git(work, 'check-ignore', '.stamps/t.json', { env: global }), '.stamps/t.json', 'the rule took effect');
+    const r = runStep('Commit stamps', { HOME: home, ...global, STAMP: SCRIPT }, work);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'show', '--name-only', '--format=', 'main'), '.stamps/t.json');
+  });
+
   test('fails, and commits nothing, where the script cannot list the results', () => {
     const origin = makeRepo({ t: EVAL }, { 'rep/score.txt': '1\n' });
     const work = join(tempDir('stamped-work-'), 'clone');
