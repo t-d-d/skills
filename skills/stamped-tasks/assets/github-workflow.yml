@@ -150,19 +150,21 @@ jobs:
           status=0
           pid=
           stop=
-          end_group() { [ -z "$pid" ] || kill "-$1" -- "-$pid" "$pid" 2>/dev/null || true; }
+          # The script itself too, in case setsid has not run yet.
+          end_group() { [ -z "$pid" ] || kill -TERM -- "-$pid" "$pid" 2>/dev/null || true; }
           # The first signal stops the run. The runner's second does nothing more.
-          trap '[ -n "$stop" ] || { stop=1; end_group TERM; }' INT TERM
+          trap '[ -n "$stop" ] || { stop=1; end_group; }' INT TERM
           setsid node "$STAMP" run --write & pid=$!
-          [ -z "$stop" ] || end_group TERM
+          [ -z "$stop" ] || end_group
           wait "$pid" || status=$?
           # A signal ends the wait above. The script and its tasks get 5
           # seconds from then to end, and what is left is killed: the runner
           # kills this shell 10 seconds after its first signal, and leaves the
           # group running.
           if [ -n "$stop" ]; then
-            for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
-            end_group KILL
+            end=$((SECONDS + 5))
+            while [ "$SECONDS" -lt "$end" ] && kill -0 -- "-$pid" 2>/dev/null; do sleep 0.1; done
+            kill -KILL -- "-$pid" 2>/dev/null || true
           fi
           wait "$pid" 2>/dev/null || true
           echo "status=$status" >> "$GITHUB_OUTPUT"

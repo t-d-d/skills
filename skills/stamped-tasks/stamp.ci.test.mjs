@@ -503,6 +503,7 @@ describe('the example workflow', () => {
     writeFileSync(fake, [
       "import { spawnSync } from 'node:child_process';",
       "import { writeFileSync } from 'node:fs';",
+      "writeFileSync('script-pid', String(process.pid));",
       ...script,
       `spawnSync('sh', ['-c', ${JSON.stringify(task)}], { stdio: 'inherit' });`,
       "writeFileSync('late-stamp', '');",
@@ -521,6 +522,10 @@ describe('the example workflow', () => {
     if (!(await within(term))) sh.kill('SIGTERM');
     const ended = await within(end);
     if (!ended) sh.kill('SIGKILL');
+    // The script leads its group, so what a failed case left running ends here.
+    try {
+      process.kill(-Number(readFileSync(join(dir, 'script-pid'), 'utf-8')), 'SIGKILL');
+    } catch {}
     return { dir, ended, output: () => readFileSync(out, 'utf-8') };
   };
   // A killed process whose parent has gone waits as a zombie until it is
