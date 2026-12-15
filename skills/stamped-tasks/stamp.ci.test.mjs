@@ -494,13 +494,45 @@ describe('the example workflow', () => {
   // workflow-level groups, so the stamp job needs a group of its own, or both
   // push to the branch at once. It queues rather than cancels, so a push to
   // the pull request does not stop a manual run before it commits.
-  test("the stamp job's concurrency group is keyed by the branch alone, and queues", () => {
+  test("the stamp job's concurrency group is keyed by the branch, not the event, and queues", () => {
     const text = jobs().stamp.join('\n');
     const m = text.match(/^ {4}concurrency:\n {6}group: (.*)\n {6}cancel-in-progress: (.*)$/m);
     assert.ok(m, 'the stamp job has no concurrency group of its own');
     assert.match(m[1], /github\.head_ref \|\| github\.ref_name/);
     assert.doesNotMatch(m[1], /event_name/);
     assert.equal(m[2], 'false');
+  });
+
+  // A fork's branch can share a name with a branch here or in another fork,
+  // as every `patch-1` does. Keyed by the branch alone, a fork's run on
+  // `feature` would cancel a run on `feature` here, or replace its waiting
+  // stamp job, and the reverse.
+  test('a fork and this repo on branches of one name fall in different concurrency groups', () => {
+    /** A group key with each `${{ a || b }}` worked out against `ctx`, as GitHub does. */
+    const group = (key, ctx) =>
+      key.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expr) =>
+        expr.split('||').map((path) => path.trim().split('.').reduce((v, k) => v?.[k], ctx)).find(Boolean) ?? '');
+    const keys = {
+      workflow: workflowText().match(/^concurrency:\n {2}group: (.*)$/m)?.[1],
+      stamp: jobs().stamp.join('\n').match(/^ {4}concurrency:\n {6}group: (.*)$/m)?.[1],
+    };
+    const pr = (repo) => ({
+      github: {
+        event_name: 'pull_request', head_ref: 'feature', ref_name: '7/merge', repository: 'owner/repo',
+        event: { pull_request: { head: { repo: { full_name: repo } } } },
+      },
+    });
+    const here = pr('owner/repo');
+    const fork = pr('someone/repo');
+    const other = pr('another/repo');
+    const manual = { github: { event_name: 'workflow_dispatch', head_ref: '', ref_name: 'feature', repository: 'owner/repo', event: {} } };
+    for (const [name, key] of Object.entries(keys)) {
+      assert.ok(key, `no ${name} concurrency group`);
+      assert.notEqual(group(key, fork), group(key, here), `the ${name} group is the same for a fork's branch of the same name`);
+      assert.notEqual(group(key, fork), group(key, other), `the ${name} group is the same for two forks' branches of the same name`);
+    }
+    // A manual run and a pull-request run on one branch here still share the stamp job's group.
+    assert.equal(group(keys.stamp, manual), group(keys.stamp, here));
   });
 
   // A task's `tools` may run `strace -V`. Where strace is missing that hashes
