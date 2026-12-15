@@ -1,6 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -358,6 +360,7 @@ describe('stamp.mjs: where stamps live', async () => {
 // the example here to match, so the step stays tested.
 describe('the example workflow', () => {
   const githubOutput = () => join(tempDir('stamped-out-'), 'output');
+  const noSetsid = spawnSync('setsid', ['true']).status !== 0 && 'the run step runs the script under setsid, which is missing here';
 
   test('no script takes a ${{ }} expression, so each runs here as it runs there', () => {
     for (const name of ['Run stale tasks', 'Commit stamps', "Report the run's status"]) assert.doesNotMatch(step(name), /\$\{\{/);
@@ -366,12 +369,21 @@ describe('the example workflow', () => {
   // The step runs `run --write`, which needs Landlock, python3 and strace.
   // Where one is missing, it exits 1 before any task runs, so only that is
   // checked there; the stamps are checked only where the run is enforced.
+  // Where setsid is missing, as on macOS, a stand-in that runs its command
+  // takes its place here: this case asks nothing of the process group.
+  const withSetsid = () => {
+    if (!noSetsid) return process.env.PATH ?? '';
+    const bin = tempDir('stamped-bin-');
+    writeFileSync(join(bin, 'setsid'), '#!/bin/sh\nexec "$@"\n');
+    chmodSync(join(bin, 'setsid'), 0o755);
+    return `${bin}:${process.env.PATH ?? ''}`;
+  };
   test('the run step writes .stamps and records the exit status without failing', async () => {
     assert.doesNotMatch(workflowText(), /STAMP_RUNNER|--require-|--no-enforce/);
     const { enforcementGap } = await lib();
     const repo = makeRepo({ t: PASS, bad: { run: 'false', inputs: ['src/**'] } });
     const out = githubOutput();
-    const r = runStep('Run stale tasks', { STAMP: SCRIPT, GITHUB_OUTPUT: out, HOME: repo }, repo);
+    const r = runStep('Run stale tasks', { PATH: withSetsid(), STAMP: SCRIPT, GITHUB_OUTPUT: out, HOME: repo }, repo);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readFileSync(out, 'utf-8'), 'status=1\n');
     if (enforcementGap() === null) {
@@ -463,6 +475,108 @@ describe('the example workflow', () => {
 
   });
 
+  // A job that reaches its own timeout ends cancelled, and the commit step,
+  // which skips a cancelled job, would keep none of the stamps the finished
+  // tasks wrote. A step that reaches its timeout fails, and the job runs on.
+  test('the run step has a timeout of its own, shorter than the stamp job\'s', () => {
+    const lines = jobs().stamp;
+    const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(job, 'the stamp job has no timeout-minutes');
+    const at = lines.findIndex((l) => l.trim() === '- name: Run stale tasks');
+    const indent = lines[at].indexOf('-');
+    let end = at + 1;
+    while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+    const own = lines.slice(at + 1, end).map((l) => l.match(/^\s+timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(own, 'the "Run stale tasks" step has no timeout-minutes');
+    assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);
+  });
+
+  // At a step's timeout the runner sends SIGINT to the step's shell alone,
+  // SIGTERM 7.5 seconds later, and kills the shell 2.5 seconds after that. A
+  // task still running after the shell ends could write while the commit
+  // step runs. A stand-in for stamp.mjs runs `task`, a shell script that
+  // writes `started` once it is ready to be signalled. The step is sent
+  // SIGINT, and SIGTERM after `term` ms if it has not ended.
+  const stopStep = async (task, { term = 1000, end = 3000, script = [] } = {}) => {
+    const dir = tempDir('stamped-stop-');
+    const fake = join(dir, 'fake-stamp.mjs');
+    writeFileSync(fake, [
+      "import { spawnSync } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync('script-pid', String(process.pid));",
+      ...script,
+      `spawnSync('sh', ['-c', ${JSON.stringify(task)}], { stdio: 'inherit' });`,
+      "writeFileSync('late-stamp', '');",
+    ].join('\n'));
+    const out = githubOutput();
+    const sh = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step('Run stale tasks')], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '', STAMP: fake, GITHUB_OUTPUT: out },
+      stdio: 'ignore',
+    });
+    const exited = new Promise((resolve) => sh.on('exit', resolve));
+    const within = (ms) => Promise.race([exited.then(() => true), sleep(ms).then(() => false)]);
+    for (let i = 0; i < 100 && !existsSync(join(dir, 'started')); i++) await sleep(50);
+    assert.ok(existsSync(join(dir, 'started')), 'the stand-in never started');
+    sh.kill('SIGINT');
+    if (!(await within(term))) sh.kill('SIGTERM');
+    const ended = await within(end);
+    if (!ended) sh.kill('SIGKILL');
+    // The script leads its group, so what a failed case left running ends here.
+    try {
+      process.kill(-Number(readFileSync(join(dir, 'script-pid'), 'utf-8')), 'SIGKILL');
+    } catch {}
+    return { dir, ended, output: () => readFileSync(out, 'utf-8') };
+  };
+  // A killed process whose parent has gone waits as a zombie until it is
+  // reaped, and a zombie runs nothing, so it counts as ended.
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    try {
+      return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf-8'));
+    } catch {
+      return true;
+    }
+  };
+
+  test('stopped as the runner stops it, the run step ends the script and its task before it ends, and records a failed run', { skip: noSetsid }, async () => {
+    // The task cleans up for a moment when it is signalled, as an eval may.
+    const { dir, ended, output } = await stopStep('trap "sleep 1; echo done > cleaned-up; exit 1" TERM; : > started; sleep 2 & wait; echo late > late-task');
+    assert.ok(ended, 'the step did not end');
+    assert.ok(existsSync(join(dir, 'cleaned-up')), 'the step ended before the task had');
+    await sleep(2500);
+    assert.ok(!existsSync(join(dir, 'late-task')), 'the task ran on after the step ended');
+    assert.ok(!existsSync(join(dir, 'late-stamp')), 'the script ran on after the step ended');
+    assert.match(output(), /^status=[1-9]\d*\n$/);
+  });
+
+  // The runner kills the shell 10 seconds after its first signal, and leaves
+  // the shell's group to run on, so the step kills what is left before then.
+  test('stopped as the runner stops it, the run step kills a task that ignores the signal before the runner kills the step', { skip: noSetsid }, async () => {
+    const { dir, ended, output } = await stopStep('trap "" TERM; echo $$ > started; sleep 30', { term: 7500, end: 2000 });
+    assert.ok(ended, 'the step did not end before the runner would kill it');
+    const pid = Number(readFileSync(join(dir, 'started'), 'utf-8'));
+    for (let i = 0; i < 20 && alive(pid); i++) await sleep(50);
+    assert.ok(!alive(pid), 'the task ran on after the step ended');
+    assert.match(output(), /^status=[1-9]\d*\n$/);
+  });
+
+  // The 5 seconds count from the signal, and the script is in them too.
+  test('stopped as the runner stops it, the run step kills a script that does not end before the runner kills the step', { skip: noSetsid }, async () => {
+    const { dir, ended } = await stopStep(': > started; sleep 30', {
+      term: 7500,
+      end: 2000,
+      script: ["process.on('SIGTERM', () => {});", "setTimeout(() => writeFileSync('late-timer', ''), 8000);"],
+    });
+    assert.ok(ended, 'the step did not end before the runner would kill it');
+    await sleep(3000);
+    assert.ok(!existsSync(join(dir, 'late-timer')), 'the script ran on after the step was stopped');
+  });
+
   test("the status step exits with the run's status, and fails when there is none", () => {
     assert.equal(runStep("Report the run's status", { STATUS: '1' }).status, 1);
     assert.equal(runStep("Report the run's status", { STATUS: '0' }).status, 0);
@@ -470,7 +584,7 @@ describe('the example workflow', () => {
   });
 
   test('the stamp job runs run --write, gate and fork run a plain check, audit audits, and each runs the script named in STAMP', () => {
-    assert.match(step('Run stale tasks'), /node "\$STAMP" run --write \|\|/);
+    assert.match(step('Run stale tasks'), /^setsid node "\$STAMP" run --write & pid=\$!$/m);
     assert.match(step('Check the stamps on main'), /^node "\$STAMP" check$/);
     assert.match(step('Check every stamp'), /^node "\$STAMP" check$/);
     assert.match(workflowText(), /node "\$STAMP" audit$/m);
