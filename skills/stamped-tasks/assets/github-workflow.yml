@@ -262,10 +262,12 @@ jobs:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # The audit reruns every task in one step of this job, so the tasks must
-    # fit in one job together. A job that reaches this ends cancelled and
-    # reports nothing. The "Audit" step has a shorter timeout of its own, so
-    # an audit that runs too long fails that step instead, and the run shows
-    # that the audit overran.
+    # fit in one job together. A job that reaches this ends cancelled, which
+    # GitHub does not show as a failure. The "Audit" step has a shorter
+    # timeout of its own, so an audit that runs too long fails that step
+    # instead, and the run fails. The runner signals only the step's shell,
+    # so the audit's tasks run on until the job ends, and no later step runs
+    # after the failed one unless its `if:` says so.
     timeout-minutes: 360   # ADJUST: no more than the runner allows a job
     permissions:
       contents: read

@@ -483,6 +483,7 @@ describe('the example workflow', () => {
     const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);
     assert.ok(job, 'the stamp job has no timeout-minutes');
     const at = lines.findIndex((l) => l.trim() === '- name: Run stale tasks');
+    assert.ok(at >= 0, 'the stamp job has no "Run stale tasks" step');
     const indent = lines[at].indexOf('-');
     let end = at + 1;
     while (end < lines.length && lines[end].search(/\S/) > indent) end++;
@@ -491,9 +492,9 @@ describe('the example workflow', () => {
     assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);
   });
 
-  // A nightly audit that reaches the job's timeout ends cancelled and reports
-  // nothing. One that reaches the step's own timeout fails the step, so the
-  // run shows that the audit overran.
+  // A nightly audit that reaches the job's timeout ends cancelled, which
+  // GitHub does not show as a failure. One that reaches the step's own
+  // timeout fails the step, and the run fails.
   test('the audit step has a timeout of its own, shorter than the audit job\'s', () => {
     const lines = jobs().audit;
     const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);

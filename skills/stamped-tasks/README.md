@@ -61,11 +61,11 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: the audit step has a timeout of its own
 
-**What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout, ended cancelled and reported nothing. SKILL.md now says the nightly audit must fit in one job.
+**What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout and ended cancelled, which GitHub does not show as a failure. SKILL.md now says the nightly audit must fit in one job.
 
 **What a copy does.**
 
-1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step. Or take both from `assets/github-workflow.yml` and adjust the numbers.
+1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step and any step after it, such as an exploratory twin. Or take both from `assets/github-workflow.yml` and adjust the numbers.
 
 **What to expect.** Nothing changes for an audit that fits in the step's timeout. One that does not fails the "Audit" step every night, rather than ending cancelled. No stamp goes stale: the format version did not rise.
 
