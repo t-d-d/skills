@@ -2,7 +2,7 @@
 name: pr-review
 description: The checklist governor's PR review reads for this repo's pull requests. Use to review a pull request here by hand.
 metadata:
-  # A copy. Before editing it, read https://github.com/t-d-d/skills/blob/main/skills/vendor-skills/SKILL.md
+  # A copy of a governor example. To update it, read https://github.com/t-d-d/gh-governor/blob/main/examples/setup.md
   credits:
     - skill: pr-review
       url: "https://github.com/t-d-d/gh-governor/blob/482ccd5e4f2dc56b7a8efe92153c431ec299cc64/examples/loops/pr-review/SKILL.md"
