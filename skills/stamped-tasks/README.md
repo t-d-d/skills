@@ -67,6 +67,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** Nothing, unless a run is killed. A run killed before the stamp is written ends as if the task had failed: the next command puts the old results back, and the next run reruns the task.
 
+### 2026-12-15: the example workflow commits a stamp the runner's own ignore rules hide
+
+**What changed.** The commit step in `assets/github-workflow.yml` added `.stamps` with a plain `git add`, which follows the runner's `.git/info/exclude` and global `core.excludesFile` as well as the repo's `.gitignore`. A new stamp that such a rule matched by name, such as a global `*.json`, was skipped: the step printed "No stamp changed." and the branch never got the stamp. A rule over the whole `.stamps/` folder made the step fail. The step now lists the files under `.stamps` by the repo's `.gitignore` files alone and adds them with `--force`, as it does the results. A file under `.stamps` that the repo's `.gitignore` ignores is still left out, and a stamp it ignores now fails the step and is named, where before a `*.json` rule there skipped it with no error.
+
+**What a copy does.** Take the new commit step from `assets/github-workflow.yml`. If the repo's `.gitignore` matches a stamp, such as with `*.json`, add `!.stamps/*.json` after that rule.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the run step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.
