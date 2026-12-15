@@ -169,7 +169,7 @@ export function buildTask(name, t) {
     die(`task "${name}": the "untraceable" key is gone, so delete the key. A task that cannot run enforced is not a stamped task, and false was the key's default`);
   }
   if (t.ci === 'rebuild') {
-    die(`task "${name}": the "ci" key is gone, and with it "rebuild": CI stamps a task only where its outputs are the files the commit holds. Take a task whose outputs differ by machine out of stamp.config.json and run it as an ordinary CI step`);
+    die(`task "${name}": the "ci" key is gone, and with it "rebuild": CI stamps a task only where its outputs are the bytes a checkout of the commit writes. Take a task whose outputs differ by machine out of stamp.config.json and run it as an ordinary CI step`);
   }
   for (const key of ['ci', 'local']) {
     if (Object.hasOwn(t, key)) die(`task "${name}": the "${key}" key is gone, so delete it. A stamp no longer says who wrote it, and CI reruns a task whose inputs changed`);
@@ -258,7 +258,11 @@ function loadTasks(root) {
 
 /** The NUL-separated records of a git command's output, each as bytes. */
 function gitRecords(root, args) {
-  const out = execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 });
+  return nulRecords(execFileSync('git', args, { cwd: root, maxBuffer: 1 << 30 }));
+}
+
+/** The NUL-separated records of bytes, each as bytes. */
+function nulRecords(out) {
   const records = [];
   for (let at = 0; at < out.length; ) {
     const end = out.indexOf(0, at);
@@ -1094,8 +1098,8 @@ export function verdict(st) {
 // outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
 // runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
 // the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
-// UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from the last commit),
-// NO OUTPUT, NO RESULT, else STAMPED. Neither judgeRun
+// UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from what a checkout of
+// the last commit writes), NO OUTPUT, NO RESULT, else STAMPED. Neither judgeRun
 // nor render reads a file, the process or the env.
 
 /** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
@@ -1250,7 +1254,7 @@ function execute(root, task, { enforce }) {
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
  * task's snapshot, `differs` and `enforced`.
- * `run --write` adds `offCommit`, the outputs that differ from the last commit.
+ * `run --write` adds `offCommit`, the outputs that differ from what a checkout of the last commit writes.
  */
 function gatherRun(tree, task, name, { enforce }) {
   const { root } = tree;
@@ -1329,7 +1333,7 @@ export function judgeRun(facts, { name, task, today, before }) {
   return out('STAMPED', { stamp });
 }
 
-const OFF_COMMIT = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
+const OFF_COMMIT = 'the outputs differ from what a checkout of the last commit writes. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine, or .gitattributes changes them on checkout.';
 
 /** The lines `run` prints for what judgeRun made of a run: its notes, then the outcome. */
 export function render(r) {
@@ -1470,33 +1474,84 @@ function cli(root, argv) {
     return { ...st, local: local.state === 'unreadable' ? { state: 'missing', stamp: null } : local };
   };
 
-  // The files git sees that differ from the last commit, changed, added or removed, or null in a
-  // repo with no commit yet. Found once until a task runs. Any other git failure ends the command.
-  let changed;
-  const uncommitted = () => {
-    if (changed !== undefined) return changed;
-    const git = (...args) => {
-      const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 });
-      return { ok: r.status === 0, status: r.status, out: r.stdout ?? '', why: (r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim() };
-    };
-    // With renames shown, a rename out of the globs would list only the new path.
-    const found = [];
-    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']]) {
-      const r = git(...args);
-      if (!r.ok) {
-        const head = git('rev-parse', '--verify', '-q', 'HEAD');
-        if (head.status === 1 && !head.out) return (changed = null);
-        die(`git ${args.join(' ')} failed: ${r.why}`);
-      }
-      found.push(...r.out.split('\0').filter(Boolean));
+  // The files the last commit holds, as a Map from the path to a list of { mode, raw }, `raw` the
+  // name's bytes as git gives them, read once, or null in a repo with no commit yet. Two names
+  // that are not UTF-8 can read as the same text, so a path can have more than one, in git's
+  // order. Any other git failure ends the command.
+  let head;
+  const headEntries = () => {
+    if (head !== undefined) return head;
+    const r = spawnSync('git', ['ls-tree', '-r', '-z', 'HEAD'], { cwd: root, maxBuffer: 1 << 30 });
+    if (r.status !== 0) {
+      const v = spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, encoding: 'utf8' });
+      if (v.status === 1 && !v.stdout) return (head = null);
+      die(`git ls-tree -r HEAD failed: ${(r.stderr?.toString() || r.error?.message || `exit ${r.status ?? r.signal}`).trim()}`);
     }
-    return (changed = found);
+    head = new Map();
+    for (const rec of nulRecords(r.stdout)) {
+      const tab = rec.indexOf(9);
+      const [mode] = rec.subarray(0, tab).toString('utf8').split(' ');
+      const raw = rec.subarray(tab + 1);
+      const f = raw.toString('utf8');
+      if (!head.has(f)) head.set(f, []);
+      head.get(f).push({ mode, raw });
+    }
+    return head;
   };
-  // The outputs of a task that differ from the last commit, sorted, or null where there is none.
-  const offCommit = (task) => {
+  // What a checkout of the last commit writes for each name, by its bytes in latin1, kept across
+  // tasks: a file's hash as `snapshot` hashes it, or a link's text. git compares a file after its
+  // clean filters, so a file it calls unchanged can still differ on the disk. git writes these
+  // names into a folder of their own, through an index of its own, with the last commit's
+  // .gitattributes, so its eol settings and filters give the bytes a fresh checkout gives. The
+  // filter commands and core.autocrlf come from git's config, as they do for a checkout. A filter
+  // marked required that fails, as git-lfs does without its objects, ends the command.
+  const checkedOut = new Map();
+  const checkOut = (list) => {
+    if (!list.length) return;
+    let tmp;
+    try {
+      tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-checkout-')));
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index') };
+      const git = (args, input) => {
+        const r = spawnSync('git', args, { cwd: root, env, input, maxBuffer: 1 << 30 });
+        if (r.status !== 0) die(`git ${args.join(' ')} failed: ${(r.stderr?.toString() || r.error?.message || `exit ${r.status ?? r.signal}`).trim()}`);
+      };
+      git(['read-tree', 'HEAD']);
+      const into = path.join(tmp, 'tree');
+      git(['--attr-source=HEAD', 'checkout-index', '-z', '--stdin', `--prefix=${into}/`], Buffer.concat(list.flatMap(({ raw }) => [raw, Buffer.from([0])])));
+      for (const { mode, raw } of list) {
+        const at = Buffer.concat([Buffer.from(`${into}/`), raw]);
+        const st = fs.lstatSync(at);
+        checkedOut.set(raw.toString('latin1'), st.isSymbolicLink() ? { link: fs.readlinkSync(at) } : { hash: hashFile(at, mode === '100755') });
+      }
+    } catch (e) {
+      if (e instanceof UsageError) throw e;
+      die(`the files the last commit holds could not be checked out to compare with the outputs: ${e.message}`);
+    } finally {
+      if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  // The hash `snapshot` gives a name a checkout of the last commit writes. A link is hashed with
+  // what it points at, which is in the working tree as it is now, so that part is not kept.
+  const checkoutHash = ({ raw }) => {
+    const { hash, link } = checkedOut.get(raw.toString('latin1'));
+    if (hash) return hash;
+    const here = Buffer.concat([Buffer.from(`${root}/`), raw]);
+    return lstatOf(here)?.isSymbolicLink() && fs.readlinkSync(here) === link ? hashLink(here) : `symlink\0${link}`;
+  };
+  // The outputs of a task whose bytes in `snap` are not the ones a checkout of the last commit
+  // writes, changed, added or removed, sorted, or null where there is no commit.
+  const offCommit = (task, snap) => {
     if (!task.outputs.length) return [];
-    const files = uncommitted();
-    return files && [...new Set(files.filter((f) => !ALWAYS_IGNORED(f) && task.isOutput(f)))].sort();
+    const entries = headEntries();
+    if (!entries) return null;
+    const mine = [...entries].filter(([f, list]) => !ALWAYS_IGNORED(f) && task.isOutput(f) && list.some((e) => e.mode !== '160000'));
+    checkOut(mine.flatMap(([, list]) => list).filter((e) => e.mode !== '160000' && !checkedOut.has(e.raw.toString('latin1'))));
+    // Two names that read as the same text are folded as `snapshot` folds them.
+    const want = (list) => list.filter((e) => e.mode !== '160000').map(checkoutHash).reduce((a, h) => (a === null ? h : sha(`${a}\0${h}`)), null);
+    const off = new Set(mine.filter(([f, list]) => snap.outputs[f] !== want(list)).map(([f]) => f));
+    for (const f of Object.keys(snap.outputs)) if (!entries.has(f)) off.add(f);
+    return [...off].sort();
   };
 
   const check = (tasks) => {
@@ -1581,7 +1636,7 @@ function cli(root, argv) {
         return false;
       };
       if (p.copy && !blocked.length) {
-        const off = offCommit(task);
+        const off = offCommit(task, before.snap);
         if (off?.length) {
           for (const line of render({ code: 'DIFFERS', name, notes: [], lists: [{ label: 'outputs', items: off }] })) console.log(line);
           return false;
@@ -1619,7 +1674,6 @@ function cli(root, argv) {
         if (keep && write) dropAside(localStore(), name);
         else putBack(root, localStore(), name);
         tree.drop();
-        changed = undefined;
         return kept;
       };
       try {
@@ -1636,9 +1690,8 @@ function cli(root, argv) {
             tree.drop();
           }
           facts = gatherRun(tree, task, name, { enforce });
-          changed = undefined;
-          // run --write stamps outputs only where they are the files the last commit holds.
-          if (write && facts.after) facts.offCommit = offCommit(task);
+          // run --write stamps outputs only where they are the bytes a checkout of the last commit writes.
+          if (write && facts.after) facts.offCommit = offCommit(task, facts.after);
         }
       } catch (e) {
         settle(false);
