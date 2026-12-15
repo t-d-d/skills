@@ -933,12 +933,13 @@ function prepare(root, task) {
 // A task's results change only when .stamps does. Before a task's command runs, each file its
 // "results" match is copied to <git-dir>/stamps/before/<task> and removed from the tree, so a
 // file the stamp then hashes is one this run wrote. After the run, `putBack` removes what the
-// task wrote and puts the copies back, or, for a run --write that ends STAMPED, `spend` moves
-// them aside with the stamp about to be written to .stamps, and `dropAside` drops them once it
-// is there, so the task's files stay. A command killed between the two puts the copies back
-// where that stamp is not in .stamps, and drops them where it is. A plain run that ends STAMPED first copies the task's
-// files to <git-dir>/stamps/results/<task>, beside the stamp it remembers. A run killed partway
-// leaves the copies, and the next command puts them back before it does anything else.
+// task wrote and puts the copies back. For a run --write that ends STAMPED, `spend` moves them
+// to <git-dir>/stamps/spent/<task> with the stamp about to be written to .stamps, and
+// `dropAside` drops them once it is there, so the task's files stay. A plain run that ends
+// STAMPED first copies the task's files to <git-dir>/stamps/results/<task>, beside the stamp it
+// remembers. A run killed partway leaves the copies, and the next command deals with them
+// before it does anything else: it puts them back, except spent copies whose stamp reached
+// .stamps, which it drops.
 
 /** The files git sees that `isResult` matches and that are there, as repoFiles gives them. */
 function resultFiles(root, isResult) {
@@ -1606,7 +1607,11 @@ function cli(root, argv) {
       fs.writeFileSync(near, text);
       fs.renameSync(near, to);
     } catch (e) {
-      fs.rmSync(near, { force: true });
+      try {
+        fs.rmSync(near, { force: true });
+      } catch {
+        // nothing there to remove
+      }
       throw new Error(`${e.message}, and in the git folder: ${first.message}`);
     }
   };
