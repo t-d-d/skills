@@ -148,8 +148,8 @@ def apply(root, rules, max_abi):
     def add(p, rights, in_repo):
         try:
             fd = os.open(p, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            return  # gone since the policy was built: nothing to grant
+        except (FileNotFoundError, NotADirectoryError):
+            return  # gone since the policy was built, or its folder is now a file: nothing to grant
         try:
             st = os.fstat(fd)
             if in_repo and stat.S_ISLNK(st.st_mode):

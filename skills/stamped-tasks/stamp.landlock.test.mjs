@@ -394,6 +394,21 @@ refused('a read through a link in the repo that a covered folder glob passes', (
   return 'cat vendor/sub/k';
 }, printsSecret, { task: { ...TASK, covered: ['vendor/sub/**'] } });
 
+test('allowed: a rule whose folder became a file after the policy was built is left out', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  const policy = buildPolicy(repo, TASK, { report: join(side, 'report.json') });
+  assert.ok(pathsOf(policy).includes('src/in.txt'), JSON.stringify(pathsOf(policy)));
+  writeFileSync(policyPath, JSON.stringify(policy));
+  rmSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, 'src'), 'now a file\n');
+  const [file, ...args] = enforced(policyPath, ['true']);
+  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /Traceback/);
+});
+
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();
   const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);
