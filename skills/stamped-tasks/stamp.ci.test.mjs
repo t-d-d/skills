@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -410,7 +410,8 @@ describe('the example workflow', () => {
   // and SIGTERM 7.5 seconds later if the shell has not ended. A task still
   // running after the shell ends could write a stamp while the commit step
   // runs. A stand-in for stamp.mjs starts a task that writes a file later.
-  test('stopped as the runner stops it, the run step ends the script and its task before it ends, and records a failed run', async () => {
+  const noSetsid = spawnSync('setsid', ['true']).status !== 0 && 'the step runs the script under setsid, which is missing here';
+  test('stopped as the runner stops it, the run step ends the script and its task before it ends, and records a failed run', { skip: noSetsid }, async () => {
     const dir = tempDir('stamped-stop-');
     const fake = join(dir, 'fake-stamp.mjs');
     writeFileSync(fake, [

@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: the run step has a timeout of its own
 
-**What changed.** In `assets/github-workflow.yml`, the `stamp` job has `timeout-minutes: 360` and its "Run stale tasks" step has `timeout-minutes: 330`. A step that reaches its timeout fails and the job runs on, so "Commit stamps" keeps the stamps of the tasks that finished. Before, a job that reached its timeout ended cancelled and kept none, so a repo whose stale tasks ran longer together than the job allowed never got its stamps. The step now runs `stamp.mjs` under `setsid` in the background and traps SIGINT and SIGTERM. At the timeout the runner signals the step's shell alone. The trap ends the script and its tasks, and the shell waits for the script before it ends. Without that, the script ran on while the commit step ran.
+**What changed.** In `assets/github-workflow.yml`, the `stamp` job has `timeout-minutes: 360` and its "Run stale tasks" step has `timeout-minutes: 330`. A step that reaches its timeout fails and the job runs on, so "Commit stamps" keeps the stamps of the tasks that finished. Before, a job that reached its timeout ended cancelled and kept none, so a repo whose stale tasks ran longer together than the job allowed never got its stamps. The step now runs `stamp.mjs` under `setsid` in the background and traps SIGINT and SIGTERM. At the timeout the runner signals the step's shell alone. The trap signals the script's process group, which holds its tasks, and the shell waits for the script before it ends. Without that, the script ran on while the commit step ran. A process a task starts in a group of its own, as with `setsid`, still runs on.
 
 **What a copy does.**
 
