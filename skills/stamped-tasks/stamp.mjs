@@ -64,10 +64,14 @@ import { DISCOVER_STRACE, REFUSAL_STRACE, printDiscovery, printRefusals, readDis
 // The version of the hashing and coverage rules. It is part of every input hash, so raising
 // it makes every stamp stale. Raise it only when a change here alters what a stamp vouches
 // for: which files are hashed, how, or what a run accepts. A release that changes none of
-// those leaves it alone, and existing stamps stay fresh. 12: the kernel enforces a task's
-// globs in place of the trace reader, and a stamp says `enforced` in place of `traced`, so
-// every stamp runs once under the new model.
-export const FORMAT = 12;
+// those leaves it alone, and existing stamps stay fresh. 13: files are counted by the repo's
+// own .gitignore files alone, not by .git/info/exclude or a global core.excludesFile, so a
+// file only those ignored may now be an input.
+export const FORMAT = 13;
+
+// The ignore rules git lists files by: the repo's .gitignore files, and not .git/info/exclude
+// or the user's core.excludesFile, which differ from machine to machine.
+const OWN_IGNORES = '--exclude-per-directory=.gitignore';
 
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
@@ -270,7 +274,7 @@ function gitRecords(root, args) {
 }
 
 /**
- * Tracked files plus untracked ones git does not ignore, each as { path, raw, abs }. An ignored
+ * Tracked files plus untracked ones no .gitignore in the repo ignores, each as { path, raw, abs }. An ignored
  * file cannot be an input. `raw` is the name's bytes as git gives them and `abs` the bytes of
  * where it is, so a name that is not UTF-8 is read where it is. `path` is the text the bytes
  * decode to, as scanTree keys the same name, so a refused read of it matches.
@@ -278,7 +282,7 @@ function gitRecords(root, args) {
 const repoFiles = (root) => {
   // git lists a path in conflict once for each stage of it.
   const seen = new Set();
-  return gitRecords(root, ['ls-files', '-co', '--exclude-standard', '-z'])
+  return gitRecords(root, ['ls-files', '-co', OWN_IGNORES, '-z'])
     .filter((raw) => !seen.has(raw.toString('latin1')) && seen.add(raw.toString('latin1')))
     .map((raw) => ({ path: raw.toString('utf8'), raw, abs: Buffer.concat([Buffer.from(`${root}/`), raw]) }));
 };
@@ -352,7 +356,12 @@ function hashSubmodule(root, rel, abs, recorded) {
   if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
   const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
   h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
-  const listed = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  // Untracked files are listed by the submodule's own .gitignore files, as `git status` would
+  // list them on a machine with no other ignore rules.
+  const listed = [
+    ...gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=no']),
+    ...gitRecords(dir, ['ls-files', '-o', OWN_IGNORES, '-z']).map((raw) => Buffer.concat([Buffer.from('?? '), raw])),
+  ];
   for (let i = 0; i < listed.length; i++) {
     const rec = listed[i];
     h.update(rec).update('\0');
@@ -1491,7 +1500,7 @@ function cli(root, argv) {
     };
     // With renames shown, a rename out of the globs would list only the new path.
     const found = [];
-    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', '--exclude-standard', '-z']]) {
+    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], ['ls-files', '-o', OWN_IGNORES, '-z']]) {
       const r = git(...args);
       if (!r.ok) {
         const head = git('rev-parse', '--verify', '-q', 'HEAD');

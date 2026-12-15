@@ -163,8 +163,9 @@ export function buildPolicy(root0, task, { report }) {
     return realFolders.get(dir);
   };
 
-  // Files git sees.
-  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  // Files git sees, by the repo's .gitignore files alone, as stamp.mjs lists them: not by
+  // .git/info/exclude or the user's core.excludesFile, which differ from machine to machine.
+  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-per-directory=.gitignore', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const visible = new Set();
   let start = 0;
   for (let i = 0; i < listed.length; i++) {
@@ -182,7 +183,7 @@ export function buildPolicy(root0, task, { report }) {
   }
 
   // What git ignores: a folder, ending in "/", or a file. A file git lists is never ignored.
-  const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-standard', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-per-directory=.gitignore', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const ignoredFiles = new Set();
   const ignoredDirs = new Set();
   start = 0;

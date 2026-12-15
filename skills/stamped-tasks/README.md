@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
+
+**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
+
+**What a copy does.** Nothing. Where a file was kept out of the inputs only by `.git/info/exclude` or a global ignore, add it to the repo's `.gitignore` or exclude it with `!` in the task's globs.
+
+**What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request.
+
 ### 2026-12-14: a `results` key in place of `result`
 
 **What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.

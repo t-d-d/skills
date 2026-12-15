@@ -862,3 +862,84 @@ describe('stamp.mjs: one command reads the tree once until a task runs', () => {
     assert.equal(run(['list']).listings, 1);
   });
 });
+
+// git also ignores what .git/info/exclude and the user's core.excludesFile name. Those differ
+// from machine to machine, so the files a stamp counts follow the repo's .gitignore files alone.
+describe("stamp.mjs: the files counted follow the repo's own ignore rules, not the machine's", () => {
+  // Makes `pattern` ignored on this machine only, as `where` says: through a global excludes
+  // file, which the environment it gives names, or through .git/info/exclude.
+  const machineRule = (repo, where, pattern) => {
+    if (where === 'info/exclude') {
+      write(join(git(repo, 'rev-parse', '--absolute-git-dir')), 'info/exclude', `${pattern}\n`);
+      return {};
+    }
+    const dir = tempDir('stamped-home-');
+    write(dir, 'ignore', `${pattern}\n`);
+    write(dir, 'gitconfig', `[core]\n\texcludesFile = ${join(dir, 'ignore')}\n`);
+    return { GIT_CONFIG_GLOBAL: join(dir, 'gitconfig') };
+  };
+  const WHERE = ['a global excludes file', 'info/exclude'];
+
+  for (const where of WHERE) {
+    test(`an input that only ${where} ignores is hashed, and the stamp is the one a machine without the rule writes`, () => {
+      const repo = makeRepo({ t: PASS });
+      write(repo, 'src/c.log', 'c\n');
+      assert.equal(runUnenforced(repo).status, 0);
+      const without = stampOf(repo, 't');
+      assert.ok(Object.hasOwn(without.files, 'src/c.log'), JSON.stringify(without.files));
+      const env = machineRule(repo, where, '*.log');
+      assert.equal(stamp(repo, ['check'], env).status, 0, stamp(repo, ['check'], env).out);
+      assert.equal(runUnenforced(repo, ['--force'], env).status, 0);
+      assert.equal(stampOf(repo, 't').inputHash, without.inputHash);
+      write(repo, 'src/c.log', 'edited\n');
+      const r = stamp(repo, ['check'], env);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /changed\s+src\/c\.log/);
+    });
+
+    test(`an output and a result that only ${where} ignores are hashed as on a machine without the rule`, () => {
+      const task = { run: 'mkdir -p out reports && cp src/a.txt out/build.log && echo 1 > reports/r.log', inputs: ['src/**'], outputs: ['out/**'], results: ['reports/**'] };
+      const plain = makeRepo({ t: task });
+      assert.equal(runUnenforced(plain).status, 0);
+      const without = stampOf(plain, 't');
+      assert.deepEqual(Object.keys(without.outputs), ['out/build.log']);
+      const repo = makeRepo({ t: task });
+      const env = machineRule(repo, where, '*.log');
+      const r = runUnenforced(repo, [], env);
+      assert.equal(r.status, 0, r.out);
+      const s = stampOf(repo, 't');
+      assert.deepEqual(Object.keys(s.outputs), ['out/build.log']);
+      assert.equal(s.outputHash, without.outputHash);
+      assert.deepEqual(s.results, without.results);
+      assert.equal(stamp(repo, ['check'], env).status, 0);
+    });
+
+    test(`\`outputs\` prints an output that only ${where} ignores`, () => {
+      const repo = makeRepo({ t: { ...BUILD, run: 'mkdir -p out && cp src/a.txt out/build.log' } });
+      const env = machineRule(repo, where, '*.log');
+      const r = runToStamps(repo, [], env);
+      assert.equal(r.status, 0, r.out);
+      assert.equal(stamp(repo, ['outputs'], env).out, 'out/build.log\n');
+    });
+
+    test(`an untracked file in a submodule that only ${where} ignores is hashed`, () => {
+      const sub = tempDir('stamped-sub-');
+      initRepo(sub);
+      write(sub, 'l.txt', 'one\n');
+      git(sub, 'add', '-A');
+      git(sub, 'commit', '-q', '-m', 'one');
+      const repo = makeRepo({ t: { run: 'true', inputs: ['lib'] } });
+      git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib');
+      git(repo, 'commit', '-q', '-m', 'lib');
+      write(join(repo, 'lib'), 'new.log', 'n\n');
+      assert.equal(runUnenforced(repo).status, 0);
+      const env = machineRule(join(repo, 'lib'), where, '*.log');
+      const c = stamp(repo, ['check'], env);
+      assert.equal(c.status, 0, c.out);
+      write(join(repo, 'lib'), 'new.log', 'edited\n');
+      const r = stamp(repo, ['check'], env);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /changed\s+lib/);
+    });
+  }
+});
