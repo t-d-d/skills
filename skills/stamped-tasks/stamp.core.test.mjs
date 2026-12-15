@@ -663,6 +663,14 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo, /changed\s+lib/);
   });
 
+  test('a file renamed and staged in a submodule, then edited, makes the stamp stale', () => {
+    const repo = withSubmodule({ run: 'true', inputs: ['lib'] });
+    git(join(repo, 'lib'), 'mv', 'l.txt', 'm.txt');
+    stamped(repo);
+    write(join(repo, 'lib'), 'm.txt', 'edited\n');
+    stale(repo, /changed\s+lib/);
+  });
+
   test('a submodule not checked out is hashed by the commit git records', () => {
     const repo = withSubmodule(SUB);
     const copy = tempDir('stamped-clone-');

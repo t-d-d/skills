@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lstatIfThere, matcher, wholeFolders as writableFolders } from './stamp.mjs';
+import { OWN_IGNORES, lstatIfThere, matcher, wholeFolders as writableFolders } from './stamp.mjs';
 
 /** The absolute path of landlock.py beside this file. */
 export const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'landlock.py');
@@ -165,7 +165,7 @@ export function buildPolicy(root0, task, { report }) {
 
   // Files git sees, by the repo's .gitignore files alone, as stamp.mjs lists them: not by
   // .git/info/exclude or the user's core.excludesFile, which differ from machine to machine.
-  const listed = execFileSync('git', ['ls-files', '-co', '--exclude-per-directory=.gitignore', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const listed = execFileSync('git', ['ls-files', '-co', OWN_IGNORES, '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const visible = new Set();
   let start = 0;
   for (let i = 0; i < listed.length; i++) {
@@ -183,7 +183,7 @@ export function buildPolicy(root0, task, { report }) {
   }
 
   // What git ignores: a folder, ending in "/", or a file. A file git lists is never ignored.
-  const ignoredList = execFileSync('git', ['ls-files', '-oi', '--exclude-per-directory=.gitignore', '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
+  const ignoredList = execFileSync('git', ['ls-files', '-oi', OWN_IGNORES, '--directory', '-z'], { cwd: root, maxBuffer: 1 << 30 });
   const ignoredFiles = new Set();
   const ignoredDirs = new Set();
   start = 0;

@@ -71,7 +71,7 @@ export const FORMAT = 13;
 
 // The ignore rules git lists files by: the repo's .gitignore files, and not .git/info/exclude
 // or the user's core.excludesFile, which differ from machine to machine.
-const OWN_IGNORES = '--exclude-per-directory=.gitignore';
+export const OWN_IGNORES = '--exclude-per-directory=.gitignore';
 
 const ALWAYS_IGNORED = (f) => f === '.git' || f.startsWith('.git/') || f === '.stamps' || f.startsWith('.stamps/');
 
@@ -364,7 +364,7 @@ function hashSubmodule(root, rel, abs, recorded) {
   // git status lists what changed in tracked files and in a submodule inside, which counts by
   // its status line alone. Its untracked files follow the machine's ignore rules too, so they
   // are dropped, and ls-files lists them by the submodule's own .gitignore files alone.
-  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=normal']);
   const listed = [];
   for (let i = 0; i < status.length; i++) {
     const rec = status[i];
