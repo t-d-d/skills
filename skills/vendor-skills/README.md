@@ -6,7 +6,7 @@ A skill for copying a skill from another repo, updating a copy, and sending a ch
 
 ### 2026-12-15: an update reads changes made before the skill's folder moved
 
-**What changed.** Where the upstream skill's folder moved within its repo after the pin, "Update a copy" reads what changed over both the old path and the new one. Before, it read only the new path, so it missed changes made before the move and could skip their change log entries.
+**What changed.** Where the upstream skill's folder moved within its repo after the pin, "Update a copy" finds the new path from the renames since the pin, reads what changed over every path the folder had, and moves the path in the credit's URL along with the pin. Before, it sent a session to `git log --follow`, which cannot find where a gone folder went, and read only one path, so it could miss a change and skip its change log entry.
 
 **What a copy does.** Nothing.
 
