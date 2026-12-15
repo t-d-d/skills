@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: the example workflow refreshes the index before it runs tasks
 
-**What changed.** The `stamp` and `audit` jobs in `assets/github-workflow.yml` have a "Refresh the index" step after their setup steps. It waits a second, then runs `git update-index -q --refresh`. A checkout writes the index in the same second as the files, so git cannot trust an entry and reads every tracked file. A task that runs `git status` or `git diff` then reads files it did not declare, and ends `REFUSED`.
+**What changed.** The `stamp` and `audit` jobs in `assets/github-workflow.yml` have a "Refresh the index" step after their setup steps. It waits a second, then runs `git update-index -q --refresh` in the repo and in each submodule. A checkout writes the index in the same second as the files, so git cannot trust an entry and reads every tracked file. A task that runs `git status` or `git diff` then reads files it did not declare, and ends `REFUSED`. The refresh does not help with a file an earlier task in the run rewrote: git reads that file again.
 
 **What a copy does.**
 
@@ -72,6 +72,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
      run: |
        sleep 1
        git update-index -q --refresh
+       git submodule foreach --recursive --quiet git update-index -q --refresh
    ```
 
 **What to expect.** Each job takes a second longer. No stamp goes stale: the format version did not rise.

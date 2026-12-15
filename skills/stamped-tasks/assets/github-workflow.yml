@@ -101,11 +101,13 @@ jobs:
       # The checkout wrote the index in the same second as the files, so git
       # cannot trust an entry and reads every tracked file, and a task that
       # runs `git diff` reads files it did not declare. A refresh a second
-      # after the checkout makes the index newer than the files.
+      # after the checkout makes the index newer than the files, in each
+      # submodule too. A file an earlier task rewrites is read again.
       - name: Refresh the index
         run: |
           sleep 1
           git update-index -q --refresh
+          git submodule foreach --recursive --quiet git update-index -q --refresh
       # The exit status is kept for the step after the commit, so the tasks
       # that passed keep their stamps when another task failed.
       - name: Run stale tasks
@@ -223,11 +225,13 @@ jobs:
       # The checkout wrote the index in the same second as the files, so git
       # cannot trust an entry and reads every tracked file, and a task that
       # runs `git diff` reads files it did not declare. A refresh a second
-      # after the checkout makes the index newer than the files.
+      # after the checkout makes the index newer than the files, in each
+      # submodule too. A file an earlier task rewrites is read again.
       - name: Refresh the index
         run: |
           sleep 1
           git update-index -q --refresh
+          git submodule foreach --recursive --quiet git update-index -q --refresh
       - name: Audit
         # ADJUST: the same secrets as the stamp job's "Run stale tasks" step.
         env:

@@ -479,6 +479,29 @@ describe('the example workflow', () => {
       }
     });
 
+    // The cases below run the first step of that name, the stamp job's.
+    test("the audit job's step is the stamp job's", () => {
+      const all = jobs();
+      const text = (name) => step('Refresh the index', ['jobs:', `  ${name}:`, ...all[name]].join('\n'));
+      assert.equal(text('audit'), text('stamp'));
+    });
+
+    test('refreshes the index of each submodule too', () => {
+      const sub = makeRepo({ t: PASS });
+      const origin = makeRepo({ t: PASS });
+      git(origin, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', `file://${sub}`, 'sub');
+      git(origin, ...NO_SIGN, 'commit', '-qm', 'sub');
+      const work = join(tempDir('stamped-work-'), 'clone');
+      git(tmpdir(), '-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules', ...NO_SIGN, `file://${origin}`, work);
+      const r = runStep('Refresh the index', { HOME: work }, work);
+      assert.equal(r.status, 0, r.stderr);
+      const secs = (f) => Math.floor(statSync(f).mtimeMs / 1000);
+      const subDir = join(work, 'sub');
+      const index = git(subDir, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+      const newest = Math.max(...git(subDir, 'ls-files').split('\n').map((f) => secs(join(subDir, f))));
+      assert.ok(secs(index) > newest, "the submodule's index is no newer than its files, so git status reads them again");
+    });
+
     test('leaves no tracked file racy in a clone made the same second', () => {
       const origin = makeRepo({ t: PASS });
       const work = join(tempDir('stamped-work-'), 'clone');
