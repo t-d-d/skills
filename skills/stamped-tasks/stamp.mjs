@@ -754,17 +754,19 @@ const hasWildcard = (g) => /[*?]/.test(g);
 /**
  * What lstat says of `abs`, or undefined where nothing is there: no such name, or a file where
  * a folder on the way to it should be, as where a tracked folder has become a file. Any other
- * failure throws.
+ * failure, such as a folder that cannot be searched, throws. lstatOf below takes every failure
+ * as nothing there.
  */
-export const lstatIfThere = (abs, options) => {
+export const lstatIfThere = (abs) => {
   try {
-    return fs.lstatSync(abs, options);
+    return fs.lstatSync(abs);
   } catch (e) {
     if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return undefined;
     throw e;
   }
 };
-// What lstat says of a path, or undefined where nothing can be there, as under a file.
+// What lstat says of a path, or undefined where it cannot be looked at for any reason, as
+// under a file. lstatIfThere above throws where the failure is not that nothing is there.
 const lstatOf = (abs) => {
   try {
     return fs.lstatSync(abs);

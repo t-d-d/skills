@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: a tracked folder that has become a file no longer stops a run
 
-**What changed.** Where a folder git tracks has been replaced by a file, `run` treats the files git lists under it as gone, as it does a deleted file, and goes on. Before, the run stopped after its `RUN` line with a bare `ENOTDIR` error and a stack trace. The same held for a `covered`, `scratch`, `outputs` or `results` folder under a path that is a file, and for `check` where a folder inside a submodule had become a file.
+**What changed.** Where a folder git tracks has been replaced by a file, `run` treats the files git lists under it as gone, as it does a deleted file, and goes on. Before, the run stopped after its `RUN` line with a bare `ENOTDIR` error and a stack trace. The same held for a `covered`, `scratch`, `outputs` or `results` folder under a path that is a file, and for `run` and `check` where a folder inside a submodule that a task reads had become a file.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 
