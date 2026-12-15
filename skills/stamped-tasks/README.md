@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: a run --write stopped partway leaves no stamp that does not match the tree
+
+**What changed.** A `run --write` killed at any point, as at the run step's timeout, no longer leaves an empty or half-written stamp in `.stamps`, nor copies of old results that the commit step puts back under a new stamp, which then read `ALTERED`. Each stamp is written whole in the git folder and renamed into place, and the copies of a task's old results are dropped only once the stamp they were set aside for is in `.stamps`.
+
+**What a copy does.** Nothing.
+
+**What to expect.** Nothing, unless a run is killed. A run killed before the stamp is written ends as if the task had failed: the next command puts the old results back, and the next run reruns the task.
+
 ### 2026-12-15: the audit step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout and ended cancelled, which GitHub does not show as a failure. SKILL.md now says the nightly audit must fit in one job.
