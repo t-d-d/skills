@@ -61,14 +61,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: the run step has a timeout of its own
 
-**What changed.** In `assets/github-workflow.yml`, the `stamp` job has `timeout-minutes: 360` and its "Run stale tasks" step has `timeout-minutes: 330`. A step that reaches its timeout fails and the job runs on, so "Commit stamps" keeps the stamps of the tasks that finished. Before, a job that reached its timeout ended cancelled and kept none, so a repo whose stale tasks ran longer together than the job allowed never got its stamps. The step now runs `stamp.mjs` under `setsid` in the background and traps SIGINT and SIGTERM. At the timeout the runner signals the step's shell alone. The trap signals the script's process group, which holds its tasks, and the shell waits for every process in that group before it ends. Without that, the script ran on while the commit step ran. A process a task starts in a group of its own, as with `setsid`, still runs on.
+**What changed.** In `assets/github-workflow.yml`, the `stamp` job has `timeout-minutes: 360` and its "Run stale tasks" step has `timeout-minutes: 330`. A step that reaches its timeout fails and the job runs on, so "Commit stamps" keeps the stamps of the tasks that finished. Before, a job that reached its timeout ended cancelled and kept none, so a repo whose stale tasks ran longer together than the job allowed never got its stamps. The step now runs `stamp.mjs` under `setsid` in the background and traps SIGINT and SIGTERM. At the timeout the runner signals the step's shell alone. The trap signals the script's process group, which holds its tasks. The shell gives that group 5 seconds to end, kills what is left, and then ends, before the runner kills it 10 seconds after its first signal. Without that, the script ran on while the commit step ran. A process a task starts in a group of its own, as with `setsid`, still runs on.
 
 **What a copy does.**
 
 1. In `.github/workflows/stamp.yml`, give the `stamp` job a `timeout-minutes` and the "Run stale tasks" step a shorter one, leaving the job room for the setup before the step and the commit after it. Or take both from `assets/github-workflow.yml` and adjust the numbers.
 2. Take the "Run stale tasks" step's `run:` script from `assets/github-workflow.yml`. A runner needs `setsid`, which Ubuntu has. Keep job control off in that step, as it is by default.
 
-**What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
+**What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. A task still running then gets 5 seconds to clean up before it is killed. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: `run --write` compares outputs with the bytes a checkout writes
 

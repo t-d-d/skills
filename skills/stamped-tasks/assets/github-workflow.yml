@@ -124,13 +124,14 @@ jobs:
       #
       # A step that reaches its timeout fails, and the job runs on, so the
       # commit step keeps the stamps of the tasks that finished, and the next
-      # run, on the next push or a manual run, does the rest. A job that reaches its own timeout ends cancelled
-      # and keeps none, so a repo whose stale tasks take longer together than
-      # the job allows would never get its stamps. At the timeout the runner
-      # signals this step's shell alone, and runs the next step once the shell
-      # ends. So the script runs in a process group of its own, and the shell
-      # signals that group and waits for every process in it to end, so no
-      # stamp or task writes while the commit step runs. A process a task
+      # run, on the next push or a manual run, does the rest. A job that
+      # reaches its own timeout ends cancelled and keeps none, so a repo whose
+      # stale tasks take longer together than the job allows would never get
+      # its stamps. At the timeout the runner signals this step's shell alone,
+      # and runs the next step once the shell ends. So the script runs in a
+      # process group of its own, and the shell signals that group, waits up to
+      # 5 seconds for every process in it to end, and kills what is left, so
+      # no stamp or task writes while the commit step runs. A process a task
       # started in a group of its own runs on. setsid starts no group of its
       # own where job control is on, so leave it off, as a step has it.
       - name: Run stale tasks
@@ -147,13 +148,22 @@ jobs:
         run: |
           status=0
           pid=
-          trap '[ -z "$pid" ] || kill -TERM -- "-$pid" "$pid" 2>/dev/null || true' INT TERM
+          stop=
+          end_group() { [ -z "$pid" ] || kill "-$1" -- "-$pid" "$pid" 2>/dev/null || true; }
+          # The first signal stops the run. The runner's second does nothing more.
+          trap '[ -n "$stop" ] || { stop=1; end_group TERM; }' INT TERM
           setsid node "$STAMP" run --write & pid=$!
+          [ -z "$stop" ] || end_group TERM
           wait "$pid" || status=$?
-          # A signal ends a wait before the script ends. Then wait for every
-          # process in its group, such as a task that cleans up when signalled.
+          # A signal ends a wait before the script ends.
           while kill -0 "$pid" 2>/dev/null; do wait "$pid" || true; done
-          while kill -0 -- "-$pid" 2>/dev/null; do sleep 0.1; done
+          if [ -n "$stop" ]; then
+            # The tasks get 5 seconds to clean up, and what is left is killed:
+            # the runner kills this shell 10 seconds after its first signal,
+            # and leaves the group running.
+            for _ in $(seq 50); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
+            end_group KILL
+          fi
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # Runs after a failed step, so the tasks that passed keep their stamps,
       # and after "Run stale tasks" reaches its timeout. Not in a cancelled
