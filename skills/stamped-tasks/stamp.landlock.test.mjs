@@ -519,6 +519,49 @@ test('refused to start: a relative report path is read from where the helper sta
   }
 });
 
+test('refused to start: the repo became a link after the policy was built', { skip: NO_LANDLOCK }, () => {
+  const up = beside();
+  const repo = join(up, 'repo');
+  mkdirSync(repo);
+  toyRepo(repo);
+  const side = beside();
+  const report = join(side, 'report.json');
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report })));
+  renameSync(repo, join(up, 'moved'));
+  symlinkSync('moved', repo);
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
+  const r = spawnSync(file, args, { cwd: side, encoding: 'utf8', env: env(side) });
+  r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+  refusedToStart(r, /the repo, .* is a link/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+
+for (const [what, change] of [
+  ['a root with . in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/./$1'); }],
+  ['a root with .. in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/$1/../$1'); }],
+  ['a relative root', (p) => { p.root = p.root.slice(1); }],
+  ['a root that is not a string', (p) => { p.root = null; }],
+  ['rights that are not a list', (p) => { p.rules[0].rights = null; }],
+  ['a right that is not a string', (p) => { p.rules[0].rights = [1]; }],
+]) {
+  test(`refused to start: a policy with ${what} exits 125 with no traceback`, { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+    const repo = toyRepo();
+    const side = beside();
+    const report = join(side, 'report.json');
+    const policyPath = join(side, 'policy.json');
+    const policy = buildPolicy(repo, TASK, { report });
+    change(policy);
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const [file, ...args] = enforced(policyPath, ['bash', '-c', 'cat src/../secret/s.txt; echo RAN']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+    r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+    assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+    refusedToStart(r, /cannot read the policy/);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+  });
+}
+
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();
   const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);

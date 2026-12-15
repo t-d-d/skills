@@ -70,9 +70,17 @@ def main(args):
     try:
         with open(args[0]) as f:
             policy = json.load(f)
-        report = os.path.abspath(policy['report'])  # the task starts in the repo, before a refusal can come
+        report = policy['report']
+        if isinstance(report, str) and not report.startswith('/'):
+            report = os.path.join(os.getcwd(), report)  # the task starts in the repo, before a refusal can come
         root = policy['root']
+        if not isinstance(root, str) or not root.startswith('/') or (
+                root != '/' and any(x in ('', '.', '..') for x in root[1:].split('/'))):
+            raise ValueError(f'the root {root!r} is not an absolute path with no empty, . or .. part')
         rules = [(r['path'], r['rights']) for r in policy['rules']]
+        for p, rights in rules:
+            if not isinstance(rights, list) or not all(isinstance(n, str) for n in rights):
+                raise TypeError(f'the rights of {p!r} are not a list of names')
         for p, _ in rules:
             if not isinstance(p, str):
                 raise TypeError(f'the rule path {p!r} is not a string')
