@@ -59,6 +59,16 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the audit step has a timeout of its own
+
+**What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout and ended cancelled, which GitHub does not show as a failure. SKILL.md now says the nightly audit must fit in one job.
+
+**What a copy does.**
+
+1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step and any step after it, such as an exploratory twin. Or take both from `assets/github-workflow.yml` and adjust the numbers. A step after "Audit" must not run after a failure, through `always()`, `!cancelled()` or `failure()`: the audit's task runs on after its step times out, and would write while that step runs.
+
+**What to expect.** Nothing changes for an audit that fits in the step's timeout. One that does not fails the "Audit" step every night, rather than ending cancelled. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: a loop of links or a file that cannot be read no longer stops the script with a stack trace
 
 **What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, an enforced `run` treats the file as gone and goes on, as `check` already did. Where a file a task reads or writes cannot be read, in the repo or as a changed file in a submodule the task reads, the script exits 2 with a line that names the file and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace. A folder that cannot be listed still ends an enforced run `UNLISTED`, as before.

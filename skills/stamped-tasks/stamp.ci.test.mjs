@@ -468,27 +468,41 @@ describe('the example workflow', () => {
       assert.ok(at >= 0, 'the stamp job has no "Commit stamps" step');
       const indent = lines[at].indexOf('-');
       let end = at + 1;
-      while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+      while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > indent)) end++;
       const ifs = lines.slice(at + 1, end).filter((l) => /^\s+if:/.test(l)).map((l) => l.trim());
       assert.deepEqual(ifs, ['if: ${{ !cancelled() }}']);
     });
 
   });
 
+  // Asserts that the job has a timeout-minutes, and that its step `step`
+  // has a shorter one of its own.
+  const assertStepTimeout = (name, step) => {
+    const lines = jobs()[name];
+    const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(job, `the ${name} job has no timeout-minutes`);
+    const at = lines.findIndex((l) => l.trim() === `- name: ${step}`);
+    assert.ok(at >= 0, `the ${name} job has no "${step}" step`);
+    const indent = lines[at].indexOf('-');
+    let end = at + 1;
+    while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > indent)) end++;
+    const own = lines.slice(at + 1, end).map((l) => l.match(/^\s+timeout-minutes: (\d+)\b/)).find(Boolean);
+    assert.ok(own, `the "${step}" step has no timeout-minutes`);
+    assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);
+  };
+
   // A job that reaches its own timeout ends cancelled, and the commit step,
   // which skips a cancelled job, would keep none of the stamps the finished
   // tasks wrote. A step that reaches its timeout fails, and the job runs on.
   test('the run step has a timeout of its own, shorter than the stamp job\'s', () => {
-    const lines = jobs().stamp;
-    const job = lines.map((l) => l.match(/^ {4}timeout-minutes: (\d+)\b/)).find(Boolean);
-    assert.ok(job, 'the stamp job has no timeout-minutes');
-    const at = lines.findIndex((l) => l.trim() === '- name: Run stale tasks');
-    const indent = lines[at].indexOf('-');
-    let end = at + 1;
-    while (end < lines.length && lines[end].search(/\S/) > indent) end++;
-    const own = lines.slice(at + 1, end).map((l) => l.match(/^\s+timeout-minutes: (\d+)\b/)).find(Boolean);
-    assert.ok(own, 'the "Run stale tasks" step has no timeout-minutes');
-    assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);
+    assertStepTimeout('stamp', 'Run stale tasks');
+  });
+
+  // A nightly audit that reaches the job's timeout ends cancelled, which
+  // GitHub does not show as a failure. One that reaches the step's own
+  // timeout fails the step, and the run fails.
+  test('the audit step has a timeout of its own, shorter than the audit job\'s', () => {
+    assertStepTimeout('audit', 'Audit');
   });
 
   // At a step's timeout the runner sends SIGINT to the step's shell alone,
