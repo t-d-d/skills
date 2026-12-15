@@ -394,6 +394,21 @@ refused('a read through a link in the repo that a covered folder glob passes', (
   return 'cat vendor/sub/k';
 }, printsSecret, { task: { ...TASK, covered: ['vendor/sub/**'] } });
 
+test('allowed: a rule whose folder became a file after the policy was built is left out', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  const policy = buildPolicy(repo, TASK, { report: join(side, 'report.json') });
+  assert.ok(pathsOf(policy).includes('src/in.txt'), JSON.stringify(pathsOf(policy)));
+  writeFileSync(policyPath, JSON.stringify(policy));
+  rmSync(join(repo, 'src'), { recursive: true });
+  writeFileSync(join(repo, 'src'), 'now a file\n');
+  const [file, ...args] = enforced(policyPath, ['true']);
+  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /Traceback/);
+});
+
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();
   const report = join(dirname(repo), `landlock-report-${randomBytes(6).toString('hex')}.json`);
@@ -437,6 +452,21 @@ test('buildPolicy: a tracked path whose folder is now a link gets no rule', () =
   symlinkSync('secret', join(repo, 'src'));
   const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
   assert.ok(!paths.includes('src/in.txt'), JSON.stringify(paths));
+});
+
+test('buildPolicy: a tracked file whose folder is now a file gets no rule', () => {
+  const repo = toyRepo();
+  rmSync(join(repo, 'src'), { recursive: true });
+  write(repo, 'src', 'now a file\n');
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a covered or writable folder under a file gets no rule', () => {
+  const repo = toyRepo();
+  const task = { ...TASK, covered: ['src/in.txt/lib/**'], scratch: ['src/in.txt/tmp/**'] };
+  const paths = pathsOf(buildPolicy(repo, task, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/in.txt/')), JSON.stringify(paths));
 });
 
 // ---------- traced, which says when a refusal would reach an enforced run's strace ----------
