@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: a tracked folder that has become a file no longer stops a run
+
+**What changed.** Where a folder git tracks has been replaced by a file, `run` treats the files git lists under it as gone, as it does a deleted file, and goes on. Before, the run stopped after its `RUN` line with a bare `ENOTDIR` error and a stack trace. The same held for a `covered`, `scratch`, `outputs` or `results` folder under a path that is a file, and for `check` where a folder inside a submodule had become a file.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-14: a `results` key in place of `result`
 
 **What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.

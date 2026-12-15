@@ -439,6 +439,21 @@ test('buildPolicy: a tracked path whose folder is now a link gets no rule', () =
   assert.ok(!paths.includes('src/in.txt'), JSON.stringify(paths));
 });
 
+test('buildPolicy: a tracked file whose folder is now a file gets no rule', () => {
+  const repo = toyRepo();
+  rmSync(join(repo, 'src'), { recursive: true });
+  write(repo, 'src', 'now a file\n');
+  const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a covered or writable folder under a file gets no rule', () => {
+  const repo = toyRepo();
+  const task = { ...TASK, covered: ['src/in.txt/lib/**'], scratch: ['src/in.txt/tmp/**'] };
+  const paths = pathsOf(buildPolicy(repo, task, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/in.txt/')), JSON.stringify(paths));
+});
+
 // ---------- traced, which says when a refusal would reach an enforced run's strace ----------
 
 test('traced: reads TracerPid, and a status file that cannot be read says no', () => {
