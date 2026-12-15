@@ -97,7 +97,7 @@ describe('judgeRun: one case per outcome, in order', () => {
     const t = task({ results: ['rep/**'] });
     assert.equal(code(facts({ after: snap({ results: {}, resultHash: H('e') }) }), ctx({ task: t })), 'NO RESULT');
     assert.deepEqual(render(judgeRun(facts({ after: snap({ results: {}, resultHash: H('e') }) }), ctx({ task: t }))), [
-      'NO RESULT t: the task passed, and wrote no file its "results" match that git sees. A file git ignores cannot be a result. No stamp written.',
+      `NO RESULT t: the task passed, and wrote no file its "results" match that git sees. A file the repo's .gitignore files ignore cannot be a result. No stamp written.`,
     ]);
   });
 

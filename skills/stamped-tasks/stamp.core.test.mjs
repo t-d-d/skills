@@ -907,6 +907,7 @@ describe("stamp.mjs: the files counted follow the repo's own ignore rules, not t
       const without = stampOf(repo, 't');
       assert.ok(Object.hasOwn(without.files, 'src/c.log'), JSON.stringify(without.files));
       const env = machineRule(repo, where, '*.log');
+      git(repo, 'check-ignore', '-q', 'src/c.log', { env });
       assert.equal(stamp(repo, ['check'], env).status, 0, stamp(repo, ['check'], env).out);
       assert.equal(runUnenforced(repo, ['--force'], env).status, 0);
       assert.equal(stampOf(repo, 't').inputHash, without.inputHash);
@@ -924,6 +925,7 @@ describe("stamp.mjs: the files counted follow the repo's own ignore rules, not t
       assert.deepEqual(Object.keys(without.outputs), ['out/build.log']);
       const repo = makeRepo({ t: task });
       const env = machineRule(repo, where, '*.log');
+      for (const f of ['out/build.log', 'reports/r.log']) git(repo, 'check-ignore', '-q', f, { env });
       const r = runUnenforced(repo, [], env);
       assert.equal(r.status, 0, r.out);
       const s = stampOf(repo, 't');
@@ -936,29 +938,44 @@ describe("stamp.mjs: the files counted follow the repo's own ignore rules, not t
     test(`\`outputs\` prints an output that only ${where} ignores`, () => {
       const repo = makeRepo({ t: { ...BUILD, run: 'mkdir -p out && cp src/a.txt out/build.log' } });
       const env = machineRule(repo, where, '*.log');
+      git(repo, 'check-ignore', '-q', 'out/build.log', { env });
       const r = runToStamps(repo, [], env);
       assert.equal(r.status, 0, r.out);
       assert.equal(stamp(repo, ['outputs'], env).out, 'out/build.log\n');
     });
 
-    test(`an untracked file in a submodule that only ${where} ignores is hashed`, () => {
-      const sub = tempDir('stamped-sub-');
-      initRepo(sub);
-      write(sub, 'l.txt', 'one\n');
-      git(sub, 'add', '-A');
-      git(sub, 'commit', '-q', '-m', 'one');
-      const repo = makeRepo({ t: { run: 'true', inputs: ['lib'] } });
-      git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib');
-      git(repo, 'commit', '-q', '-m', 'lib');
-      write(join(repo, 'lib'), 'new.log', 'n\n');
-      assert.equal(runUnenforced(repo).status, 0);
-      const env = machineRule(join(repo, 'lib'), where, '*.log');
-      const c = stamp(repo, ['check'], env);
-      assert.equal(c.status, 0, c.out);
-      write(join(repo, 'lib'), 'new.log', 'edited\n');
-      const r = stamp(repo, ['check'], env);
-      assert.equal(r.status, 1, r.out);
-      assert.match(r.out, /changed\s+lib/);
-    });
+    for (const nested of [false, true]) {
+      const what = nested ? 'a submodule inside a submodule' : 'a submodule';
+      test(`an untracked file in ${what} that only ${where} ignores is hashed`, () => {
+        const repoOf = (files) => {
+          const r = tempDir('stamped-sub-');
+          initRepo(r);
+          for (const [f, text] of Object.entries(files)) write(r, f, text);
+          git(r, 'add', '-A');
+          git(r, 'commit', '-q', '-m', 'one');
+          return r;
+        };
+        const sub = repoOf({ 'l.txt': 'one\n' });
+        if (nested) {
+          git(sub, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', repoOf({ 'n.txt': 'n\n' }), 'nest');
+          git(sub, 'commit', '-q', '-m', 'nest');
+        }
+        const repo = makeRepo({ t: { run: 'true', inputs: ['lib'] } });
+        git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib');
+        git(repo, 'commit', '-q', '-m', 'lib');
+        if (nested) git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init', '--recursive');
+        const dir = join(repo, nested ? 'lib/nest' : 'lib');
+        write(dir, 'new.log', 'n\n');
+        assert.equal(runUnenforced(repo).status, 0);
+        const env = machineRule(dir, where, '*.log');
+        git(dir, 'check-ignore', '-q', 'new.log', { env });
+        const c = stamp(repo, ['check'], env);
+        assert.equal(c.status, 0, c.out);
+        write(dir, 'new.log', 'edited\n');
+        const r = stamp(repo, ['check'], env);
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /changed\s+lib/);
+      });
+    }
   }
 });

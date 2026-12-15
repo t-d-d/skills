@@ -345,9 +345,10 @@ function hashFile(abs, executable) {
 
 /**
  * A submodule, by the commit its checkout is at, by what `git status` shows changed in its
- * tracked files and the submodules inside it, and by its untracked files, which its own
- * .gitignore files alone decide. Each file listed adds its bytes, so a second edit to a
- * changed file shows too. One that is not checked out is hashed by the commit git records.
+ * tracked files, by its untracked files, which its own .gitignore files alone decide, and by
+ * each submodule inside it, hashed the same way. Each file listed adds its bytes, so a second
+ * edit to a changed file shows too. One that is not checked out is hashed by the commit git
+ * records.
  */
 function hashSubmodule(root, rel, abs, recorded) {
   if (!abs.equals(Buffer.from(path.join(root, rel)))) die(`the submodule at ${rel} has a path that is not UTF-8, so git cannot be run in it`);
@@ -357,10 +358,11 @@ function hashSubmodule(root, rel, abs, recorded) {
   if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
   const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
   h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
-  // git status lists what changed in tracked files and in a submodule inside it. Its untracked
-  // files follow the machine's ignore rules too, so they are dropped, and ls-files lists them
-  // by the submodule's own .gitignore files alone, as status would on a machine with no others.
-  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  // git status lists what changed in tracked files. Its untracked files, and its line for a
+  // submodule inside, follow the machine's ignore rules too, so they are left out. ls-files
+  // lists the untracked files by the submodule's own .gitignore files alone, as status would
+  // on a machine with no others, and each submodule inside is hashed below by these rules.
+  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=all']);
   const listed = [];
   for (let i = 0; i < status.length; i++) {
     const rec = status[i];
@@ -380,6 +382,14 @@ function hashSubmodule(root, rel, abs, recorded) {
     if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
     else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
     h.update('\0');
+  }
+  for (const rec of gitRecords(dir, ['ls-files', '-s', '-z'])) {
+    const tab = rec.indexOf(9);
+    const [mode, object] = rec.subarray(0, tab).toString('utf8').split(' ');
+    if (mode !== '160000') continue;
+    const name = rec.subarray(tab + 1);
+    const inner = hashSubmodule(dir, name.toString('utf8'), Buffer.concat([Buffer.from(`${dir}/`), name]), object);
+    h.update('nested\0').update(name).update(`\0${inner}\0`);
   }
   return h.digest('hex');
 }
@@ -1372,9 +1382,9 @@ export function render(r) {
   } else if (code === 'DIFFERS') {
     lines.push(`DIFFERS  ${name}  (no stamp written)`, `    ${OFF_COMMIT}`, ...lists());
   } else if (code === 'NO OUTPUT') {
-    lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file git ignores cannot be an output. No stamp written.`);
+    lines.push(`NO OUTPUT ${name}: the task passed, and git sees no file its "outputs" match. A file the repo's .gitignore files ignore cannot be an output. No stamp written.`);
   } else if (code === 'NO RESULT') {
-    lines.push(`NO RESULT ${name}: the task passed, and wrote no file its "results" match that git sees. A file git ignores cannot be a result. No stamp written.`);
+    lines.push(`NO RESULT ${name}: the task passed, and wrote no file its "results" match that git sees. A file the repo's .gitignore files ignore cannot be a result. No stamp written.`);
   } else {
     const { stamp } = r;
     const how = stamp.enforced ? 'enforced' : 'unenforced';

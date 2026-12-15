@@ -385,6 +385,7 @@ test('buildPolicy: a file that only info/exclude or a global excludes file ignor
   const was = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
   try {
+    for (const f of ['notes/x.log', 'src/y.log']) git(repo, 'check-ignore', '-q', f);
     const policy = buildPolicy(repo, task, { report: '/nowhere' });
     assert.deepEqual(policy.linked, without.linked);
     assert.deepEqual(pathsOf(policy), pathsOf(without));
