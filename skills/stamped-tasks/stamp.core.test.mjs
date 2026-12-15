@@ -735,6 +735,22 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.equal(r.status, 0, r.out);
   });
 
+  test('a folder in a submodule that has become a file makes the stamp stale', () => {
+    const repo = withSubmodule(SUB);
+    const lib = join(repo, 'lib');
+    git(lib, 'config', 'user.name', 'someone');
+    git(lib, 'config', 'user.email', 'someone@example.com');
+    write(lib, 'd/x.txt', 'x\n');
+    git(lib, 'add', '-A');
+    git(lib, 'commit', '-q', '-m', 'd');
+    git(repo, 'add', 'lib');
+    git(repo, 'commit', '-q', '-m', 'lib with d');
+    stamped(repo);
+    rmSync(join(lib, 'd'), { recursive: true });
+    write(lib, 'd', 'now a file\n');
+    stale(repo, /changed\s+lib/);
+  });
+
   test('a submodule named in "inputs" with its files in "covered" stamps an enforced run', { skip: noEnforce }, () => {
     const repo = withSubmodule(SUB);
     const r = stamp(repo, ['run']);
@@ -745,6 +761,15 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
 
 describe('stamp.mjs: a failure that is reported, not hidden', async () => {
   const { skip } = await enforceNeeds();
+  test('a tracked folder that has become a file does not stop an enforced run', { skip }, () => {
+    const repo = makeRepo({ t: { run: 'cat a.txt >/dev/null', inputs: ['a.txt'] } }, { 'a.txt': 'a\n', 'docs/pages/a.html': '<p>\n' });
+    rmSync(join(repo, 'docs/pages'), { recursive: true });
+    write(repo, 'docs/pages', 'f\n');
+    const r = stamp(repo, ['run', 't', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /STAMPED\s+t/);
+    assert.doesNotMatch(r.out, /ENOTDIR/);
+  });
   test('a stamp that is not a JSON object is UNREADABLE: check, list and audit say so, and a plain run leaves it as it is', () => {
     const repo = makeRepo({ t: PASS });
     write(repo, '.stamps/t.json', '[]\n');

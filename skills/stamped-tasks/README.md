@@ -70,6 +70,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request.
 
+### 2026-12-15: a tracked folder that has become a file no longer stops a run
+
+**What changed.** Where a folder git tracks has been replaced by a file, `run` treats the files git lists under it as gone, as it does a deleted file, and goes on. Before, the run stopped after its `RUN` line with a bare `ENOTDIR` error and a stack trace. The same held for a `covered`, `scratch`, `outputs` or `results` folder under a path that is a file, for the Landlock helper where such a folder became a file between building the policy and applying it, and for `run`, `check`, `list`, `audit` and `discover` where a folder inside a submodule that a task reads had become a file.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: `run --write` compares outputs with the bytes a checkout writes
 
 **What changed.** `run --write` held a task's outputs to the last commit through `git diff` and `git ls-files -o`. git compares a file after its clean filters, and a stamp hashes the bytes on the disk, so a task could get a stamp for bytes a fresh checkout does not write, and `check` then printed `ALTERED` on main. It now has git write each output the commit holds into a folder of its own, through the repo's eol settings and smudge filters, and compares those bytes with the ones the task wrote. A file marked skip-worktree or assume-unchanged is compared the same way.

@@ -380,7 +380,7 @@ function hashSubmodule(root, rel, abs, recorded) {
     // A rename or a copy is followed by the name it came from.
     if (/[RC]/.test(rec.subarray(0, 2).toString('latin1'))) h.update(listed[++i] ?? '').update('\0');
     const at = Buffer.concat([Buffer.from(`${dir}/`), rec.subarray(3)]);
-    const st = fs.lstatSync(at, { throwIfNoEntry: false });
+    const st = lstatIfThere(at);
     if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
     else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
     h.update('\0');
@@ -765,7 +765,22 @@ export function enforcementGap(env = process.env) {
 // ---------- scratch, before a task's command runs ----------
 
 const hasWildcard = (g) => /[*?]/.test(g);
-// What lstat says of a path, or undefined where nothing can be there, as under a file.
+/**
+ * What lstat says of `abs`, or undefined where nothing is there: no such name, or a file where
+ * a folder on the way to it should be, as where a tracked folder has become a file. Any other
+ * failure, such as a folder that cannot be searched, throws. lstatOf below takes every failure
+ * as nothing there.
+ */
+export const lstatIfThere = (abs) => {
+  try {
+    return fs.lstatSync(abs);
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return undefined;
+    throw e;
+  }
+};
+// What lstat says of a path, or undefined where it cannot be looked at for any reason, as
+// under a file. lstatIfThere above throws where the failure is not that nothing is there.
 const lstatOf = (abs) => {
   try {
     return fs.lstatSync(abs);
