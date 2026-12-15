@@ -70,6 +70,17 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. A task still running then gets 5 seconds to clean up before it is killed. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
 
+### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
+
+**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, though a submodule inside one still counts by its `git status` line, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
+
+**What a copy does.**
+
+1. Find what `.git/info/exclude` or a global ignore keeps out of the repo and its `.gitignore` does not, such as `node_modules/`, `.venv/` or a build folder, and what anyone on the team ignores globally, such as `.DS_Store`, `*.swp` or `.idea/`. Add it to `.gitignore`. Otherwise a glob that matches it now hashes it: a whole folder, files pnpm or uv link from a store end `LINKED`, and a stamp CI wrote reads stale on a Mac where Finder left a `.DS_Store`.
+2. Take the new `assets/github-workflow.yml`, whose commit step adds the results with `git add --force`, so a result that the runner's own ignore rules hide is still committed.
+
+**What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request.
+
 ### 2026-12-15: a tracked folder that has become a file no longer stops a run
 
 **What changed.** Where a folder git tracks has been replaced by a file, `run` treats the files git lists under it as gone, as it does a deleted file, and goes on. Before, the run stopped after its `RUN` line with a bare `ENOTDIR` error and a stack trace. The same held for a `covered`, `scratch`, `outputs` or `results` folder under a path that is a file, for the Landlock helper where such a folder became a file between building the policy and applying it, and for `run`, `check`, `list`, `audit` and `discover` where a folder inside a submodule that a task reads had become a file.

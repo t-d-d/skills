@@ -370,6 +370,31 @@ test('buildPolicy: linked leaves out a file a pattern ignores, and a folder that
   assert.deepEqual(linked, []);
 });
 
+test('buildPolicy: a file that only info/exclude or a global excludes file ignores is ruled as on a machine without the rule', () => {
+  const repo = toyRepo();
+  write(repo, 'notes/x.log', 'x\n');
+  write(repo, 'src/y.log', 'y\n');
+  linkSync(join(repo, 'notes/x.log'), join(beside(), 'x'));
+  const task = { ...TASK, covered: [] };
+  const without = buildPolicy(repo, task, { report: '/nowhere' });
+  assert.deepEqual(without.linked, ['notes/x.log']);
+  const home = tempDir('landlock-home-');
+  write(home, 'ignore', 'notes/\n');
+  write(home, 'gitconfig', `[core]\n\texcludesFile = ${join(home, 'ignore')}\n`);
+  write(repo, '.git/info/exclude', '*.log\n');
+  const was = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = join(home, 'gitconfig');
+  try {
+    for (const f of ['notes/x.log', 'src/y.log']) git(repo, 'check-ignore', '-q', f);
+    const policy = buildPolicy(repo, task, { report: '/nowhere' });
+    assert.deepEqual(policy.linked, without.linked);
+    assert.deepEqual(pathsOf(policy), pathsOf(without));
+  } finally {
+    if (was === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = was;
+  }
+});
+
 test('buildPolicy: a results file under a covered folder gets a write rule', () => {
   const repo = toyRepo();
   write(repo, 'node_modules/res.json', '{}\n');
