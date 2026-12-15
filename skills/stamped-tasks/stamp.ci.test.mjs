@@ -468,7 +468,7 @@ describe('the example workflow', () => {
       assert.ok(at >= 0, 'the stamp job has no "Commit stamps" step');
       const indent = lines[at].indexOf('-');
       let end = at + 1;
-      while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+      while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > indent)) end++;
       const ifs = lines.slice(at + 1, end).filter((l) => /^\s+if:/.test(l)).map((l) => l.trim());
       assert.deepEqual(ifs, ['if: ${{ !cancelled() }}']);
     });
@@ -485,7 +485,7 @@ describe('the example workflow', () => {
     assert.ok(at >= 0, `the ${name} job has no "${step}" step`);
     const indent = lines[at].indexOf('-');
     let end = at + 1;
-    while (end < lines.length && lines[end].search(/\S/) > indent) end++;
+    while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > indent)) end++;
     const own = lines.slice(at + 1, end).map((l) => l.match(/^\s+timeout-minutes: (\d+)\b/)).find(Boolean);
     assert.ok(own, `the "${step}" step has no timeout-minutes`);
     assert.ok(Number(own[1]) < Number(job[1]), `the step's ${own[1]} minutes are not fewer than the job's ${job[1]}`);

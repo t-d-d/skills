@@ -275,8 +275,10 @@ jobs:
     # GitHub does not show as a failure. The "Audit" step has a shorter
     # timeout of its own, so an audit that runs too long fails that step
     # instead, and the run fails. The runner signals only the step's shell,
-    # so the audit's tasks run on until the job ends, and no later step runs
-    # after the failed one unless its `if:` says so.
+    # so the audit's tasks run on until the job ends. No later step runs
+    # after the failed one unless its `if:` says so: give a step after
+    # "Audit" no `always()`, `!cancelled()` or `failure()`, or it runs while
+    # the audit's task still writes.
     timeout-minutes: 360   # ADJUST: no more than the runner allows a job
     permissions:
       contents: read
@@ -300,4 +302,5 @@ jobs:
           # MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
         run: node "$STAMP" audit
       # Exploratory twins (fresh seeds, the newest model, the newest browser)
-      # go here as further steps. They report, and write no stamp.
+      # go here as further steps. They report, and write no stamp. Give each
+      # a timeout of its own, and none an `if:` that runs it after a failure.

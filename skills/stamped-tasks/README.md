@@ -65,7 +65,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.**
 
-1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step and any step after it, such as an exploratory twin. Or take both from `assets/github-workflow.yml` and adjust the numbers.
+1. In `.github/workflows/stamp.yml`, give the `audit` job a `timeout-minutes` and the "Audit" step a shorter one, leaving the job room for the setup before the step and any step after it, such as an exploratory twin. Or take both from `assets/github-workflow.yml` and adjust the numbers. A step after "Audit" must not run after a failure, through `always()`, `!cancelled()` or `failure()`: the audit's task runs on after its step times out, and would write while that step runs.
 
 **What to expect.** Nothing changes for an audit that fits in the step's timeout. One that does not fails the "Audit" step every night, rather than ending cancelled. No stamp goes stale: the format version did not rise.
 
