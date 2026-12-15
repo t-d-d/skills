@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: a loop of links or a file that cannot be read no longer stops the script with a stack trace
 
-**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, an enforced `run` treats the file as gone and goes on, as `check` already did. Where a file a task reads cannot be read, in the repo or as a changed file in a submodule the task reads, the script exits 2 with a line that names the file and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace. A folder that cannot be listed still ends an enforced run `UNLISTED`, as before.
+**What changed.** Where a loop of links stands on the way to a tracked file, as where a tracked folder has become a link to itself, an enforced `run` treats the file as gone and goes on, as `check` already did. Where a file a task reads or writes cannot be read, in the repo or as a changed file in a submodule the task reads, the script exits 2 with a line that names the file and the error. Before, each stopped with a bare `ELOOP` or `EACCES` error and a stack trace. A folder that cannot be listed still ends an enforced run `UNLISTED`, as before.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 

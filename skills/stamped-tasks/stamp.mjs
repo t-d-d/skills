@@ -795,7 +795,7 @@ function readOrGone(shown, read) {
   }
 }
 // Exits 2 where `shown` could not be looked at or read, saying why, as `EACCES: permission denied`.
-const cannot = (what, shown, e) => die(`could not ${what} ${shown}: ${e.message.split(',')[0]}. Make it and the folders above it readable, or remove it, and run stamp again`);
+const cannot = (what, shown, e) => die(`could not ${what} ${shown}: ${e.message.split(',')[0]}. Make it readable and the folders above it searchable, or remove it, and run stamp again`);
 // What lstat says of a path, or undefined where it cannot be looked at for any reason, as
 // under a file. lstatIfThere above throws where the failure is not that nothing is there.
 const lstatOf = (abs) => {
