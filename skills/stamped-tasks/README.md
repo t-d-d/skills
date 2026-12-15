@@ -61,11 +61,11 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: a run --write stopped partway leaves no stamp that does not match the tree
 
-**What changed.** `stamp.mjs` writes each stamp to a file in the git folder and renames it into place, so a run killed while writing leaves the old stamp or the new one, never an empty or half-written one. A `run --write` that stamps a task with `results` moves the copies of the old results where no command puts them back before the stamp reaches `.stamps`. Before, a run killed between the two left the copies, and the stamp job's commit step put the old results back and committed them with the new stamp, which then read `ALTERED`. Both windows opened when the run step got a timeout of its own, in the entry below.
+**What changed.** `stamp.mjs` writes each stamp to a file in the git folder and renames it into place, so a run killed while writing leaves the old stamp or the new one, never an empty or half-written one. Where the git folder cannot take that file, it is written beside the stamp, and the next command removes one a killed run left. A `run --write` that stamps a task with `results` first moves the copies of the old results to `<git-dir>/stamps/spent/<task>`, with the stamp it is about to write. The next command drops them where that stamp reached `.stamps`, and puts them back where it did not. Before, a run killed between the two left the copies, and the stamp job's commit step put the old results back and committed them with the new stamp, which then read `ALTERED`. Both windows opened when the run step got a timeout of its own, in the entry below.
 
 **What a copy does.** Take the new `stamp.mjs`. Nothing else changes.
 
-**What to expect.** Nothing, unless a run is killed. A run killed after it moved the copies and before the stamp leaves the task with its old stamp, which does not match the new results, so the commit step commits neither, and the next run reruns the task. No stamp goes stale: the format version did not rise.
+**What to expect.** Nothing, unless a run is killed. A run killed after it moved the copies and before the stamp is written ends as if the task had failed: the next command puts the old results back, and the next run reruns the task. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: the run step has a timeout of its own
 

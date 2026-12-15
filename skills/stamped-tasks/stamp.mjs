@@ -917,9 +917,9 @@ function prepare(root, task) {
 // "results" match is copied to <git-dir>/stamps/before/<task> and removed from the tree, so a
 // file the stamp then hashes is one this run wrote. After the run, `putBack` removes what the
 // task wrote and puts the copies back, or, for a run --write that ends STAMPED, `spend` moves
-// them out of putBack's reach before the stamp is written to .stamps, and `dropAside` then
-// drops them, so the task's files stay. A run --write killed between the two leaves the task's
-// files with no copy to put back over them. A plain run that ends STAMPED first copies the task's
+// them aside with the stamp about to be written to .stamps, and `dropAside` drops them once it
+// is there, so the task's files stay. A command killed between the two puts the copies back
+// where that stamp is not in .stamps, and drops them where it is. A plain run that ends STAMPED first copies the task's
 // files to <git-dir>/stamps/results/<task>, beside the stamp it remembers. A run killed partway
 // leaves the copies, and the next command puts them back before it does anything else.
 
@@ -1017,11 +1017,14 @@ export function putBack(root, store, name) {
 }
 
 /**
- * Moves the copies setAside made to the folder `spent` that heldDirs names, where no command
- * puts them back. `unspend` moves them back, for a stamp that could not be written.
+ * Moves the copies setAside made to the folder `spent` that heldDirs names, with `text`, the
+ * stamp about to be written to .stamps for the files the task wrote. putBackAll drops them
+ * once that stamp is there, and puts them back where it is not. `unspend` moves them back,
+ * for a stamp that could not be written.
  */
-export function spend(store, name) {
+export function spend(store, name, text) {
   const { before, spent } = heldDirs(store, name);
+  fs.writeFileSync(path.join(before, 'stamp.json'), text);
   fs.rmSync(spent, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(spent), { recursive: true });
   fs.renameSync(before, spent);
@@ -1082,24 +1085,48 @@ function leftBy(store, kind) {
   });
 }
 
-/**
- * Puts back the copies of every task a command killed partway left in `store`, and drops the
- * spent ones. Copies whose command is still running are its own, and stay.
- */
-export function putBackAll(root, store) {
-  for (const name of leftBy(store, 'before')) putBack(root, store, name);
-  for (const name of leftBy(store, 'spent')) fs.rmSync(heldDirs(store, name).spent, { recursive: true, force: true });
-  // A stamp a command killed partway was writing, named for that command's process id.
+const readText = (file) => {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+/** Removes each file in `dir` that ends .writing-<pid>, a stamp being written, whose command is not running. */
+export function dropHalfWritten(dir) {
   let names = [];
   try {
-    names = fs.readdirSync(store);
+    names = fs.readdirSync(dir);
   } catch {
-    // no store yet
+    return;
   }
   for (const f of names) {
-    const pid = f.match(/^\.writing-(\d+)$/)?.[1];
-    if (pid && !running(Number(pid))) fs.rmSync(path.join(store, f), { force: true });
+    const pid = f.match(/\.writing-(\d+)$/)?.[1];
+    if (pid && !running(Number(pid))) fs.rmSync(path.join(dir, f), { force: true });
   }
+}
+
+/**
+ * Puts back the copies of every task a command killed partway left in `store`. Spent copies
+ * are dropped where the stamp they were spent for is in `stampsDir`, and put back where it is
+ * not. Copies whose command is still running are its own, and stay.
+ */
+export function putBackAll(root, store, stampsDir) {
+  for (const name of leftBy(store, 'before')) putBack(root, store, name);
+  for (const name of leftBy(store, 'spent')) {
+    const { spent } = heldDirs(store, name);
+    const text = readText(path.join(spent, 'stamp.json'));
+    if (text !== null && text === readText(path.join(stampsDir, `${name}.json`))) {
+      fs.rmSync(spent, { recursive: true, force: true });
+    } else {
+      fs.rmSync(heldDirs(store, name).before, { recursive: true, force: true });
+      unspend(store, name);
+      putBack(root, store, name);
+    }
+  }
+  dropHalfWritten(store);
+  dropHalfWritten(stampsDir);
 }
 
 // ---------- what run does, and what check and list say ----------
@@ -1495,28 +1522,55 @@ function cli(root, argv) {
     return { stamp };
   };
   // A stamp written to .stamps is signed where there is a key. A local one never is.
-  const writeStamp = (name, stamp, local) => {
+  // With `spending`, the copies of the task's results are spent with the stamp just before it
+  // is written: see spend. Where the stamp cannot be written, they are back in place.
+  const writeStamp = (name, stamp, local, spending = false) => {
     const { signature, ...rest } = stamp;
     if (!local && key) rest.signature = signStamp(rest, name, key);
     stamp = rest;
     const to = stampPath(name, local);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    // Written whole beside the local stamps, in the git folder, and renamed into place, so a
-    // command killed partway leaves the stamp it had or the new one, and nothing in .stamps that
-    // the stamp workflow's commit step would commit. Where the git folder is on another file
-    // system the rename cannot cross, the file is written beside the stamp instead.
     const text = `${JSON.stringify(stamp, null, 2)}\n`;
-    const tmp = path.join(localStore(), `.writing-${process.pid}`);
-    fs.mkdirSync(localStore(), { recursive: true });
-    fs.writeFileSync(tmp, text);
+    if (spending) spend(localStore(), name, text);
     try {
-      fs.renameSync(tmp, to);
+      placeWhole(to, text);
     } catch (e) {
-      fs.rmSync(tmp, { force: true });
-      if (e.code !== 'EXDEV') throw e;
-      const near = `${to}.${process.pid}.tmp`;
+      if (spending) {
+        try {
+          unspend(localStore(), name);
+        } catch {
+          // The next command puts the spent copies back: the stamp is not in .stamps.
+        }
+      }
+      throw e;
+    }
+  };
+  // Writes the file whole and renames it into place, so a command killed partway leaves the
+  // file it had or the new one. It is written beside the local stamps, in the git folder, where
+  // the stamp workflow's commit step does not look. Where that fails, as where the git folder is
+  // on another file system the rename cannot cross, it is written beside `to`, and the next
+  // command removes one a killed command left there.
+  const placeWhole = (to, text) => {
+    const tmp = path.join(localStore(), `.writing-${process.pid}`);
+    try {
+      fs.mkdirSync(localStore(), { recursive: true });
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, to);
+      return;
+    } catch {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // the folder is not there to hold it
+      }
+    }
+    const near = `${path.join(path.dirname(to), `.${path.basename(to)}`)}.writing-${process.pid}`;
+    try {
       fs.writeFileSync(near, text);
       fs.renameSync(near, to);
+    } catch (e) {
+      fs.rmSync(near, { force: true });
+      throw e;
     }
   };
   const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
@@ -1715,16 +1769,10 @@ function cli(root, argv) {
           return false;
         }
         if (!held || placeKept()) {
-          // The copies go out of reach before the stamp is in .stamps, so a run killed after
-          // it leaves the files it vouches for.
-          if (held) spend(localStore(), name);
           try {
-            writeStamp(name, before.local.stamp, false);
+            writeStamp(name, before.local.stamp, false, held);
           } catch (e) {
-            if (held) {
-              unspend(localStore(), name);
-              putBack(root, localStore(), name);
-            }
+            if (held) putBack(root, localStore(), name);
             tree.drop();
             console.log(`UNWRITABLE ${name}: its stamp could not be written to .stamps: ${e.message}`);
             return false;
@@ -1783,14 +1831,9 @@ function cli(root, argv) {
       const shown = result.notes.length;
       for (const line of lines.slice(0, shown)) console.log(line);
       if (result.stamp) {
-        // A stamp in .stamps vouches for the files this run wrote, so their copies go out of
-        // reach first: a run killed once the stamp is there leaves those files in the tree.
-        const spending = write && aside;
-        if (spending) spend(localStore(), name);
         try {
-          writeStamp(name, result.stamp, !write);
+          writeStamp(name, result.stamp, !write, write && aside);
         } catch (e) {
-          if (spending) unspend(localStore(), name);
           settle(false);
           console.log(`UNWRITABLE ${name}: the task passed, and its stamp could not be written: ${e.message}`);
           return false;
@@ -1980,7 +2023,7 @@ function cli(root, argv) {
     flags.set(flag, takesValue ? a.slice(eq + 1) : true);
   }
   // A command killed while a task ran left that task's results aside. They go back first.
-  putBackAll(root, localStore());
+  putBackAll(root, localStore(), stampsDir);
   const names = rest.filter((a) => !a.startsWith('--'));
   if (cmd === 'discover' && names.length !== 1) die('discover takes exactly one task name, and no flag');
   const all = loadTasks(root);

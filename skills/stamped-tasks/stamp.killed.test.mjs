@@ -1,10 +1,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SCRIPT, enforceNeeds, localStore, makeRepo, stamp, tempDir } from './stamp.helpers.mjs';
+import { PASS, SCRIPT, committedOf, enforceNeeds, localStore, makeRepo, stamp, tempDir, write } from './stamp.helpers.mjs';
 
 // A run --write stopped at any point, as the stamp workflow's run step stops it at its timeout,
 // leaves .stamps and the results such that the commit step after it commits no stamp that
@@ -70,8 +70,9 @@ describe('stamp.mjs: a run --write killed partway', () => {
     assert.deepEqual(readdirSync(localStore(repo)).filter((f) => f.startsWith('.writing-')), [], 'the half-written file is left in the git folder');
   });
 
-  test('killed after it moved a task\'s copies out of reach and before the stamp, it leaves the task with no stamp, and the next command drops the copies', { skip }, () => {
+  test('killed after it spent a task\'s copies and before the stamp, it leaves no stamp, and the next command puts the copies back', { skip }, () => {
     const repo = makeRepo({ t: EVAL }, { 'rep/score.txt': 'committed\n' });
+    write(repo, 'rep/score.txt', 'edited, not committed\n');
     const hook = `
 import fs from 'node:fs';
 const real = fs.renameSync;
@@ -85,8 +86,30 @@ fs.renameSync = function (from, to) {
     assert.ok(!existsSync(join(repo, '.stamps', 't.json')));
     const o = stamp(repo, ['outputs', '--results']);
     assert.equal(o.out, '', 'a task with no stamp has no results to commit');
+    assert.equal(body(repo, 'rep/score.txt'), 'edited, not committed\n', 'what was there before the run is back');
     assert.ok(!existsSync(join(localStore(repo), 'spent', 't')), 'the spent copies are left');
     assert.match(stamp(repo, ['check']).out, /MISSING\s+t/);
+  });
+
+  test('where the git folder takes no stamp, run --write writes the stamp beside it in .stamps, whole, and leaves nothing else there', { skip }, () => {
+    const repo = makeRepo({ t: PASS });
+    // A file where the folder of local stamps would be, so nothing can be written in it.
+    writeFileSync(localStore(repo), '');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(readdirSync(join(repo, '.stamps')), ['t.json']);
+    assert.equal(committedOf(repo, 't').enforced, true);
+  });
+
+  test('a file a killed command was writing a stamp to is removed by the next command, in .stamps and in the git folder', () => {
+    const repo = makeRepo({ t: EVAL });
+    const gone = spawnSync('true').pid;
+    write(repo, `.stamps/.t.json.writing-${gone}`, '{"inputHa');
+    mkdirSync(localStore(repo), { recursive: true });
+    writeFileSync(join(localStore(repo), `.writing-${gone}`), '{"inputHa');
+    stamp(repo, ['check']);
+    assert.deepEqual(readdirSync(join(repo, '.stamps')), []);
+    assert.deepEqual(readdirSync(localStore(repo)).filter((f) => f.includes('.writing-')), []);
   });
 
   test('killed once a task\'s stamp is in .stamps, it leaves no copy that outputs --results puts back over the new results', { skip }, () => {
