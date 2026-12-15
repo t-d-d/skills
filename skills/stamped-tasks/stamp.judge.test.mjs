@@ -220,7 +220,7 @@ describe('render: the lines run prints', () => {
   test('DIFFERS names the task, says what to do, and lists the paths', () => {
     assert.deepEqual(render(judgeRun(facts({ offCommit: ['out/a.txt'] }), ctx())), [
       'DIFFERS  t  (no stamp written)',
-      '    the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.',
+      '    the outputs differ from what a checkout of the last commit writes. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine, or .gitattributes changes them on checkout.',
       '    outputs (1):',
       '      out/a.txt',
     ]);

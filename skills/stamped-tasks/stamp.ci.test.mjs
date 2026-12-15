@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -146,8 +146,8 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.equal(stamp(repo, ['check']).status, 1, 'the main worktree has no stamp of its own');
   });
 
-  // run --write stamps a task with outputs only where each is the file the last commit holds.
-  const LINE = 'the outputs differ from the last commit. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine.';
+  // run --write stamps a task with outputs only where each has the bytes a checkout of the last commit writes.
+  const LINE = 'the outputs differ from what a checkout of the last commit writes. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine, or .gitattributes changes them on checkout.';
   test('run --write prints DIFFERS and writes no stamp where a committed output differs from what the task writes, and stamps it once that is committed', { skip }, () => {
     const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
     const r = stamp(repo, ['run', '--write']);
@@ -176,6 +176,81 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.match(r.out, /^\s+out\/old\.txt$/m);
     assert.doesNotMatch(r.out, /^\s+out\/a\.txt$/m);
     assert.ok(!hasCommitted(removed, 't'));
+  });
+
+  // git compares a file after its clean filters, and a stamp hashes the bytes on the disk, so
+  // an output is held to the bytes a checkout of the last commit writes for it.
+  test('run --write prints DIFFERS where git sees no change but a checkout writes other bytes, as with eol=crlf and a task that writes LF', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    assert.equal(git(repo, 'diff', '--name-only', 'HEAD'), '', 'git sees no change before the run');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('run --write reads eol settings from the last commit, not from a .gitattributes changed since', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    write(repo, '.gitattributes', '* -text\n');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('run --write runs a smudge filter whose command is a path in the repo, as a checkout does', { skip }, () => {
+    const repo = makeRepo({ t: { ...BUILD, run: "mkdir -p out && printf 'Y\\n' > out/a.txt" } }, { '.gitattributes': 'out/* filter=f\n', 'tools/smudge': '#!/bin/sh\nsed s/X/Y/\n', 'out/a.txt': 'X\n' });
+    git(repo, 'update-index', '--chmod=+x', 'tools/smudge');
+    chmodSync(join(repo, 'tools/smudge'), 0o755);
+    git(repo, 'commit', '-q', '-m', 'smudge');
+    git(repo, 'config', 'filter.f.smudge', 'tools/smudge');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write stamps a task under eol=crlf that writes the CRLF bytes a checkout writes', { skip }, () => {
+    const repo = makeRepo({ t: { ...BUILD, run: "mkdir -p out && printf 'A\\r\\n' > out/a.txt" } }, { '.gitattributes': '* text eol=crlf\n', 'out/a.txt': 'A\n' });
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write stamps a task whose outputs are the executable file and the link the commit holds, and prints DIFFERS where the link points elsewhere', { skip }, () => {
+    const run = (target) => `mkdir -p out && printf '#!/bin/sh\\n' > out/x.sh && chmod +x out/x.sh && ln -sfn ${target} out/link`;
+    const repo = makeRepo({ t: { ...BUILD, run: run('../src/a.txt') } });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'build');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+    config(repo, { t: { ...BUILD, run: run('../src/b.txt') } });
+    git(repo, 'commit', '-q', '-am', 'point elsewhere');
+    const d = stamp(repo, ['run', '--write']);
+    assert.equal(d.status, 1, d.out);
+    assert.match(d.out, /^DIFFERS  t\b[\s\S]*^\s+out\/link$/m);
+    assert.doesNotMatch(d.out, /^\s+out\/x\.sh$/m);
+  });
+
+  test('run --write stamps a task whose outputs are two committed names that are not UTF-8 and read as the same text', { skip }, () => {
+    const run = `mkdir -p out && printf 'x\\n' > "out/b$(printf '\\376')" && printf 'y\\n' > "out/b$(printf '\\377')"`;
+    const repo = makeRepo({ t: { ...BUILD, run } });
+    assert.equal(stamp(repo, ['run']).status, 0);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'build');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
+  });
+
+  test('run --write prints DIFFERS where an output marked skip-worktree differs from the last commit', { skip }, () => {
+    const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
+    git(repo, 'update-index', '--skip-worktree', 'out/a.txt');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
+    assert.ok(!hasCommitted(repo, 't'));
   });
 
   test('a plain run stamps whatever the commit holds, and run --write then copies nothing and prints DIFFERS', { skip }, () => {
