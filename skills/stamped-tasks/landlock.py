@@ -10,7 +10,8 @@
 # policy's rules give. Each path is opened with O_PATH|O_NOFOLLOW, so a rule lands on a link
 # itself; a link in the repo gets no rule, so its target has to be declared itself. A rule in the
 # repo is opened one part at a time, each from the folder before it, so one whose folder became
-# a link after the policy was built grants nothing.
+# a link after the policy was built grants nothing. The folders from / to the repo are walked
+# the same way, and where one of them became a link the helper refuses to start.
 #
 # Where it refuses to start, the helper writes {"refused": "<reason>"} to the policy's
 # `report` file, prints the reason to stderr after "stamp landlock: ", and exits 125.
@@ -123,33 +124,34 @@ def check_descriptors(root, rules):
             refuse(f'descriptor {fd} reads the undeclared repo file {rel}; run the task with it elsewhere')
 
 
-def open_no_links(p):
-    """Opens absolute path `p` with O_PATH|O_NOFOLLOW, and fails with ELOOP where a folder on it is a link.
+PATH_FLAGS = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
+
+
+def open_below(base, rel):
+    """Opens `rel` under the folder descriptor `base` with O_PATH|O_NOFOLLOW, one part at a time.
 
     Each part is opened from the descriptor of the folder before it, so a folder swapped for a
-    link while the walk runs is seen, not followed.
+    link is seen, not followed: that fails with ELOOP. A link as the last part is opened itself.
     """
-    flags = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
-    fd = os.open('/', flags | os.O_DIRECTORY)
+    parts = [x for x in rel.split('/') if x]
+    if '..' in parts:
+        raise ValueError(f'{rel} has .. in it')
+    fd = os.dup(base)
     try:
-        for part in [x for x in p.split('/') if x][:-1]:
-            nfd = os.open(part, flags, dir_fd=fd)
+        for i, part in enumerate(parts):
+            nfd = os.open(part, PATH_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = nfd
-            mode = os.fstat(fd).st_mode
-            if stat.S_ISLNK(mode):
-                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), p)
-            if not stat.S_ISDIR(mode):
-                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), p)
-        last = [x for x in p.split('/') if x][-1:]
-        if not last:
-            return fd
-        nfd = os.open(last[0], flags, dir_fd=fd)
+            if i < len(parts) - 1:
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISLNK(mode):
+                    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), rel)
+                if not stat.S_ISDIR(mode):
+                    raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), rel)
     except BaseException:
         os.close(fd)
         raise
-    os.close(fd)
-    return nfd
+    return fd
 
 
 def apply(root, rules, max_abi):
@@ -176,9 +178,9 @@ def apply(root, rules, max_abi):
     if rs < 0:
         refuse(f'landlock_create_ruleset failed: {os.strerror(ctypes.get_errno())}')
 
-    def add(p, rights, in_repo):
+    def add(base, p, rights, in_repo):
         try:
-            fd = open_no_links(p) if in_repo else os.open(p, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+            fd = open_below(base, p)
         except (FileNotFoundError, NotADirectoryError):
             return  # gone since the policy was built, or its folder is now a file: nothing to grant
         except OSError as e:
@@ -200,16 +202,35 @@ def apply(root, rules, max_abi):
             os.close(fd)
 
     # Everything outside the repo. Landlock only adds rights, so the folders on the path get
-    # no rule, and a rule on each entry beside them opens the rest.
-    cur = '/'
+    # no rule, and a rule on each entry beside them opens the rest. Each folder is listed and
+    # opened through the descriptor of the one before, so none is reached through a link.
+    top = os.open('/', PATH_FLAGS | os.O_DIRECTORY)
+    cur, here = top, '/'
     for part in root.strip('/').split('/'):
-        for name in os.listdir(cur):
+        listing = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=cur)
+        try:
+            names = os.listdir(listing)
+        finally:
+            os.close(listing)
+        for name in names:
             if name != part:
-                add(os.path.join(cur, name), handled, False)
-        cur = os.path.join(cur, part)
+                add(cur, name, handled, False)
+        here = os.path.join(here, part)
+        nxt = os.open(part, PATH_FLAGS, dir_fd=cur)
+        if cur != top:
+            os.close(cur)
+        cur = nxt
+        mode = os.fstat(cur).st_mode
+        if stat.S_ISLNK(mode):
+            refuse(f'{here}, on the path to the repo, is a link since the policy was built')
+        if not stat.S_ISDIR(mode):
+            refuse(f'{here}, on the path to the repo, is not a folder')
 
+    # In the repo, each rule is opened from the repo's descriptor, or from / where it starts with /.
     for p, rights in rules:
-        add(full(root, p), rights_of(rights), True)
+        add(top if p.startswith('/') else cur, p, rights_of(rights), True)
+    os.close(cur)
+    os.close(top)
 
     check_descriptors(root, rules)
 

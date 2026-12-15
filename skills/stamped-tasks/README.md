@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the Landlock helper follows no link that appeared after the policy was built
+
+**What changed.** `landlock.py` opens each path one part at a time, each from the folder before it. Where a folder in the repo became a link between building the policy and applying it, a rule through it grants nothing. Before, the rule landed on the link's target, so a task could read a file it never declared. Where a folder on the path from `/` to the repo became a link, the helper refuses to start, with `<folder>, on the path to the repo, is a link since the policy was built`. A rule path with a NUL or a `..` in it refuses to start too, where before it ended with a stack trace.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** An enforced run that hits one of these races ends `REFUSED` with that reason. Run it again once nothing is moving folders in or above the repo. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the run step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.
