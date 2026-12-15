@@ -347,33 +347,33 @@ function hashFile(abs, executable) {
   return h.update(fs.readFileSync(abs)).digest('hex');
 }
 
-/** The hash of a submodule not checked out, or checked out at `commit` with nothing changed. */
-const cleanSubmodule = (commit) => sha(`submodule\0commit ${commit}\0`);
-
 /**
  * A submodule, by the commit its checkout is at, by what `git status` shows changed in its
- * tracked files, by its untracked files, which its own .gitignore files alone decide, and by
- * each submodule inside it, hashed the same way. Each file listed adds its bytes, so a second
- * edit to a changed file shows too. One that is not checked out is hashed by the commit git
- * records.
+ * tracked files and the submodules inside it, and by its untracked files, which its own
+ * .gitignore files alone decide. Each file listed adds its bytes, so a second edit to a
+ * changed file shows too. One that is not checked out is hashed by the commit git records.
  */
 function hashSubmodule(root, rel, abs, recorded) {
   if (!abs.equals(Buffer.from(path.join(root, rel)))) die(`the submodule at ${rel} has a path that is not UTF-8, so git cannot be run in it`);
   const dir = path.join(root, rel);
   // A checkout at the recorded commit with nothing changed hashes as one not checked out does.
-  if (!fs.existsSync(path.join(dir, '.git'))) return cleanSubmodule(recorded);
   const h = createHash('sha256').update('submodule\0');
+  if (!fs.existsSync(path.join(dir, '.git'))) return h.update(`commit ${recorded}\0`).digest('hex');
   const git = (...args) => execFileSync('git', args, { cwd: dir, maxBuffer: 1 << 30 });
   h.update(`commit ${git('rev-parse', 'HEAD').toString('utf8').trim()}\0`);
-  // git status lists what changed in tracked files, and a submodule inside moved to another
-  // commit. Its untracked files, and whether a submodule inside holds changes, follow the
-  // machine's ignore rules too, so it lists neither. ls-files
-  // lists the untracked files by the submodule's own .gitignore files alone, as status would
-  // on a machine with no others, and each submodule inside is hashed below by these rules.
-  const listed = [
-    ...gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=dirty']),
-    ...gitRecords(dir, ['ls-files', '-o', OWN_IGNORES, '-z']).map((raw) => Buffer.concat([Buffer.from('?? '), raw])),
-  ];
+  // git status lists what changed in tracked files and in a submodule inside, which counts by
+  // its status line alone. Its untracked files follow the machine's ignore rules too, so they
+  // are dropped, and ls-files lists them by the submodule's own .gitignore files alone.
+  const status = gitRecords(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+  const listed = [];
+  for (let i = 0; i < status.length; i++) {
+    const rec = status[i];
+    if (rec.subarray(0, 3).toString('latin1') === '?? ') continue;
+    listed.push(rec);
+    // A rename or a copy is followed by the name it came from.
+    if (/[RC]/.test(rec.subarray(0, 2).toString('latin1')) && i + 1 < status.length) listed.push(status[++i]);
+  }
+  listed.push(...gitRecords(dir, ['ls-files', '-o', OWN_IGNORES, '-z']).map((raw) => Buffer.concat([Buffer.from('?? '), raw])));
   for (let i = 0; i < listed.length; i++) {
     const rec = listed[i];
     h.update(rec).update('\0');
@@ -384,18 +384,6 @@ function hashSubmodule(root, rel, abs, recorded) {
     if (st?.isFile()) h.update(hashFile(at, st.mode & 0o100));
     else if (st?.isSymbolicLink()) h.update(fs.readlinkSync(at));
     h.update('\0');
-  }
-  for (const rec of gitRecords(dir, ['ls-files', '-s', '-z'])) {
-    const tab = rec.indexOf(9);
-    const [mode, object] = rec.subarray(0, tab).toString('utf8').split(' ');
-    if (mode !== '160000') continue;
-    // One with a name that is not UTF-8, where git cannot be run, counts by the commit recorded
-    // for it. One clean at that commit adds nothing, as one not checked out, since the commit
-    // this submodule is at already holds it.
-    const name = rec.subarray(tab + 1);
-    const odd = !name.equals(Buffer.from(name.toString('utf8')));
-    const inner = odd ? null : hashSubmodule(dir, name.toString('utf8'), Buffer.concat([Buffer.from(`${dir}/`), name]), object);
-    if (inner !== null && inner !== cleanSubmodule(object)) h.update('nested\0').update(name).update(`\0${inner}\0`);
   }
   return h.digest('hex');
 }

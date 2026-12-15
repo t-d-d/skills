@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
 
-**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, a submodule inside a submodule is hashed by the same rules, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
+**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, though a submodule inside one still counts by its `git status` line, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
 
 **What a copy does.**
 
