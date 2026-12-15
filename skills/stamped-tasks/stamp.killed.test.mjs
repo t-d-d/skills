@@ -108,7 +108,7 @@ import fs from 'node:fs';
 const real = fs.rmSync;
 fs.rmSync = function (p, ...rest) {
   real.call(this, p, ...rest);
-  if (String(p).endsWith('/spent/t/files')) process.kill(process.pid, 'SIGKILL');
+  if (String(p).endsWith('/spent/t/gone')) process.kill(process.pid, 'SIGKILL');
 };
 `;
     const r = stampWith(repo, hook, ['run', '--write']);
@@ -144,6 +144,11 @@ fs.rmSync = function (p, ...rest) {
       assert.equal(body(repo, 'rep/score.txt'), 'live\n');
       assert.equal(readFileSync(join(localStore(repo), 'before', 't', 'files', 'rep', 'score.txt'), 'utf-8'), 'the live run set this aside\n');
       assert.ok(existsSync(join(localStore(repo), 'spent', 't', 'files', 'rep', 'score.txt')), 'the spent copies are gone');
+      // Once the stamp they were spent for is in .stamps, they are dropped, and the live run's copies stay.
+      write(repo, '.stamps/t.json', '{}\n');
+      stamp(repo, ['check']);
+      assert.ok(!existsSync(join(localStore(repo), 'spent', 't')), 'the spent copies are left');
+      assert.ok(existsSync(join(localStore(repo), 'before', 't', 'files', 'rep', 'score.txt')), 'the live run\'s copies are gone');
     } finally {
       live.kill();
     }

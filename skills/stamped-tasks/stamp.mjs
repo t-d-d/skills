@@ -1035,15 +1035,26 @@ export const unspend = (store, name) => {
 };
 
 /**
- * Drops the copies setAside made, spent or not, so the task's files stay in the tree. The
- * stamp spent copies carry goes after the copies, so a command killed here leaves spent
- * copies that the next command drops, or none to put back.
+ * Drops spent copies. Their folder of files is renamed away in one step before anything is
+ * removed, so a command killed here leaves spent copies whole, or with no files, which
+ * putBackAll drops.
  */
-export const dropAside = (store, name) => {
-  const { before, spent } = heldDirs(store, name);
-  for (const f of ['files', 'results.json', 'stamp.json']) fs.rmSync(path.join(spent, f), { recursive: true, force: true });
+function dropSpent(store, name) {
+  const { spent } = heldDirs(store, name);
+  const gone = path.join(spent, 'gone');
+  try {
+    fs.renameSync(path.join(spent, 'files'), gone);
+  } catch {
+    // no files, or no spent copies
+  }
+  fs.rmSync(gone, { recursive: true, force: true });
   fs.rmSync(spent, { recursive: true, force: true });
-  fs.rmSync(before, { recursive: true, force: true });
+}
+
+/** Drops the copies setAside made, spent or not, so the task's files stay in the tree. */
+export const dropAside = (store, name) => {
+  dropSpent(store, name);
+  fs.rmSync(heldDirs(store, name).before, { recursive: true, force: true });
 };
 
 /** Copies the files a task's "results" match to the folder `kept` that heldDirs names, in place of what it held. */
@@ -1122,11 +1133,9 @@ export function putBackAll(root, store, stampsDir) {
   for (const name of leftBy(store, 'spent')) {
     const { before, spent } = heldDirs(store, name);
     const text = readText(path.join(spent, 'stamp.json'));
-    if (text !== null && text === readText(path.join(stampsDir, `${name}.json`))) {
-      dropAside(store, name);
-    } else if (!fs.existsSync(path.join(spent, 'files'))) {
-      // Dropped partway: the copies went first, so the stamp they were spent for had landed.
-      fs.rmSync(spent, { recursive: true, force: true });
+    if (!fs.existsSync(path.join(spent, 'files')) || (text !== null && text === readText(path.join(stampsDir, `${name}.json`)))) {
+      // The stamp they were spent for landed, now or before a command began to drop them.
+      dropSpent(store, name);
     } else if (!fs.existsSync(before)) {
       // Copies still in `before` are a running command's: the loop above put back the others.
       unspend(store, name);
@@ -1561,12 +1570,14 @@ function cli(root, argv) {
   // command removes one a killed command left there.
   const placeWhole = (to, text) => {
     const tmp = path.join(localStore(), `.writing-${process.pid}`);
+    let first;
     try {
       fs.mkdirSync(localStore(), { recursive: true });
       fs.writeFileSync(tmp, text);
       fs.renameSync(tmp, to);
       return;
-    } catch {
+    } catch (e) {
+      first = e;
       try {
         fs.rmSync(tmp, { force: true });
       } catch {
@@ -1579,7 +1590,7 @@ function cli(root, argv) {
       fs.renameSync(near, to);
     } catch (e) {
       fs.rmSync(near, { force: true });
-      throw e;
+      throw new Error(`${e.message}, and in the git folder: ${first.message}`);
     }
   };
   const unreadableLine = (name, why) => `.stamps/${name}.json cannot be read: ${why}`;
