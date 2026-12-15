@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: a run --write stopped partway leaves no stamp that does not match the tree
+
+**What changed.** `stamp.mjs` writes each stamp to a file in the git folder and renames it into place, so a run killed while writing leaves the old stamp or the new one, never an empty or half-written one. A `run --write` that stamps a task with `results` moves the copies of the old results where no command puts them back before the stamp reaches `.stamps`. Before, a run killed between the two left the copies, and the stamp job's commit step put the old results back and committed them with the new stamp, which then read `ALTERED`. Both windows opened when the run step got a timeout of its own, in the entry below.
+
+**What a copy does.** Take the new `stamp.mjs`. Nothing else changes.
+
+**What to expect.** Nothing, unless a run is killed. A run killed after it moved the copies and before the stamp leaves the task with its old stamp, which does not match the new results, so the commit step commits neither, and the next run reruns the task. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: the run step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.
