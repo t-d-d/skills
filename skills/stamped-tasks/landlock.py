@@ -9,17 +9,14 @@
 # repo and the folders on that path are restricted. In the repo, a task gets only what the
 # policy's rules give. Each path is opened with O_PATH|O_NOFOLLOW, so a rule lands on a link
 # itself; a link in the repo gets no rule, so its target has to be declared itself. A rule in the
-# repo is opened with openat2 and RESOLVE_NO_SYMLINKS, so one whose folder became a link after
-# the policy was built grants nothing.
+# repo is opened one part at a time, each from the folder before it, so one whose folder became
+# a link after the policy was built grants nothing.
 #
 # Where it refuses to start, the helper writes {"refused": "<reason>"} to the policy's
 # `report` file, prints the reason to stderr after "stamp landlock: ", and exits 125.
 import ctypes, errno, json, os, stat, struct, sys
 
 CREATE, ADD, RESTRICT = 444, 445, 446  # the same syscall numbers on every architecture
-OPENAT2 = 437  # the same on every architecture too
-AT_FDCWD = -100
-RESOLVE_NO_SYMLINKS = 0x04
 RULE_PATH_BENEATH = 1
 CREATE_RULESET_VERSION = 1
 PR_SET_NO_NEW_PRIVS = 38
@@ -79,7 +76,7 @@ def main(args):
     argv = args[2:]
     try:
         apply(root, rules, max_abi)
-    except (OSError, KeyError) as e:
+    except (OSError, KeyError, ValueError) as e:
         refuse(f'cannot apply the policy: {e}')
     os.chdir(root)
     try:
@@ -127,14 +124,32 @@ def check_descriptors(root, rules):
 
 
 def open_no_links(p):
-    """Opens absolute path `p` with O_PATH|O_NOFOLLOW, and fails with ELOOP where a folder on it is a link."""
-    how = struct.pack('=QQQ', os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW, 0, RESOLVE_NO_SYMLINKS)
-    fd = libc.syscall(L(OPENAT2), L(AT_FDCWD), ctypes.c_char_p(os.fsencode(p)),
-                      ctypes.create_string_buffer(how, len(how)), L(len(how)))
-    if fd < 0:
-        e = ctypes.get_errno()
-        raise OSError(e, os.strerror(e), p)
-    return fd
+    """Opens absolute path `p` with O_PATH|O_NOFOLLOW, and fails with ELOOP where a folder on it is a link.
+
+    Each part is opened from the descriptor of the folder before it, so a folder swapped for a
+    link while the walk runs is seen, not followed.
+    """
+    flags = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
+    fd = os.open('/', flags | os.O_DIRECTORY)
+    try:
+        for part in [x for x in p.split('/') if x][:-1]:
+            nfd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISLNK(mode):
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), p)
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), p)
+        last = [x for x in p.split('/') if x][-1:]
+        if not last:
+            return fd
+        nfd = os.open(last[0], flags, dir_fd=fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return nfd
 
 
 def apply(root, rules, max_abi):

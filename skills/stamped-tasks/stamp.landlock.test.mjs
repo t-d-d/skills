@@ -450,7 +450,7 @@ test('refused: a rule whose folder became a link after the policy was built gran
   const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
   assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
   assert.notEqual(r.status, 0, 'the command exits 0');
-  assert.match(r.stderr, DENIED);
+  assert.match(r.stderr, /^cat: src\/in\.txt: Permission denied/m, 'the kernel, not the helper, refused the read');
 });
 
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
