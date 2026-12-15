@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, linkSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -14,8 +14,8 @@ import { HELPER, buildPolicy, enforced, landlockAbi } from './landlock.mjs';
 // Each case builds the toy repo below in a temporary folder and runs a bash command under the
 // ruleset. A refused case first runs the same command without Landlock in a second repo, to
 // show that it would leak there. The cases need python3 and bash. Where the kernel's Landlock
-// ABI is below 2 they skip, but for the two cases that check the helper refuses to start, which
-// need only python3.
+// ABI is below 2 they skip, but for the cases that check the helper refuses to start before it
+// reads the ABI, which need only python3.
 //
 // A case that the kernel refuses skips where this process is traced, as in an enforced stamp
 // run of these tests: that run would see the refusal and end REFUSED. See TRACED.
@@ -34,9 +34,8 @@ const TASK = {
   results: ['res.json'],
 };
 
-/** The toy repo, committed, by its real path. */
-function toyRepo() {
-  const repo = realpathSync(tempDir('landlock-'));
+/** The toy repo, committed, by its real path: in `repo` where given, an empty folder, or else in a new temporary one. */
+function toyRepo(repo = realpathSync(tempDir('landlock-'))) {
   initRepo(repo);
   write(repo, 'src/in.txt', 'IN-MARKER\n');
   write(repo, 'secret/s.txt', `${SECRET}\n`);
@@ -433,6 +432,136 @@ test('allowed: a rule whose folder became a file after the policy was built is l
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /Traceback/);
 });
+
+test('refused: a rule whose folder became a link after the policy was built grants nothing', { skip: NO_REFUSAL }, () => {
+  const repo = toyRepo();
+  write(repo, 'secret/deep/in.txt', `${SECRET}\n`);
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  const policy = buildPolicy(repo, TASK, { report: join(side, 'report.json') });
+  assert.ok(pathsOf(policy).includes('src/in.txt'), JSON.stringify(pathsOf(policy)));
+  writeFileSync(policyPath, JSON.stringify(policy));
+  // src is now a link to secret/deep, so src/in.txt names the secret through a folder.
+  rmSync(join(repo, 'src'), { recursive: true });
+  symlinkSync('secret/deep', join(repo, 'src'));
+  assert.ok(plain(repo, 'cat src/in.txt').stdout.includes(SECRET), 'no leak without Landlock');
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', 'cat src/in.txt']);
+  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+  assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+  assert.notEqual(r.status, 0, 'the command exits 0');
+  assert.match(r.stderr, /^cat: src\/in\.txt: Permission denied/m, 'the kernel, not the helper, refused the read');
+});
+
+test('refused to start: a folder above the repo became a link after the policy was built', { skip: NO_LANDLOCK }, () => {
+  // up/repo, then up moves to up-moved and up becomes a link to an empty folder. Walked by
+  // name, the entries beside the path would get every right, up-moved/repo among them.
+  const up = beside();
+  const repo = join(up, 'repo');
+  mkdirSync(repo);
+  toyRepo(repo);
+  const side = beside();
+  const report = join(side, 'report.json');
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report })));
+  const moved = `${up}-moved`;
+  temps.push(moved);
+  renameSync(up, moved);
+  mkdirSync(join(side, 'empty/repo'), { recursive: true });
+  symlinkSync(join(side, 'empty'), up);
+  temps.push(up);
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', `cat ${moved}/repo/secret/s.txt; echo RAN`]);
+  const r = spawnSync(file, args, { cwd: side, encoding: 'utf8', env: env(side) });
+  r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+  assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+  refusedToStart(r, /is a link/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+
+for (const [what, bad] of [
+  ['with a NUL in it', 'src\u0000x'],
+  ['with .. in it', 'src/../secret/s.txt'],
+  ['with .. as its folder', '../x'],
+  ['with a NUL under a missing folder', 'gone/a\u0000b/x'],
+  ['with .. under a missing folder', 'gone/../secret/s.txt'],
+  ['that is not a string', ['src']],
+]) {
+  test(`refused to start: a rule path ${what} exits 125 with no traceback`, { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+    const repo = toyRepo();
+    const side = beside();
+    const report = join(side, 'report.json');
+    const policyPath = join(side, 'policy.json');
+    const policy = buildPolicy(repo, TASK, { report });
+    policy.rules.push({ path: bad, rights: ['ALL'] });
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+    r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+    refusedToStart(r, /cannot read the policy/);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+    assert.ok(!r.stdout.includes('RAN'));
+  });
+}
+
+test('refused to start: a relative report path is read from where the helper started', { skip: NO_LANDLOCK }, () => {
+  const repo = toyRepo();
+  const side = beside();
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report: 'report.json' })));
+  const fd = openSync(join(repo, 'secret/s.txt'), 'r');
+  try {
+    const [file, ...args] = enforced(policyPath, ['cat']);
+    const r = spawnSync(file, args, { cwd: side, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'], env: env(side) });
+    assert.equal(r.status, 125, r.stderr);
+    assert.match(JSON.parse(readFileSync(join(side, 'report.json'), 'utf8')).refused, /descriptor 0/);
+    assert.ok(!existsSync(join(repo, 'report.json')), 'the report went into the repo');
+  } finally {
+    closeSync(fd);
+  }
+});
+
+test('refused to start: the repo became a link after the policy was built', { skip: NO_LANDLOCK }, () => {
+  const up = beside();
+  const repo = join(up, 'repo');
+  mkdirSync(repo);
+  toyRepo(repo);
+  const side = beside();
+  const report = join(side, 'report.json');
+  const policyPath = join(side, 'policy.json');
+  writeFileSync(policyPath, JSON.stringify(buildPolicy(repo, TASK, { report })));
+  renameSync(repo, join(up, 'moved'));
+  symlinkSync('moved', repo);
+  const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
+  const r = spawnSync(file, args, { cwd: side, encoding: 'utf8', env: env(side) });
+  r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+  refusedToStart(r, /the repo, .* is a link/);
+  assert.ok(!r.stdout.includes('RAN'));
+});
+
+for (const [what, change] of [
+  ['a root with . in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/./$1'); }],
+  ['a root with .. in it', (p) => { p.root = p.root.replace(/\/([^/]+)$/, '/$1/../$1'); }],
+  ['a relative root', (p) => { p.root = p.root.slice(1); }],
+  ['/ as its root', (p) => { p.root = '/'; }],
+  ['a root that is not a string', (p) => { p.root = null; }],
+  ['rights that are not a list', (p) => { p.rules[0].rights = null; }],
+  ['a right that is not a string', (p) => { p.rules[0].rights = [1]; }],
+]) {
+  test(`refused to start: a policy with ${what} exits 125 with no traceback`, { skip: !HAS_PYTHON && 'python3 is missing' }, () => {
+    const repo = toyRepo();
+    const side = beside();
+    const report = join(side, 'report.json');
+    const policyPath = join(side, 'policy.json');
+    const policy = buildPolicy(repo, TASK, { report });
+    change(policy);
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const [file, ...args] = enforced(policyPath, ['bash', '-c', 'cat src/../secret/s.txt; echo RAN']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+    r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+    assert.ok(!r.stdout.includes(SECRET), `leaked: ${r.stdout}`);
+    refusedToStart(r, /cannot read the policy/);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+  });
+}
 
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();

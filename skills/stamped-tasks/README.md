@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the Landlock helper follows no link that appeared after the policy was built
+
+**What changed.** `landlock.py` opens each path one part at a time, each from the folder before it. Where a folder in the repo became a link between building the policy and applying it, a rule through it grants nothing. Before, the rule landed on the link's target, so a task could read a file it never declared. Where a folder on the path from `/` to the repo became a link, the helper refuses to start, with `<folder>, on the path to the repo, is a link since the policy was built`. A rule path starting with `/` grants nothing where a folder on it is a link. A policy whose rule path has a NUL in it refuses to start too, where before it ended with a stack trace, and so does one whose rule path has a `..` in it, which before was read as the path it normalises to, one whose root is `/` or is not an absolute path with no `.` or `..` part, and one whose rights are not a list of names. `buildPolicy` writes none of these.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** Where a folder above the repo, or the repo itself, became a link, the run ends `REFUSED` with that reason. Where a folder in the repo did, the task runs and its read through that folder is denied. Either way, run it again once nothing is moving folders in or above the repo. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: a run --write stopped partway leaves no stamp that does not match the tree
 
 **What changed.** A `run --write` killed at any point, as at the run step's timeout, no longer leaves an empty or half-written stamp in `.stamps`, nor copies of old results that the commit step puts back under a new stamp, which then read `ALTERED`. Each stamp is written whole in the git folder and renamed into place, and the copies of a task's old results are dropped only once the stamp they were set aside for is in `.stamps`.

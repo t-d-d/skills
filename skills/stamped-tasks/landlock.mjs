@@ -94,7 +94,8 @@ const isFolder = (abs, shown) => lstatIfThere(abs, shown)?.isDirectory() ?? fals
  * checks. Makes each such folder P, so it can be granted whole.
  *
  * Gives `{ root, report, rules, linked }`. `rules` holds `{ path, rights }`, with `path`
- * relative to `root` unless it starts with `/`. `linked` lists the repo files with more than
+ * relative to `root` unless it starts with `/`. The helper grants nothing for a path with a
+ * link in any folder on the way, an absolute one included. `linked` lists the repo files with more than
  * one name that no rule lets the task read: such a file can be read through a name made
  * outside the repo before the run. It leaves out a file the repo's .gitignore files ignore, which can never
  * be an input. pnpm's store links in node_modules are such files. git's listing of ignored files
