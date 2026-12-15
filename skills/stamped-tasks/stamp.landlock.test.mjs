@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -570,6 +570,31 @@ test('buildPolicy: a tracked file whose folder is now a file gets no rule', () =
   write(repo, 'src', 'now a file\n');
   const paths = pathsOf(buildPolicy(repo, TASK, { report: '/nowhere' }));
   assert.ok(!paths.some((p) => p.startsWith('src/')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a tracked file whose folder is now a link to itself gets no rule', () => {
+  const repo = toyRepo();
+  rmSync(join(repo, 'src'), { recursive: true });
+  symlinkSync('src', join(repo, 'src'));
+  const task = { ...TASK, scratch: ['src/tmp/**'] };
+  const paths = pathsOf(buildPolicy(repo, task, { report: '/nowhere' }));
+  assert.ok(!paths.some((p) => p.startsWith('src/')), JSON.stringify(paths));
+});
+
+test('buildPolicy: a tracked file in a folder that cannot be searched stops it with a line that names the file', {
+  skip: process.getuid?.() === 0 && 'root searches every folder',
+}, () => {
+  const repo = toyRepo();
+  chmodSync(join(repo, 'src'), 0o600);
+  try {
+    assert.throws(() => buildPolicy(repo, TASK, { report: '/nowhere' }), (e) => {
+      assert.match(e.message, /src\/in\.txt\b.*EACCES/);
+      assert.equal(e.stack.includes('lstatSync'), false, 'the error is the readable one, not lstat\'s own');
+      return true;
+    });
+  } finally {
+    chmodSync(join(repo, 'src'), 0o755);
+  }
 });
 
 test('buildPolicy: a covered or writable folder under a file gets no rule', () => {
