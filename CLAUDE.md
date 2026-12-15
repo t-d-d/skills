@@ -7,7 +7,7 @@ Skills that other repos copy into their own `.claude/skills/`. [README.md](READM
 - Tests first. For a change to a script, write the failing test, watch it fail for the reason you expect, then write the code. Never weaken or delete a test to get `npm test` green.
 - Never push to main. One branch per issue. Do not merge your own pull request.
 - A skill follows README.md's "Writing a skill for this repo". A script in a skill comes with its test in the same folder, and `npm test` runs it.
-- A skill with a `credits` block came from another author. Before editing one, read `skills/vendor-skills/SKILL.md`.
+- A skill with a `credits` block came from another author. Before editing one, read `skills/vendor-skills/SKILL.md`. This repo keeps its copies in two places: in folders under `skills/`, and in folders under `.claude/skills/` that are not links. "Update a copy" in that skill looks only under `.claude/skills/`, so when you follow it here, look in both and skip the links.
 - A change here reaches a repo's copy only when that repo updates. Where a copy would notice the change, the pull request adds an entry to the skill's `## Changes` in its `README.md`, and says in the pull request what a repo with a copy has to change.
 - Anything only the owner can do is not yours: a secret, a repository setting, the repo's visibility. Say what is needed and stop.
 - A session here runs this repo's skills by name from `.claude/skills/`. A skill whose "Running it here" this repo fills has a wrapper there, which loads the text from `skills/` and adds this repo's section. `unslop` and `vendor-skills` are links to their folders. Edit a skill under `skills/`, and its wrapper only for this repo's "Running it here".

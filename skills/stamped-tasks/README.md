@@ -70,6 +70,16 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. The next run reruns only the tasks left stale. No stamp goes stale: the format version did not rise.
 
+### 2026-12-15: a fork's branch no longer shares a concurrency group with a branch here
+
+**What changed.** The example workflow's two concurrency groups, the workflow's and the `stamp` job's, now hold the head repository as well as the branch name. Before, a pull request from a fork whose branch had the same name as a branch here, or in another fork, fell in the same workflow-level group as that branch's pull-request run, so one cancelled the other.
+
+**What a copy does.**
+
+1. In `.github/workflows/stamp.yml`, put `${{ github.event.pull_request.head.repo.full_name || github.repository }}-` before `${{ github.head_ref || github.ref_name }}` in both `group:` lines, or take the new `assets/github-workflow.yml`.
+
+**What to expect.** The group names change, so a run already in progress when the change merges does not cancel or queue behind one that starts after. A manual run takes the workflow from its branch, and a pull-request run from the merge with main, so until a branch merges main, a manual run and a pull-request run on it fall in different `stamp` job groups and can both push. Merge main into the branch first, or run again the stamp job whose push was refused. No stamp goes stale.
+
 ### 2026-12-14: a `results` key in place of `result`
 
 **What changed.** A task's `results` key, a list, names the files a run writes that the repo commits and whose bytes differ on each run, such as an eval's scores and report, or screenshots. Each entry is `P/**` or a path with no wildcard, as in `outputs`. The stamp holds `resultHash` and each file's hash, and no longer copies a `result` file into itself. The input hash leaves these files out. Every run sets them aside first and puts back what was there after, and only a `run --write` that ends `STAMPED` leaves what the task wrote. A plain `run` that ends `STAMPED` keeps the task's files in the git folder and prints where. `check` prints `ALTERED` where one differs from the stamp in `.stamps`. `audit` prints those that differ and does not fail on them. A task that reads another task's results exits 2. `stamp outputs --results` prints their paths, and the example workflow's commit step commits them with `.stamps`. The `result` key is gone: a task that has it exits 2, and the line names `results`.

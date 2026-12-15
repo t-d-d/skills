@@ -14,7 +14,7 @@ A repo copies the skills it wants into its own `.claude/skills/`, fits them, and
 
 ## Layout
 
-- `skills/<name>/SKILL.md` is the skill. A script the skill runs sits beside it, with its test. So does a `README.md`, where the skill has one.
+- `skills/<name>/SKILL.md` is the skill. A script the skill runs sits beside it, with its test. So does a `README.md`, where the skill has one. `skills/unslop/` and `skills/writing-for-agents/` are copies of other authors' skills, each with a `credits` block.
 - `.claude/skills/` is what this repo's own sessions run by name. A skill whose "Running it here" this repo fills has a wrapper there: the skill's name and description, a command that prints the skill's text from `skills/` as it loads, then this repo's own closing section. `unslop` and `vendor-skills` are links to their folders. Either way the repo holds one text of each skill. `.claude/skills/pr-review/` is a copy of governor's example checklist, which governor's review reads.
 - `.claude-plugin/marketplace.json` has one entry, for `vendor-skills`, so a person can install that one skill on their claude.ai account. The entry points at the skill's folder here, so there is one copy of it.
 

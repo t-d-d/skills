@@ -49,9 +49,12 @@ on:
 
 # A newer run on a branch cancels the older one. The event name keeps the
 # gate's push and the nightly audit on main from cancelling each other. The
-# stamp job, which pushes, has a group of its own below.
+# stamp job, which pushes, has a group of its own below. The head repository
+# keeps a fork's pull request apart from a branch of the same name here or in
+# another fork, which it would otherwise cancel. A pull request whose fork was
+# deleted has no head repository, and falls back to this repo's name.
 concurrency:
-  group: stamp-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
+  group: stamp-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -72,14 +75,17 @@ jobs:
     # stale tasks" step has a shorter timeout of its own, so the job does not
     # get here while tasks run.
     timeout-minutes: 360   # ADJUST: no more than the runner allows a job
-    # Keyed by the branch alone. A manual run and a pull-request run on one
-    # branch fall in different groups above, and without this both would push
-    # stamps to the branch at once. The second job waits, and checks out the
-    # branch after the first has pushed. GitHub keeps one waiting job per
-    # group, so a third run's job replaces the waiting one, which ends
-    # cancelled. Run the replaced one again if its check is required.
+    # Keyed by the head repository and the branch, not the event. A manual
+    # run and a pull-request run on one branch fall in different groups
+    # above, and without this both would push stamps to the branch at once.
+    # The second job waits, and checks out the branch after the first has
+    # pushed. GitHub keeps one waiting job per group, so a third run's job
+    # replaces the waiting one, which ends cancelled. Run the replaced one
+    # again if its check is required. The head repository keeps a fork's
+    # run, whose stamp job is skipped, out of this group: nobody has checked
+    # whether a skipped job can replace the waiting one, so this is a guard.
     concurrency:
-      group: stamp-job-${{ github.head_ref || github.ref_name }}
+      group: stamp-job-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
       cancel-in-progress: false
     permissions:
       contents: write
