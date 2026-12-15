@@ -65,7 +65,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.** Nothing beyond taking the new scripts.
 
-**What to expect.** An enforced run that hits one of these races ends `REFUSED` with that reason. Run it again once nothing is moving folders in or above the repo. No stamp goes stale: the format version did not rise.
+**What to expect.** Where a folder above the repo, or the repo itself, became a link, the run ends `REFUSED` with that reason. Where a folder in the repo did, the task runs and its read through that folder is denied. Either way, run it again once nothing is moving folders in or above the repo. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: a loop of links or a file that cannot be read no longer stops the script with a stack trace
 

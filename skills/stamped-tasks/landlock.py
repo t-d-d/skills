@@ -227,7 +227,8 @@ def apply(root, rules, max_abi):
         cur = nxt
         mode = os.fstat(cur).st_mode
         if stat.S_ISLNK(mode):
-            refuse(f'{here}, on the path to the repo, is a link since the policy was built')
+            refuse(f'the repo, {here}, is a link since the policy was built' if here == root
+                   else f'{here}, on the path to the repo, is a link since the policy was built')
         if not stat.S_ISDIR(mode):
             refuse(f'{here}, on the path to the repo, is not a folder')
 
