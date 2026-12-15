@@ -1124,8 +1124,8 @@ export function putBackAll(root, store, stampsDir) {
     const text = readText(path.join(spent, 'stamp.json'));
     if (text !== null && text === readText(path.join(stampsDir, `${name}.json`))) {
       dropAside(store, name);
-    } else if (!fs.existsSync(path.join(spent, 'results.json'))) {
-      // Dropped partway: the copies went first.
+    } else if (!fs.existsSync(path.join(spent, 'files'))) {
+      // Dropped partway: the copies went first, so the stamp they were spent for had landed.
       fs.rmSync(spent, { recursive: true, force: true });
     } else if (!fs.existsSync(before)) {
       // Copies still in `before` are a running command's: the loop above put back the others.
@@ -1531,7 +1531,8 @@ function cli(root, argv) {
   };
   // A stamp written to .stamps is signed where there is a key. A local one never is.
   // With `spending`, the copies of the task's results are spent with the stamp just before it
-  // is written: see spend. Where the stamp cannot be written, they are back in place.
+  // is written: see spend. Where the stamp cannot be written, they are back in place, or, where
+  // even that fails, the next command puts them back.
   const writeStamp = (name, stamp, local, spending = false) => {
     const { signature, ...rest } = stamp;
     if (!local && key) rest.signature = signStamp(rest, name, key);

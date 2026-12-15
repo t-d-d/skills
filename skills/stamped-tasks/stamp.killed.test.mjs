@@ -115,6 +115,12 @@ fs.rmSync = function (p, ...rest) {
     assert.equal(r.signal, 'SIGKILL', r.out);
     const ran = body(repo, 'rep/score.txt');
     assert.notEqual(ran, 'committed\n');
+    // Even where .stamps has changed since, as after a checkout, the new results stay.
+    const landed = readFileSync(join(repo, '.stamps', 't.json'), 'utf-8');
+    writeFileSync(join(repo, '.stamps', 't.json'), '{}\n');
+    stamp(repo, ['check']);
+    assert.equal(body(repo, 'rep/score.txt'), ran);
+    writeFileSync(join(repo, '.stamps', 't.json'), landed);
     assert.equal(stamp(repo, ['outputs', '--results']).out, 'rep/score.txt\n');
     assert.equal(body(repo, 'rep/score.txt'), ran);
     assert.ok(!existsSync(join(localStore(repo), 'spent', 't')));
@@ -137,6 +143,7 @@ fs.rmSync = function (p, ...rest) {
       stamp(repo, ['check']);
       assert.equal(body(repo, 'rep/score.txt'), 'live\n');
       assert.equal(readFileSync(join(localStore(repo), 'before', 't', 'files', 'rep', 'score.txt'), 'utf-8'), 'the live run set this aside\n');
+      assert.ok(existsSync(join(localStore(repo), 'spent', 't', 'files', 'rep', 'score.txt')), 'the spent copies are gone');
     } finally {
       live.kill();
     }
