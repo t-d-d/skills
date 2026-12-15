@@ -67,6 +67,14 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What to expect.** Where a folder above the repo, or the repo itself, became a link, the run ends `REFUSED` with that reason. Where a folder in the repo did, the task runs and its read through that folder is denied. Either way, run it again once nothing is moving folders in or above the repo. No stamp goes stale: the format version did not rise.
 
+### 2026-12-15: a run --write stopped partway leaves no stamp that does not match the tree
+
+**What changed.** A `run --write` killed at any point, as at the run step's timeout, no longer leaves an empty or half-written stamp in `.stamps`, nor copies of old results that the commit step puts back under a new stamp, which then read `ALTERED`. Each stamp is written whole in the git folder and renamed into place, and the copies of a task's old results are dropped only once the stamp they were set aside for is in `.stamps`.
+
+**What a copy does.** Nothing.
+
+**What to expect.** Nothing, unless a run is killed. A run killed before the stamp is written ends as if the task had failed: the next command puts the old results back, and the next run reruns the task.
+
 ### 2026-12-15: the audit step has a timeout of its own
 
 **What changed.** In `assets/github-workflow.yml`, the `audit` job has a `timeout-minutes`, and its "Audit" step a shorter one. An audit that runs too long now fails that step, where before the job reached its timeout and ended cancelled, which GitHub does not show as a failure. SKILL.md now says the nightly audit must fit in one job.
