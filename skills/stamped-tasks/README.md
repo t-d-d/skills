@@ -59,6 +59,17 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-15: the run step has a timeout of its own
+
+**What changed.** In `assets/github-workflow.yml`, the `stamp` job's "Run stale tasks" step has a timeout shorter than the job's, so a run that takes too long fails and commits the stamps of the tasks that finished, where before it ended cancelled and kept none. The step's script now stops its tasks, and waits for them, before the commit step runs.
+
+**What a copy does.**
+
+1. In `.github/workflows/stamp.yml`, give the `stamp` job a `timeout-minutes` and the "Run stale tasks" step a shorter one, leaving the job room for the setup before the step and the commit after it. Or take both from `assets/github-workflow.yml` and adjust the numbers.
+2. Take the "Run stale tasks" step's `run:` script from `assets/github-workflow.yml`. A runner needs `setsid`, which Ubuntu has. Keep job control off in that step, as it is by default: where it is on, `setsid` forks, and the step loses track of the script.
+
+**What to expect.** A run that reaches the step's timeout fails, and commits the stamps of the tasks that finished. A task still running then gets 5 seconds to clean up before it is killed. The next run, on the next push or a manual run, reruns only the tasks left stale. The stamp commit starts that run only where `STAMP_PUSH_TOKEN` is set. No stamp goes stale: the format version did not rise.
+
 ### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
 
 **What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, though a submodule inside one still counts by its `git status` line, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
