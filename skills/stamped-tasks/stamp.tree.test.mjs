@@ -46,11 +46,11 @@ describe('stamp.mjs: emptying scratch', () => {
   test('emptyScratch removes a file scratch names by its name without listing a folder, and empties a P/** folder', async () => {
     const { buildTask, emptyScratch } = await lib();
     const root = realpathSync(tempDir('stamped-empty-'));
-    for (const f of ['report.txt', 'logs/run.log', 'logs/keep.log', 'tmp/a/b', 'tmp/v/.git/x', 'node_modules/m/i.js', 'keep.txt']) {
+    for (const f of ['report.txt', 'logs/run.log', 'logs/keep.log', 'tmp/a/b', 'tmp/v/.git/x', 'tmp/w/.git', 'logs/.git', 'node_modules/m/i.js', 'keep.txt']) {
       mkdirSync(join(root, f, '..'), { recursive: true });
       writeFileSync(join(root, f), 'x\n');
     }
-    const task = buildTask('t', { run: 'x', inputs: ['a'], scratch: ['report.txt', 'logs/run.log', 'tmp/**', 'gone/**'] });
+    const task = buildTask('t', { run: 'x', inputs: ['a'], scratch: ['report.txt', 'logs/run.log', 'logs/.git', 'tmp/**', 'gone/**'] });
     const fs = (await import('node:fs')).default;
     const read = [];
     const readdir = fs.readdirSync;
@@ -65,8 +65,9 @@ describe('stamp.mjs: emptying scratch', () => {
     }
     assert.deepEqual(read.filter((d) => !(d === 'tmp' || d.startsWith('tmp/'))), []);
     const left = (rel) => { try { return readdir(join(root, rel)).sort(); } catch { return null; } };
-    assert.deepEqual([left('.').sort(), left('logs'), left('tmp'), left('tmp/v'), left('tmp/v/.git'), left('gone')],
-      [['gone', 'keep.txt', 'logs', 'node_modules', 'tmp'], ['keep.log'], ['v'], ['.git'], ['x'], []]);
+    // A .git file or folder, a nested repo's or a submodule's, stays.
+    assert.deepEqual([left('.').sort(), left('logs'), left('tmp'), left('tmp/v'), left('tmp/v/.git'), left('tmp/w'), left('gone')],
+      [['gone', 'keep.txt', 'logs', 'node_modules', 'tmp'], ['.git', 'keep.log'], ['v', 'w'], ['.git'], ['x'], ['.git'], []]);
   });
 });
 

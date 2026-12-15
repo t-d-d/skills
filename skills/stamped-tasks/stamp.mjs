@@ -763,7 +763,7 @@ const realFolder = (abs) => {
 
 /** The folders P that a task's `P/**` or `P/` entries name. */
 export function wholeFolders(globs) {
-  return globs.filter((g) => g.endsWith('/**') || g.endsWith('/')).map((g) => g.replace(/\/(\*\*)?$/, ''));
+  return globs.filter((g) => g.endsWith('/**') || g.endsWith('/')).map((g) => g.replace(/\/(\*\*)?$/, '')).filter(Boolean);
 }
 
 /**
@@ -785,7 +785,7 @@ function refuseTrackedScratch(root, tasks) {
  * Removes the files the task's "scratch" names by name and every file under each `P/**` or
  * `P/` folder, links as links, then every folder under P that this leaves empty. P itself
  * stays, or is made. A folder named by name stays. Nothing is removed through a link, and
- * nothing in a folder named .git under P.
+ * nothing named .git, nor anything in a folder named .git under P.
  */
 export function emptyScratch(root, task) {
   // The folder a path is in, where no link leads to it.
@@ -798,21 +798,20 @@ export function emptyScratch(root, task) {
     try {
       ents = fs.readdirSync(abs, { withFileTypes: true });
     } catch {
-      return; // a folder that cannot be listed holds nothing this can remove
+      return false; // a folder that cannot be listed holds nothing this can remove
     }
     for (const e of ents) {
       const sub = path.join(abs, e.name);
-      if (!e.isDirectory()) {
-        fs.unlinkSync(sub);
-      } else if (e.name !== '.git') {
-        // A nested repo's git folder is never scratch, though an entry such as vendor/** takes it.
-        empty(sub);
-        if (fs.readdirSync(sub).length === 0) fs.rmdirSync(sub);
-      }
+      // A nested repo's .git folder, or a submodule's .git file, is never scratch, though an
+      // entry such as vendor/** takes it.
+      if (e.name === '.git') continue;
+      if (!e.isDirectory()) fs.unlinkSync(sub);
+      else if (realFolder(sub) && empty(sub)) fs.rmdirSync(sub);
     }
+    return fs.readdirSync(abs).length === 0;
   };
   for (const g of task.scratch) {
-    if (g.endsWith('/**') || g.endsWith('/')) continue;
+    if (g.endsWith('/**') || g.endsWith('/') || path.posix.basename(g) === '.git') continue;
     const st = lstatOf(path.join(root, g));
     if (st && !st.isDirectory() && inRealFolder(g)) fs.unlinkSync(path.join(root, g));
   }
