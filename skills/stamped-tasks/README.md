@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: the Landlock helper follows no link that appeared after the policy was built
 
-**What changed.** `landlock.py` opens each path one part at a time, each from the folder before it. Where a folder in the repo became a link between building the policy and applying it, a rule through it grants nothing. Before, the rule landed on the link's target, so a task could read a file it never declared. Where a folder on the path from `/` to the repo became a link, the helper refuses to start, with `<folder>, on the path to the repo, is a link since the policy was built`. A rule path with a NUL or a `..` in it refuses to start too, where before it ended with a stack trace.
+**What changed.** `landlock.py` opens each path one part at a time, each from the folder before it. Where a folder in the repo became a link between building the policy and applying it, a rule through it grants nothing. Before, the rule landed on the link's target, so a task could read a file it never declared. Where a folder on the path from `/` to the repo became a link, the helper refuses to start, with `<folder>, on the path to the repo, is a link since the policy was built`. A rule path with a NUL in it refuses to start too, where before it ended with a stack trace, and so does one with a `..` in it, which before was read as the path it normalises to. `buildPolicy` writes neither.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 

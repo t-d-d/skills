@@ -124,7 +124,7 @@ def check_descriptors(root, rules):
             refuse(f'descriptor {fd} reads the undeclared repo file {rel}; run the task with it elsewhere')
 
 
-PATH_FLAGS = os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW
+PATH_FLAGS = getattr(os, 'O_PATH', 0) | os.O_CLOEXEC | os.O_NOFOLLOW  # O_PATH is Linux's alone
 
 
 def open_below(base, rel):
@@ -226,11 +226,37 @@ def apply(root, rules, max_abi):
         if not stat.S_ISDIR(mode):
             refuse(f'{here}, on the path to the repo, is not a folder')
 
-    # In the repo, each rule is opened from the repo's descriptor, or from / where it starts with /.
+    # In the repo, each rule is opened from the repo's descriptor, or from / where it starts with
+    # /. The rules come grouped by folder, so the last folder's descriptor is kept for the next.
+    last_dir, last_fd = None, None
     for p, rights in rules:
-        add(top if p.startswith('/') else cur, p, rights_of(rights), True)
-    os.close(cur)
-    os.close(top)
+        base, dir_, name = (top, None, p) if p.startswith('/') else (cur, *os.path.split(p))
+        if dir_:
+            if dir_ != last_dir:
+                if last_fd is not None:
+                    os.close(last_fd)
+                last_dir, last_fd = dir_, None
+                try:
+                    last_fd = open_below(cur, dir_)
+                    mode = os.fstat(last_fd).st_mode
+                    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+                        os.close(last_fd)
+                        last_fd = None
+                except (FileNotFoundError, NotADirectoryError):
+                    pass  # gone, or now a file: nothing under it to grant
+                except OSError as e:
+                    if e.errno != errno.ELOOP:
+                        raise
+                    # a folder on the way is now a link: nothing under it to grant
+            if last_fd is None:
+                if '..' in name.split('/'):
+                    raise ValueError(f'{p} has .. in it')
+                continue
+            base = last_fd
+        add(base, name, rights_of(rights), True)
+    for fd in (last_fd, cur, top):
+        if fd is not None:
+            os.close(fd)
 
     check_descriptors(root, rules)
 

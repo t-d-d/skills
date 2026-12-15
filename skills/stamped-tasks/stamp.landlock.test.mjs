@@ -34,7 +34,7 @@ const TASK = {
   results: ['res.json'],
 };
 
-/** The toy repo, committed, by its real path: at `repo` where given, made empty, or in a new temporary folder. */
+/** The toy repo, committed, by its real path: in `repo` where given, an empty folder, or else in a new temporary one. */
 function toyRepo(repo = realpathSync(tempDir('landlock-'))) {
   initRepo(repo);
   write(repo, 'src/in.txt', 'IN-MARKER\n');
@@ -477,21 +477,23 @@ test('refused to start: a folder above the repo became a link after the policy w
   assert.ok(!r.stdout.includes('RAN'));
 });
 
-test('refused to start: a rule path with a NUL in it exits 125 with no traceback', { skip: NO_LANDLOCK }, () => {
-  const repo = toyRepo();
-  const side = beside();
-  const report = join(side, 'report.json');
-  const policyPath = join(side, 'policy.json');
-  const policy = buildPolicy(repo, TASK, { report });
-  policy.rules.push({ path: 'src\u0000x', rights: ['ALL'] });
-  writeFileSync(policyPath, JSON.stringify(policy));
-  const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
-  const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
-  r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
-  refusedToStart(r, /cannot apply the policy/);
-  assert.doesNotMatch(r.stderr, /Traceback/);
-  assert.ok(!r.stdout.includes('RAN'));
-});
+for (const [what, bad] of [['a NUL', 'src\u0000x'], ['..', 'src/../secret/s.txt'], ['.. as its folder', '../x']]) {
+  test(`refused to start: a rule path with ${what} in it exits 125 with no traceback`, { skip: NO_LANDLOCK }, () => {
+    const repo = toyRepo();
+    const side = beside();
+    const report = join(side, 'report.json');
+    const policyPath = join(side, 'policy.json');
+    const policy = buildPolicy(repo, TASK, { report });
+    policy.rules.push({ path: bad, rights: ['ALL'] });
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const [file, ...args] = enforced(policyPath, ['bash', '-c', 'echo RAN']);
+    const r = spawnSync(file, args, { cwd: repo, encoding: 'utf8', env: env(side) });
+    r.report = existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null;
+    refusedToStart(r, /cannot apply the policy/);
+    assert.doesNotMatch(r.stderr, /Traceback/);
+    assert.ok(!r.stdout.includes('RAN'));
+  });
+}
 
 test('refused to start: the report is written where the task may not write', { skip: NO_LANDLOCK }, () => {
   const repo = toyRepo();
