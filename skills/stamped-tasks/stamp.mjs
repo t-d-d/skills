@@ -1083,8 +1083,8 @@ export function verdict(st) {
 // outcome from them, and render gives the lines `run` prints. BLOCKED stops the task before it
 // runs, and so do UNLISTED, LINKED and a helper that refused to start (REFUSED). After a run,
 // the first of these that applies decides the outcome: FAILED, REFUSED (a refused read),
-// UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from the last commit),
-// NO OUTPUT, NO RESULT, else STAMPED. Neither judgeRun
+// UNSTABLE, CHANGED, DIFFERS (for run --write, an output that differs from what a checkout of
+// the last commit writes), NO OUTPUT, NO RESULT, else STAMPED. Neither judgeRun
 // nor render reads a file, the process or the env.
 
 /** The repo paths, as their policy rules name them, that the rules give one of `rights`. */
@@ -1239,7 +1239,7 @@ function execute(root, task, { enforce }) {
  * the record of what the kernel refused, and `refusals` from an enforced
  * run, as judgeRefusals gives them. A run that exited 0 with no refused read adds `after`, the
  * task's snapshot, `differs` and `enforced`.
- * `run --write` adds `offCommit`, the outputs that differ from the last commit.
+ * `run --write` adds `offCommit`, the outputs that differ from what a checkout of the last commit writes.
  */
 function gatherRun(tree, task, name, { enforce }) {
   const { root } = tree;
@@ -1486,30 +1486,34 @@ function cli(root, argv) {
   // What a checkout of the last commit writes for each name, by its bytes in latin1, kept across
   // tasks: a file's hash as `snapshot` hashes it, or a link's text. git compares a file after its
   // clean filters, so a file it calls unchanged can still differ on the disk. git writes these
-  // names into a folder of their own, through an index of its own and with an empty work tree,
-  // so the eol settings and filters of the last commit's .gitattributes give the bytes a fresh
-  // checkout gives. A smudge filter that fails, as git-lfs does without its objects, ends the command.
+  // names into a folder of their own, through an index of its own, with the last commit's
+  // .gitattributes, so its eol settings and filters give the bytes a fresh checkout gives. The
+  // filter commands and core.autocrlf come from git's config, as they do for a checkout. A filter
+  // marked required that fails, as git-lfs does without its objects, ends the command.
   const checkedOut = new Map();
   const checkOut = (list) => {
     if (!list.length) return;
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-checkout-')));
+    let tmp;
     try {
-      fs.mkdirSync(path.join(tmp, 'empty'));
-      const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index'), GIT_WORK_TREE: path.join(tmp, 'empty') };
+      tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-checkout-')));
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index') };
       const git = (args, input) => {
         const r = spawnSync('git', args, { cwd: root, env, input, maxBuffer: 1 << 30 });
         if (r.status !== 0) die(`git ${args.join(' ')} failed: ${(r.stderr?.toString() || r.error?.message || `exit ${r.status ?? r.signal}`).trim()}`);
       };
       git(['read-tree', 'HEAD']);
       const into = path.join(tmp, 'tree');
-      git(['checkout-index', '-z', '--stdin', `--prefix=${into}/`], Buffer.concat(list.flatMap(({ raw }) => [raw, Buffer.from([0])])));
+      git(['--attr-source=HEAD', 'checkout-index', '-z', '--stdin', `--prefix=${into}/`], Buffer.concat(list.flatMap(({ raw }) => [raw, Buffer.from([0])])));
       for (const { mode, raw } of list) {
         const at = Buffer.concat([Buffer.from(`${into}/`), raw]);
         const st = fs.lstatSync(at);
         checkedOut.set(raw.toString('latin1'), st.isSymbolicLink() ? { link: fs.readlinkSync(at) } : { hash: hashFile(at, mode === '100755') });
       }
+    } catch (e) {
+      if (e instanceof UsageError) throw e;
+      die(`the files the last commit holds could not be checked out to compare with the outputs: ${e.message}`);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
     }
   };
   // The hash `snapshot` gives a name a checkout of the last commit writes. A link is hashed with

@@ -62,7 +62,7 @@ A stamp holds the input hash, whether the run was enforced (`enforced`), the dat
 
 `outputs` are files the task writes and the repo commits, such as generated code. The stamp records their hashes, and `check` prints `ALTERED` if one is edited afterwards. Commit regenerated files with your change. CI builds them again and must get the same bytes: where it does not, `run --write` prints `DIFFERS`, writes no stamp and fails. So files that differ by machine, such as screenshots, cannot be `outputs`. List them under `results`, or write them to `scratch` and have the task judge them. A task that reads another task's outputs lists them as inputs and comes after it in the config.
 
-- `run --write` stamps a task with `outputs` only where each file they match has the bytes a checkout of the last commit writes for it: none changed, none added, none missing. The bytes are the ones on the disk after the repo's eol settings and smudge filters, so a file `git diff` calls unchanged, or one marked skip-worktree, can still differ. The eol settings and filters are the last commit's. A smudge filter that fails, as git-lfs does without its objects, ends the command. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
+- `run --write` stamps a task with `outputs` only where each file they match has the bytes a checkout of the last commit writes for it: none changed, none added, none missing. The bytes are the ones on the disk after the repo's eol settings and smudge filters, so a file `git diff` calls unchanged, or one marked skip-worktree, can still differ. The `.gitattributes` is the last commit's, and the filter commands and `core.autocrlf` come from git's config, as for a checkout. A filter marked required that fails, as git-lfs does without its objects, ends the command. That holds for a run and for a copied local stamp. `DIFFERS` lists the paths, leaves the files in the working tree, and a task that reads them ends `BLOCKED`. A plain `run` does not compare, and in a repo with no commit yet neither does `run --write`.
 - A file `outputs` match is never one of the same task's inputs, so a build does not make itself stale.
 - Keep them out of `.gitignore`. A task whose `outputs` match no file git sees gets no stamp.
 - Two tasks' `outputs` may not match one file: `run` and `check` exit 2 and name both tasks and the file.
@@ -100,7 +100,7 @@ An eval's verdict is stamped. Its scores are recorded, not compared. The command
 
 ## Commands
 
-Run the script with the repo as the working directory. A session and a workflow run the same copy of it, so they always agree on what a stamp means. The script needs Node 18 or later and git. To enforce a task's globs it needs Linux with Landlock ABI 2 or later (kernel 5.19), python3, and `strace` 5.15 or later. § Enforcement needs Linux says what happens without them.
+Run the script with the repo as the working directory. A session and a workflow run the same copy of it, so they always agree on what a stamp means. The script needs Node 18 or later and git, and `run --write` needs git 2.42 or later. To enforce a task's globs it needs Linux with Landlock ABI 2 or later (kernel 5.19), python3, and `strace` 5.15 or later. § Enforcement needs Linux says what happens without them.
 
 Below, `stamp` stands for `node` followed by the script's path.
 

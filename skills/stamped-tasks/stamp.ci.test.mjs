@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCRIPT, lib, tempDir, NO_SIGN, git, initRepo, write, config, makeRepo, stamp, stampOf, hasStamp, committedOf, hasCommitted, commitStamp, localStore, runUnenforced, enforceNeeds, PASS, BUILD, step, runStep, workflowText } from './stamp.helpers.mjs';
@@ -146,7 +146,7 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.equal(stamp(repo, ['check']).status, 1, 'the main worktree has no stamp of its own');
   });
 
-  // run --write stamps a task with outputs only where each is the file the last commit holds.
+  // run --write stamps a task with outputs only where each has the bytes a checkout of the last commit writes.
   const LINE = 'the outputs differ from what a checkout of the last commit writes. Commit what the task writes and run again. If they still differ, the task does not write the same bytes on each machine, or .gitattributes changes them on checkout.';
   test('run --write prints DIFFERS and writes no stamp where a committed output differs from what the task writes, and stamps it once that is committed', { skip }, () => {
     const repo = makeRepo({ t: BUILD }, { 'out/a.txt': 'old\n' });
@@ -196,6 +196,17 @@ describe('stamp.mjs: where stamps live', async () => {
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /^DIFFERS  t\b[\s\S]*^\s+out\/a\.txt$/m);
     assert.ok(!hasCommitted(repo, 't'));
+  });
+
+  test('run --write runs a smudge filter whose command is a path in the repo, as a checkout does', { skip }, () => {
+    const repo = makeRepo({ t: { ...BUILD, run: "mkdir -p out && printf 'Y\\n' > out/a.txt" } }, { '.gitattributes': 'out/* filter=f\n', 'tools/smudge': '#!/bin/sh\nsed s/X/Y/\n', 'out/a.txt': 'X\n' });
+    git(repo, 'update-index', '--chmod=+x', 'tools/smudge');
+    chmodSync(join(repo, 'tools/smudge'), 0o755);
+    git(repo, 'commit', '-q', '-m', 'smudge');
+    git(repo, 'config', 'filter.f.smudge', 'tools/smudge');
+    const r = stamp(repo, ['run', '--write']);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(hasCommitted(repo, 't'));
   });
 
   test('run --write stamps a task under eol=crlf that writes the CRLF bytes a checkout writes', { skip }, () => {

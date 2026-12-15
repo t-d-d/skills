@@ -20,7 +20,7 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 ## What it needs
 
-- Node 18 or later and git, for the script. It has no other dependency.
+- Node 18 or later and git, for the script, and git 2.42 or later for `run --write`. It has no other dependency.
 - Linux with Landlock ABI 2 or later (kernel 5.19), python3 with `ctypes`, and `strace` 5.15 or later, to enforce a run. ABI 3 (kernel 6.2) is advised. On macOS, and where one of these is missing or ptrace is not allowed, a plain run remembers an unenforced pass, and `run --write` exits 1. A repo whose CI cannot enforce cannot have committed stamps.
 - bash, for the script's tests, which also run the example workflow's steps. The tests are run on Node 22 in this repo. The enforced cases skip where enforcement is not possible.
 - GitHub Actions, for the example workflow. Another CI runs the same three commands.
@@ -65,7 +65,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 **What a copy does.** Nothing.
 
-**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. An output with a smudge filter that fails where `run --write` runs, as git-lfs does without its objects, now ends the command. No stamp goes stale: the format version did not rise.
+**What to expect.** A task whose outputs a `.gitattributes` converts, by line endings or a filter, or that are marked skip-worktree or assume-unchanged, can now end `DIFFERS` where it was stamped before. Have the task write the bytes a checkout writes, or take its outputs out of the conversion. An output whose filter is marked required and fails where `run --write` runs, as git-lfs does without its objects, now ends the command. `run --write` needs git 2.42 or later. No stamp goes stale: the format version did not rise.
 
 ### 2026-12-15: the example workflow refreshes the index before it runs tasks enforced
 
