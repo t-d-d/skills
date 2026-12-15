@@ -70,10 +70,12 @@ def main(args):
     try:
         with open(args[0]) as f:
             policy = json.load(f)
-        report = policy['report']
+        report = os.path.abspath(policy['report'])  # the task starts in the repo, before a refusal can come
         root = policy['root']
         rules = [(r['path'], r['rights']) for r in policy['rules']]
         for p, _ in rules:
+            if not isinstance(p, str):
+                raise TypeError(f'the rule path {p!r} is not a string')
             if '\0' in p or '..' in p.split('/'):
                 raise ValueError(f'the rule path {p!r} has a NUL or a .. in it')
     except (OSError, ValueError, KeyError, TypeError) as e:
