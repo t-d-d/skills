@@ -126,14 +126,15 @@ jobs:
         # The paths go to git through a file, read literally, so a name git
         # would read as a glob is that file alone, and any number fit. A
         # results file changes only with its stamp, so an unchanged .stamps
-        # means nothing to commit.
+        # means nothing to commit. --force adds a path the runner's own
+        # ignore rules hide: the script lists by the repo's .gitignore alone.
         run: |
           [ -d .stamps ] || exit 0
           paths="$(git rev-parse --absolute-git-dir)/stamp-paths"
           node "$STAMP" outputs --results --nul > "$paths"
           printf '.stamps\0' >> "$paths"
           export GIT_LITERAL_PATHSPECS=1
-          git add -A --pathspec-from-file="$paths" --pathspec-file-nul
+          git add -A --force --pathspec-from-file="$paths" --pathspec-file-nul
           if git diff --cached --quiet -- .stamps; then
             echo "No stamp changed."
             exit 0

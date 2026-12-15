@@ -656,6 +656,25 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     stale(repo, /changed\s+lib/);
   });
 
+  test('an untracked file in a submodule inside a submodule makes the stamp stale', () => {
+    const nest = tempDir('stamped-nest-');
+    initRepo(nest);
+    write(nest, 'n.txt', 'n\n');
+    git(nest, 'add', '-A');
+    git(nest, 'commit', '-q', '-m', 'nest');
+    const repo = withSubmodule({ run: 'true', inputs: ['lib'] });
+    const lib = join(repo, 'lib');
+    git(lib, 'config', 'user.name', 'someone');
+    git(lib, 'config', 'user.email', 'someone@example.com');
+    git(lib, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', nest, 'nest');
+    git(lib, 'commit', '-q', '-m', 'nest');
+    git(repo, 'add', 'lib');
+    git(repo, 'commit', '-q', '-m', 'lib with nest');
+    stamped(repo);
+    write(join(lib, 'nest'), 'untracked.txt', 'u\n');
+    stale(repo, /changed\s+lib/);
+  });
+
   test('a submodule not checked out is hashed by the commit git records', () => {
     const repo = withSubmodule(SUB);
     const copy = tempDir('stamped-clone-');

@@ -61,9 +61,12 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-15: files are counted by the repo's own ignore rules (format 13)
 
-**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
+**What changed.** The script lists the files it counts by the repo's `.gitignore` files alone. A file that only `.git/info/exclude` or a global `core.excludesFile` ignores now counts as an input, an output and a result, as it does on a machine without that rule, and the enforced run's policy treats it as a file git sees. A submodule's untracked files are listed the same way, and the example workflow's commit step adds what the script lists even where the runner ignores it. Before, a laptop with a global `*.log` rule and CI could disagree on which files a task read and wrote.
 
-**What a copy does.** Nothing. Where a file was kept out of the inputs only by `.git/info/exclude` or a global ignore, add it to the repo's `.gitignore` or exclude it with `!` in the task's globs.
+**What a copy does.**
+
+1. Find what `.git/info/exclude` or a global ignore keeps out of the repo and its `.gitignore` does not, such as `node_modules/`, `.venv/` or a build folder. Add it to `.gitignore`. Otherwise a glob that matches it now hashes the whole folder, and files pnpm or uv link from a store end `LINKED`.
+2. Take the new `assets/github-workflow.yml`, whose commit step runs `git add --force`, so an output or a result that the runner's own ignore rules hide is still committed.
 
 **What to expect.** Every stamp reads stale once, since the format version rose: run every task once, enforced, and commit the stamps, as the `stamp` job does on a pull request.
 
