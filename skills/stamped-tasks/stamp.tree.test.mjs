@@ -9,36 +9,65 @@ import { lib, tempDir, makeRepo, PASS, tree } from './stamp.helpers.mjs';
 // scratch takes, and the lines of the refusal log. stamp.helpers.mjs holds what the files share.
 
 describe('stamp.mjs: the folders scratch takes', () => {
-  test('a scratch glob takes a folder only when it takes everything under it', async () => {
+  test('P/** and P/ take the folder P and all under it, and a path named with no wildcard takes that path alone', async () => {
     const { scratchOf } = await lib();
     assert.equal(scratchOf(['tmp/**']).has('tmp'), true);
-    assert.equal(scratchOf(['tmp/*']).has('tmp'), false);
-    assert.equal(scratchOf(['tmp/*']).has('tmp/t1'), true);
-    assert.equal(scratchOf(['**/__pycache__/**']).has('pkg/__pycache__'), true);
-    assert.equal(scratchOf(['dist/**/*.js']).has('dist'), false);
+    assert.equal(scratchOf(['tmp/']).has('tmp'), true);
+    assert.equal(scratchOf(['tmp/**']).has('tmp/a/b'), true);
+    assert.equal(scratchOf(['tmp/**']).has('tmpx'), false);
+    assert.equal(scratchOf(['tmp/t1']).has('tmp/t1'), true);
+    assert.equal(scratchOf(['tmp/t1']).has('tmp'), false);
+    assert.equal(scratchOf(['tmp/t1']).has('tmp/t1/x'), false);
+    // P/** takes P only where P was a folder or was not there.
+    assert.equal(scratchOf(['tmp/**'], tree('tmp')).has('tmp'), false);
   });
 
-  test('a folder that held something the scratch globs leave out is not scratch', async () => {
+  test('a folder that held something no entry takes is not scratch', async () => {
     const { scratchOf } = await lib();
     const kept = tree('dist/keep/f.txt', 'dist/o.js');
-    const not = scratchOf(['dist/**', '!dist/keep/**'], kept);
-    assert.deepEqual(['dist', 'dist/keep', 'dist/keep/f.txt', 'dist/o.js', 'dist/new'].map((f) => not.has(f)), [false, false, false, true, true]);
-    const shallow = scratchOf(['build/*/*', 'tmp/**'], tree('build/top.txt', 'build/a/b'));
-    assert.deepEqual(['build', 'build/a', 'build/a/b'].map((f) => shallow.has(f)), [false, false, true]);
+    const not = scratchOf(['dist/o.js', 'dist/keep'], kept);
+    assert.deepEqual(['dist', 'dist/keep', 'dist/keep/f.txt', 'dist/o.js'].map((f) => not.has(f)), [false, false, false, true]);
   });
 
-  test('a scratch glob takes only what it matches, whatever a folder is called', async () => {
-    const { scratchOf } = await lib();
+  test('an entry takes only what it names, whatever a folder is called', async () => {
+    const { scratchOf, buildTask } = await lib();
     const before = tree('b.txt', 'vendor/x/f', 'third_party/x/f', 'third_party/y', 'tmp/a/b');
-    assert.equal(scratchOf(['**/x/**'], before).has('b.txt'), false);
-    assert.equal(scratchOf(['**/x/**'], before).has('vendor/x'), true);
     assert.equal(scratchOf(['third_party/x/**'], before).has('third_party'), false);
-    assert.equal(scratchOf(['*/*/**'], before).has('b.txt'), false);
-    assert.equal(scratchOf(['tmp/*/*'], tree('tmp/a/b')).has('tmp'), false);
-    const { buildTask } = await lib();
+    assert.equal(scratchOf(['third_party/x/**'], before).has('third_party/x'), true);
+    assert.equal(scratchOf(['third_party/x/**'], before).has('vendor/x'), false);
     assert.equal(scratchOf(buildTask('t', { run: 'x', inputs: ['a'], scratch: ['./out/**'] }).scratch).has('out/a'), true);
-    // The result file is scratch whatever a "!" pattern says.
-    assert.equal(scratchOf(['reports/**', '!reports/*.json'], before, ['reports/result.json']).has('reports/result.json'), true);
+    // A file the command's own output goes to is scratch with all under it.
+    assert.equal(scratchOf(['reports/x.json'], before, ['reports/result.json']).has('reports/result.json'), true);
+    assert.equal(scratchOf([], before, ['tmp']).has('tmp/a/b'), true);
+  });
+});
+
+describe('stamp.mjs: emptying scratch', () => {
+  test('emptyScratch removes a file scratch names by its name without listing a folder, and empties a P/** folder', async () => {
+    const { buildTask, emptyScratch } = await lib();
+    const root = realpathSync(tempDir('stamped-empty-'));
+    for (const f of ['report.txt', 'logs/run.log', 'logs/keep.log', 'tmp/a/b', 'tmp/v/.git/x', 'tmp/w/.git', 'logs/.git', 'node_modules/m/i.js', 'keep.txt']) {
+      mkdirSync(join(root, f, '..'), { recursive: true });
+      writeFileSync(join(root, f), 'x\n');
+    }
+    const task = buildTask('t', { run: 'x', inputs: ['a'], scratch: ['report.txt', 'logs/run.log', 'logs/.git', 'tmp/**', 'gone/**'] });
+    const fs = (await import('node:fs')).default;
+    const read = [];
+    const readdir = fs.readdirSync;
+    fs.readdirSync = (dir, ...rest) => {
+      read.push(dir.slice(root.length + 1));
+      return readdir(dir, ...rest);
+    };
+    try {
+      emptyScratch(root, task);
+    } finally {
+      fs.readdirSync = readdir;
+    }
+    assert.deepEqual(read.filter((d) => !(d === 'tmp' || d.startsWith('tmp/'))), []);
+    const left = (rel) => { try { return readdir(join(root, rel)).sort(); } catch { return null; } };
+    // A .git file or folder, a nested repo's or a submodule's, stays.
+    assert.deepEqual([left('.').sort(), left('logs'), left('tmp'), left('tmp/v'), left('tmp/v/.git'), left('tmp/w'), left('gone')],
+      [['gone', 'keep.txt', 'logs', 'node_modules', 'tmp'], ['.git', 'keep.log'], ['v', 'w'], ['.git'], ['x'], ['.git'], []]);
   });
 });
 
