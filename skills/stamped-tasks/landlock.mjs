@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matcher, wholeFolders as writableFolders } from './stamp.mjs';
+import { lstatIfThere, matcher, wholeFolders as writableFolders } from './stamp.mjs';
 
 /** The absolute path of landlock.py beside this file. */
 export const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'landlock.py');
@@ -85,7 +85,7 @@ function coveredFolders(globs) {
   return out;
 }
 
-const isFolder = (abs) => fs.lstatSync(abs, { throwIfNoEntry: false })?.isDirectory() ?? false;
+const isFolder = (abs) => lstatIfThere(abs)?.isDirectory() ?? false;
 
 /**
  * The policy landlock.py applies for `task` in the repo at `root`. `task` holds the globs as
@@ -124,7 +124,7 @@ export function buildPolicy(root0, task, { report }) {
   for (const p of writableFolders(writable)) {
     const abs = path.join(root, p);
     let have = abs;
-    while (!fs.lstatSync(have, { throwIfNoEntry: false })) have = path.dirname(have);
+    while (!lstatIfThere(have)) have = path.dirname(have);
     if (!isFolder(have) || !real(have)) continue;
     fs.mkdirSync(abs, { recursive: true }); // a rule needs the folder to exist
     writableDirs.push(p);
@@ -173,7 +173,7 @@ export function buildPolicy(root0, task, { report }) {
     start = i + 1;
     visible.add(f);
     if (skipped(f)) continue;
-    const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
+    const st = lstatIfThere(at(f));
     // A link gets no rule, so its target has to be declared itself. A folder git lists, such as
     // a nested repo, is walked below like an ignored one. A path whose folder is now a link
     // would land on the link's target.
@@ -215,7 +215,7 @@ export function buildPolicy(root0, task, { report }) {
       if (e.isSymbolicLink()) continue;
       if (!visible.has(f)) grant(f, true);
       if (ruled.has(f) || (!visible.has(f) && (inIgnored || ignoredFiles.has(f)))) continue;
-      const st = fs.lstatSync(at(f), { throwIfNoEntry: false });
+      const st = lstatIfThere(at(f));
       if (st && st.nlink > 1) linked.push(unescaped(f).toString('utf8'));
     }
   })('', false);
