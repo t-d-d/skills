@@ -24,5 +24,11 @@ Newest first.
 
 **What a copy does.**
 1. Where the repo's own text names the "Process" or "Patterns to detect and fix" section, point it at the skill as a whole, or at a rule by its number.
+2. Where the repo's own text relies on rule 7 or rule 26 to catch a word the rule no longer lists, add that word to the repo's own text.
 
-**What to expect.** The skill is about half as long. A rule cited by number means what it meant before.
+**What to expect.** The skill is about half as long, and the rule numbers are unchanged. Four rules catch less than before:
+
+- Rule 7 no longer lists "enduring", "garner", "interplay", "intricate" or "tapestry".
+- Rule 26 no longer lists "locus", "vantage", "bedrock", "modality", "gold-plating", "evacuate" or "endgame", and drops the replacement for each word.
+- Rule 22 covers praise and agreement openers, not sycophantic tone in general.
+- Rule 24 allows one hedge, "may", in place of the example of rewriting stacked hedges.
