@@ -1028,13 +1028,17 @@ export function putBack(root, store, name) {
     fs.rmSync(before, { recursive: true, force: true });
     return;
   }
-  const files = path.join(before, 'files');
-  const held = entriesUnder(files);
-  // A copy whose place cannot be looked at, as in a folder the task shut, exits 2 with the
-  // copies still held, and the next command puts them back.
-  for (const rel of held) lstatIfThere(join(root, rel), rel.toString('utf8'));
   for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
-  for (const rel of held) copyEntry(join(files, rel), join(root, rel), bytes(root));
+  const files = path.join(before, 'files');
+  for (const rel of entriesUnder(files)) {
+    try {
+      copyEntry(join(files, rel), join(root, rel), bytes(root));
+    } catch (e) {
+      // As in a folder the task shut. The copies stay held, and the next command puts them back.
+      if (e.code !== 'EACCES') throw e;
+      cannot('put back', rel.toString('utf8'), e);
+    }
+  }
   fs.rmSync(before, { recursive: true, force: true });
 }
 
@@ -1996,7 +2000,17 @@ function cli(root, argv) {
   // and enforced prints none: no stamp in .stamps vouches for what a failed build left.
   const outputs = (tasks, flags) => {
     const key = flags.has('--results') ? 'isResult' : 'isOutput';
-    const isOutput = tasks.filter(([name, task]) => verdict(stateOf(name, task)).code === 'fresh').map(([, task]) => task[key]);
+    const fresh = ([name, task]) => {
+      try {
+        return verdict(stateOf(name, task)).code === 'fresh';
+      } catch (e) {
+        // A task whose files cannot be looked at or read is not fresh, and the others still are.
+        if (!(e instanceof UsageError)) throw e;
+        console.error(`stamp: ${name}: ${e.message}`);
+        return false;
+      }
+    };
+    const isOutput = tasks.filter(fresh).map(([, task]) => task[key]);
     // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
     const paths = tree.files().filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
     const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
@@ -2011,7 +2025,7 @@ function cli(root, argv) {
     if (!straceAvailable(DISCOVER_STRACE)) die(`discover needs ${STRACE_NEEDED}, on Linux, and this machine lacks it`);
     const [[name, task]] = tasks;
     // A file the task matches that cannot be looked at ends the command here, before the task runs.
-    snapshot(root, task, process.env, tree);
+    const { files: declared } = snapshot(root, task, process.env, tree);
     console.log(`RUN      ${name}: ${task.run}  (discover: unenforced, and no stamp written)`);
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
     try {
@@ -2031,9 +2045,8 @@ function cli(root, argv) {
           const st = lstatOf(path.join(root, f));
           return st && !st.isDirectory();
         });
-        const snap = snapshot(root, task, process.env, tree);
         const isDeclared = (f) => task.isInput(f) || task.isCovered(f) || task.isScratch(f) || task.isOutput(f) || task.isResult(f);
-        for (const line of printDiscovery(name, files, isDeclared, Object.keys(snap.files))) console.log(line);
+        for (const line of printDiscovery(name, files, isDeclared, Object.keys(declared))) console.log(line);
       } finally {
         prep?.done();
         if (held) putBack(root, localStore(), name);

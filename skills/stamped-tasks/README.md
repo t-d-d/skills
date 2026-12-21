@@ -61,11 +61,11 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-21: a file in a folder that cannot be searched no longer counts as removed
 
-**What changed.** Where a file that a task's `inputs`, `outputs` or `results` match is in a folder that cannot be searched, the script exits 2 with a line that names the file and the error. Before, the file counted as deleted: `check` reported it as `removed`, and an unenforced `run` remembered a stamp that left it out. The line ends the command, so tasks listed after that one are not looked at or run. An enforced `run` ends with it too, where before it ended `UNLISTED`, and so does a run whose task shuts such a folder itself, where before it ended `UNSTABLE`, `STALE` or in a stack trace. `discover` looks at the task's files before it runs the task as well as after, so it runs each of the task's `tools` twice.
+**What changed.** Where a file git lists that a task's `inputs`, `outputs` or `results` match is in a folder that cannot be searched, the script exits 2 with a line that names the file and the error. Before, the file counted as deleted: `check` reported it as `removed`, and an unenforced `run` remembered a stamp that left it out. The line ends the command, so tasks listed after that one are not looked at or run. This holds for a run whose task exits 0 and leaves such a folder behind, which before could end `UNSTABLE` or `STAMPED`, and for an enforced `run` of a task that matches the file, which before ended `UNLISTED`. `outputs` alone goes on: it prints the line to stderr, and the paths of the other tasks. `discover` looks at the task's files before it runs the task, not after. Results that cannot be put back in a folder the task left so are named in the same way, where before the script stopped with a stack trace.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 
-**What to expect.** No stamp goes stale: the format version did not rise. A stamp written while a folder could not be searched left its files out, so it reads `STALE` once the folder is mended, as before.
+**What to expect.** No stamp goes stale: the format version did not rise. A stamp written while a folder could not be searched left its files out, so once the folder is mended it reads `STALE` for a missing input and `ALTERED` for a missing output or result, as before.
 
 ### 2026-12-15: the Landlock helper follows no link that appeared after the policy was built
 
