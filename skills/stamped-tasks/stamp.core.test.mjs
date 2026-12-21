@@ -771,6 +771,26 @@ describe('stamp.mjs: what a file, a tool and a submodule are hashed by', async (
     assert.doesNotMatch(r.out, /\n\s+at /);
   });
 
+  for (const key of ['inputs', 'outputs', 'results']) {
+    test(`a file "${key}" matches in a folder that cannot be searched ends each command with a line that names it`, {
+      skip: process.getuid?.() === 0 && 'root searches every folder',
+    }, () => {
+      const repo = makeRepo({ t: { run: 'touch ran', inputs: ['a.txt'], [key]: ['shut/**'] } }, { 'a.txt': 'a\n', 'shut/f.txt': 'f\n' });
+      chmodSync(join(repo, 'shut'), 0o600);
+      try {
+        for (const r of [stamp(repo, ['check']), stamp(repo, ['list']), runUnenforced(repo)]) {
+          assert.equal(r.status, 2, r.out);
+          assert.match(r.out, /^stamp: could not look at shut\/f\.txt: EACCES/m);
+          assert.doesNotMatch(r.out, /\n\s+at /);
+        }
+        assert.equal(existsSync(join(repo, 'ran')), false, 'the task ran');
+        assert.equal(hasStamp(repo, 't'), false);
+      } finally {
+        chmodSync(join(repo, 'shut'), 0o755);
+      }
+    });
+  }
+
   test('a changed file in a submodule that cannot be read ends check with a line that names it', {
     skip: process.getuid?.() === 0 && 'root reads a file whatever its mode',
   }, () => {

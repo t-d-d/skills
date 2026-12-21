@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   PASS, commitStamp, committedOf, enforceNeeds, git, hasCommitted, hasStamp, lib, localStore,
@@ -298,5 +298,50 @@ describe('stamp.mjs: results, where a run goes wrong', () => {
     const r = stamp(repo, ['audit']);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /ALTERED\s+t\s+\(not audited: the stamp does not match the outputs or results here\)/);
+  });
+});
+
+describe('stamp.mjs: a results or outputs folder that cannot be searched', () => {
+  const root = process.getuid?.() === 0 && 'root searches every folder';
+  const namesIt = (r, file) => {
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`^stamp: could not look at ${file}: EACCES`, 'm'));
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  };
+
+  test('a task that leaves its results folder so ends the run with a line that names the file, and the old results come back once it is mended', { skip: root }, () => {
+    const repo = makeRepo({ ev: { ...EVAL, run: 'mkdir -p rep && echo new > rep/score.txt && chmod 600 rep' } }, { 'rep/score.txt': 'old\n' });
+    try {
+      namesIt(runUnenforced(repo), 'rep/score.txt');
+      assert.equal(hasStamp(repo, 'ev'), false);
+    } finally {
+      chmodSync(join(repo, 'rep'), 0o755);
+    }
+    stamp(repo, ['check']);
+    assert.equal(body(repo, 'rep/score.txt'), 'old\n');
+  });
+
+  for (const key of ['outputs', 'results']) {
+    test(`discover names a file "${key}" names in one, and does not run the task`, { skip: skip || root }, () => {
+      const repo = makeRepo({ t: { run: 'touch ran', inputs: ['src/**'], [key]: ['shut/f.txt'] } }, { 'shut/f.txt': 'f\n' });
+      chmodSync(join(repo, 'shut'), 0o600);
+      try {
+        namesIt(stamp(repo, ['discover', 't']), 'shut/f.txt');
+        assert.equal(existsSync(join(repo, 'ran')), false, 'the task ran');
+      } finally {
+        chmodSync(join(repo, 'shut'), 0o755);
+      }
+    });
+  }
+
+  test('discover names a file "results" matches by a wildcard in one, and does not run the task', { skip: skip || root }, () => {
+    const repo = makeRepo({ t: { run: 'touch ran', inputs: ['src/**'], results: ['shut/**'] } }, { 'shut/f.txt': 'f\n' });
+    chmodSync(join(repo, 'shut'), 0o600);
+    try {
+      namesIt(stamp(repo, ['discover', 't']), 'shut/f.txt');
+      assert.equal(existsSync(join(repo, 'ran')), false, 'the task ran');
+    } finally {
+      chmodSync(join(repo, 'shut'), 0o755);
+    }
   });
 });

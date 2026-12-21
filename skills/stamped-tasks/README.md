@@ -59,6 +59,14 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
 
 The entries below "run enforces each task's globs (format 12)" were folded in from older sections of this README after that entry merged. A copy pinned at or after the commit that added this `## Changes` section, `91364356c432c7e3a3e93a9c9006ad1d274aa8d9`, already holds them: skip them. `git merge-base --is-ancestor 91364356c432 <pin>` exits 0 for such a pin.
 
+### 2026-12-21: a file in a folder that cannot be searched no longer counts as removed
+
+**What changed.** Where a file that a task's `inputs`, `outputs` or `results` match is in a folder that cannot be searched, the script exits 2 with a line that names the file and the error. Before, the file counted as deleted: `check` reported it as `removed`, and an unenforced `run` remembered a stamp that left it out. `discover` now stops before it runs the task, and a task that leaves its results folder so ends the run with the same line. Before, each could end in a stack trace. An enforced `run` of such a task ends with this line too, where before it ended `UNLISTED`.
+
+**What a copy does.** Nothing beyond taking the new scripts.
+
+**What to expect.** No stamp goes stale: the format version did not rise. A stamp written while a folder could not be searched left its files out, so it reads `STALE` once the folder is mended, as before.
+
 ### 2026-12-15: the Landlock helper follows no link that appeared after the policy was built
 
 **What changed.** `landlock.py` opens each path one part at a time, each from the folder before it. Where a folder in the repo became a link between building the policy and applying it, a rule through it grants nothing. Before, the rule landed on the link's target, so a task could read a file it never declared. Where a folder on the path from `/` to the repo became a link, the helper refuses to start, with `<folder>, on the path to the repo, is a link since the policy was built`. A rule path starting with `/` grants nothing where a folder on it is a link. A policy whose rule path has a NUL in it refuses to start too, where before it ended with a stack trace, and so does one whose rule path has a `..` in it, which before was read as the path it normalises to, one whose root is `/` or is not an absolute path with no `.` or `..` part, and one whose rights are not a list of names. `buildPolicy` writes none of these.

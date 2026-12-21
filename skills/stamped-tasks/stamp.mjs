@@ -496,7 +496,7 @@ export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
     const into = task.isOutput(f) ? outputs : task.isResult(f) ? results : task.isInput(f) ? files : null;
     if (!into) continue;
     // A tracked file whose folder is now a file is not there, as one deleted is not.
-    const st = lstatOf(abs);
+    const st = lstatIfThere(abs, f);
     let hash = null;
     if (st?.isFile()) {
       // Where git does not read the bit from the disk, it is the one git records.
@@ -797,7 +797,7 @@ function readOrGone(shown, read) {
 // Exits 2 where `shown` could not be looked at or read, saying why, as `EACCES: permission denied`.
 const cannot = (what, shown, e) => die(`could not ${what} ${shown}: ${e.message.split(',')[0]}. Make it readable and the folders above it searchable, or remove it, and run stamp again`);
 // What lstat says of a path, or undefined where it cannot be looked at for any reason, as
-// under a file. lstatIfThere above throws where the failure is not that nothing is there.
+// under a file. lstatIfThere above exits 2 where the failure is not that nothing is there.
 const lstatOf = (abs) => {
   try {
     return fs.lstatSync(abs);
@@ -900,7 +900,7 @@ function prepare(root, task) {
   const folders = [];
   const ready = (rel) => {
     const abs = path.join(root, rel);
-    if (lstatOf(abs)) return;
+    if (lstatIfThere(abs, rel)) return;
     const dirs = makeFolder(root, path.posix.dirname(rel));
     if (dirs === null) return;
     folders.push(...dirs);
@@ -941,11 +941,11 @@ function prepare(root, task) {
 // before it does anything else: it puts them back, except spent copies whose stamp reached
 // .stamps, which it drops.
 
-/** The files git sees that `isResult` matches and that are there, as repoFiles gives them. */
+/** The files git sees that `isResult` matches and that are there, as repoFiles gives them. One that cannot be looked at exits 2. */
 function resultFiles(root, isResult) {
   return repoFiles(root).filter((f) => {
     if (ALWAYS_IGNORED(f.path) || !isResult(f.path)) return false;
-    const st = lstatOf(f.abs);
+    const st = lstatIfThere(f.abs, f.path);
     return st !== undefined && !st.isDirectory();
   });
 }
