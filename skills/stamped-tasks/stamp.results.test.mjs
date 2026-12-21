@@ -2,11 +2,11 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   PASS, commitStamp, committedOf, enforceNeeds, git, hasCommitted, hasStamp, lib, localStore,
-  makeRepo, runUnenforced, stamp, stampOf, write,
+  makeRepo, runToStamps, runUnenforced, stamp, stampOf, write,
 } from './stamp.helpers.mjs';
 
 // The `results` key: files a run writes that the repo commits and whose bytes differ from run
@@ -299,4 +299,87 @@ describe('stamp.mjs: results, where a run goes wrong', () => {
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /ALTERED\s+t\s+\(not audited: the stamp does not match the outputs or results here\)/);
   });
+});
+
+describe('stamp.mjs: a folder a task matches that cannot be searched', () => {
+  const root = process.getuid?.() === 0 && 'root searches every folder';
+  const namesIt = (r, file, what = 'look at') => {
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`^stamp: could not ${what} ${file}: EACCES`, 'm'));
+    assert.doesNotMatch(r.out, /\n\s+at /);
+  };
+
+  test('a task that leaves its results folder so ends the run with a line that names the file, and the old results come back once it is mended', { skip: root }, () => {
+    const repo = makeRepo({ ev: { ...EVAL, run: 'mkdir -p rep && echo new > rep/score.txt && chmod 600 rep' } }, { 'rep/score.txt': 'old\n' });
+    try {
+      namesIt(runUnenforced(repo), 'rep/score.txt', 'put back');
+      assert.equal(hasStamp(repo, 'ev'), false);
+    } finally {
+      chmodSync(join(repo, 'rep'), 0o755);
+    }
+    stamp(repo, ['check']);
+    assert.equal(body(repo, 'rep/score.txt'), 'old\n');
+  });
+
+  test('a failing task that leaves its new results folder so still ends FAILED, and other tasks go on', { skip: root }, () => {
+    const repo = makeRepo({ ev: { ...EVAL, run: 'mkdir -p rep && echo new > rep/score.txt && chmod 600 rep; exit 3' }, u: PASS });
+    try {
+      const r = runUnenforced(repo);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /FAILED\s+ev\b/);
+      assert.match(r.out, /STAMPED\s+u\b/);
+      assert.equal(stamp(repo, ['check', 'u']).status, 0);
+    } finally {
+      chmodSync(join(repo, 'rep'), 0o755);
+    }
+  });
+
+  test('results a task swapped for a link into a folder that cannot be searched come back, and other tasks go on', { skip: root }, () => {
+    const repo = makeRepo({ ev: { ...EVAL, run: 'mkdir .git/far && chmod 600 .git/far && rm -rf rep && ln -s .git/far rep; exit 3' }, u: PASS }, { 'rep/score.txt': 'old\n' });
+    const r = runUnenforced(repo);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /FAILED\s+ev\b/);
+    assert.match(r.out, /STAMPED\s+u\b/);
+    assert.equal(body(repo, 'rep/score.txt'), 'old\n');
+  });
+
+  test('outputs says which task it cannot look at, and still prints the paths of the others', { skip: root }, () => {
+    const repo = makeRepo({ ev: { ...PASS, run: 'mkdir -p out && echo 1 > out/f', outputs: ['out/**'] }, b: { ...PASS, outputs: ['shut/**'] } }, { 'shut/f.txt': 'f\n' });
+    runToStamps(repo, ['ev']);
+    chmodSync(join(repo, 'shut'), 0o600);
+    try {
+      const r = stamp(repo, ['outputs']);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /^out\/f$/m);
+      assert.match(r.out, /^stamp: b: could not look at shut\/f\.txt: EACCES/m);
+    } finally {
+      chmodSync(join(repo, 'shut'), 0o755);
+    }
+  });
+
+  test('discover prints its report where the task itself shuts its outputs folder', { skip: skip || root }, () => {
+    const repo = makeRepo({ t: { run: 'cat src/a.txt extra.txt; mkdir -p shut; echo 1 > shut/f; chmod 600 shut', inputs: ['src/**'], outputs: ['shut/**'] } }, { 'extra.txt': 'x\n' });
+    try {
+      const r = stamp(repo, ['discover', 't']);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /read but not declared \(1\):\s+extra\.txt/);
+    } finally {
+      chmodSync(join(repo, 'shut'), 0o755);
+    }
+  });
+
+  for (const key of ['inputs', 'outputs', 'results']) {
+    for (const glob of ['shut/f.txt', 'shut/**']) {
+      test(`discover names a file "${key}" matches by ${glob} in one, and does not run the task`, { skip: skip || root }, () => {
+        const repo = makeRepo({ t: { run: 'touch ran', inputs: ['src/**'], [key]: [glob] } }, { 'shut/f.txt': 'f\n' });
+        chmodSync(join(repo, 'shut'), 0o600);
+        try {
+          namesIt(stamp(repo, ['discover', 't']), 'shut/f.txt');
+          assert.equal(existsSync(join(repo, 'ran')), false, 'the task ran');
+        } finally {
+          chmodSync(join(repo, 'shut'), 0o755);
+        }
+      });
+    }
+  }
 });

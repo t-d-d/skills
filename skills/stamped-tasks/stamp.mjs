@@ -496,7 +496,7 @@ export function snapshot(root, task, env = process.env, tree = new Tree(root)) {
     const into = task.isOutput(f) ? outputs : task.isResult(f) ? results : task.isInput(f) ? files : null;
     if (!into) continue;
     // A tracked file whose folder is now a file is not there, as one deleted is not.
-    const st = lstatOf(abs);
+    const st = lstatIfThere(abs, f);
     let hash = null;
     if (st?.isFile()) {
       // Where git does not read the bit from the disk, it is the one git records.
@@ -797,7 +797,7 @@ function readOrGone(shown, read) {
 // Exits 2 where `shown` could not be looked at or read, saying why, as `EACCES: permission denied`.
 const cannot = (what, shown, e) => die(`could not ${what} ${shown}: ${e.message.split(',')[0]}. Make it readable and the folders above it searchable, or remove it, and run stamp again`);
 // What lstat says of a path, or undefined where it cannot be looked at for any reason, as
-// under a file. lstatIfThere above throws where the failure is not that nothing is there.
+// under a file. lstatIfThere above exits 2 where the failure is not that nothing is there.
 const lstatOf = (abs) => {
   try {
     return fs.lstatSync(abs);
@@ -1030,7 +1030,15 @@ export function putBack(root, store, name) {
   }
   for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
   const files = path.join(before, 'files');
-  for (const rel of entriesUnder(files)) copyEntry(join(files, rel), join(root, rel), bytes(root));
+  for (const rel of entriesUnder(files)) {
+    try {
+      copyEntry(join(files, rel), join(root, rel), bytes(root));
+    } catch (e) {
+      // As in a folder the task shut. The copies stay held, and the next command puts them back.
+      if (e.code !== 'EACCES') throw e;
+      cannot('put back', rel.toString('utf8'), e);
+    }
+  }
   fs.rmSync(before, { recursive: true, force: true });
 }
 
@@ -1992,7 +2000,17 @@ function cli(root, argv) {
   // and enforced prints none: no stamp in .stamps vouches for what a failed build left.
   const outputs = (tasks, flags) => {
     const key = flags.has('--results') ? 'isResult' : 'isOutput';
-    const isOutput = tasks.filter(([name, task]) => verdict(stateOf(name, task)).code === 'fresh').map(([, task]) => task[key]);
+    const fresh = ([name, task]) => {
+      try {
+        return verdict(stateOf(name, task)).code === 'fresh';
+      } catch (e) {
+        // A task whose files cannot be looked at or read is not fresh, and the others still are.
+        if (!(e instanceof UsageError)) throw e;
+        console.error(`stamp: ${name}: ${e.message}`);
+        return false;
+      }
+    };
+    const isOutput = tasks.filter(fresh).map(([, task]) => task[key]);
     // A name is printed as git gives its bytes, so `git add` takes one that is not UTF-8.
     const paths = tree.files().filter((f) => !ALWAYS_IGNORED(f.path) && isOutput.some((m) => m(f.path)));
     const end = Buffer.from(flags.has('--nul') ? '\0' : '\n');
@@ -2006,6 +2024,8 @@ function cli(root, argv) {
   const discover = (tasks) => {
     if (!straceAvailable(DISCOVER_STRACE)) die(`discover needs ${STRACE_NEEDED}, on Linux, and this machine lacks it`);
     const [[name, task]] = tasks;
+    // A file the task matches that cannot be looked at ends the command here, before the task runs.
+    const { files: declared } = snapshot(root, task, process.env, tree);
     console.log(`RUN      ${name}: ${task.run}  (discover: unenforced, and no stamp written)`);
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
     try {
@@ -2025,9 +2045,8 @@ function cli(root, argv) {
           const st = lstatOf(path.join(root, f));
           return st && !st.isDirectory();
         });
-        const snap = snapshot(root, task, process.env, tree);
         const isDeclared = (f) => task.isInput(f) || task.isCovered(f) || task.isScratch(f) || task.isOutput(f) || task.isResult(f);
-        for (const line of printDiscovery(name, files, isDeclared, Object.keys(snap.files))) console.log(line);
+        for (const line of printDiscovery(name, files, isDeclared, Object.keys(declared))) console.log(line);
       } finally {
         prep?.done();
         if (held) putBack(root, localStore(), name);
