@@ -61,7 +61,7 @@ The entries below "run enforces each task's globs (format 12)" were folded in fr
 
 ### 2026-12-21: a file in a folder that cannot be searched no longer counts as removed
 
-**What changed.** Where a file that a task's `inputs`, `outputs` or `results` match is in a folder that cannot be searched, the script exits 2 with a line that names the file and the error. Before, the file counted as deleted: `check` reported it as `removed`, and an unenforced `run` remembered a stamp that left it out. `discover` now stops before it runs the task, and a task that leaves its results folder so ends the run with the same line. Before, each could end in a stack trace. An enforced `run` of such a task ends with this line too, where before it ended `UNLISTED`.
+**What changed.** Where a file that a task's `inputs`, `outputs` or `results` match is in a folder that cannot be searched, the script exits 2 with a line that names the file and the error. Before, the file counted as deleted: `check` reported it as `removed`, and an unenforced `run` remembered a stamp that left it out. The line ends the command, so tasks listed after that one are not looked at or run. An enforced `run` ends with it too, where before it ended `UNLISTED`, and so does a run whose task shuts such a folder itself, where before it ended `UNSTABLE`, `STALE` or in a stack trace. `discover` looks at the task's files before it runs the task as well as after, so it runs each of the task's `tools` twice.
 
 **What a copy does.** Nothing beyond taking the new scripts.
 

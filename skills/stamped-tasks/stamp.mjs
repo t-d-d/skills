@@ -900,7 +900,7 @@ function prepare(root, task) {
   const folders = [];
   const ready = (rel) => {
     const abs = path.join(root, rel);
-    if (lstatIfThere(abs, rel)) return;
+    if (lstatOf(abs)) return;
     const dirs = makeFolder(root, path.posix.dirname(rel));
     if (dirs === null) return;
     folders.push(...dirs);
@@ -941,11 +941,11 @@ function prepare(root, task) {
 // before it does anything else: it puts them back, except spent copies whose stamp reached
 // .stamps, which it drops.
 
-/** The files git sees that `isResult` matches and that are there, as repoFiles gives them. One that cannot be looked at exits 2. */
+/** The files git sees that `isResult` matches and that are there, as repoFiles gives them. */
 function resultFiles(root, isResult) {
   return repoFiles(root).filter((f) => {
     if (ALWAYS_IGNORED(f.path) || !isResult(f.path)) return false;
-    const st = lstatIfThere(f.abs, f.path);
+    const st = lstatOf(f.abs);
     return st !== undefined && !st.isDirectory();
   });
 }
@@ -1028,9 +1028,13 @@ export function putBack(root, store, name) {
     fs.rmSync(before, { recursive: true, force: true });
     return;
   }
-  for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
   const files = path.join(before, 'files');
-  for (const rel of entriesUnder(files)) copyEntry(join(files, rel), join(root, rel), bytes(root));
+  const held = entriesUnder(files);
+  // A copy whose place cannot be looked at, as in a folder the task shut, exits 2 with the
+  // copies still held, and the next command puts them back.
+  for (const rel of held) lstatIfThere(join(root, rel), rel.toString('utf8'));
+  for (const f of resultFiles(root, matcher(globs))) fs.unlinkSync(f.abs);
+  for (const rel of held) copyEntry(join(files, rel), join(root, rel), bytes(root));
   fs.rmSync(before, { recursive: true, force: true });
 }
 
@@ -2006,6 +2010,8 @@ function cli(root, argv) {
   const discover = (tasks) => {
     if (!straceAvailable(DISCOVER_STRACE)) die(`discover needs ${STRACE_NEEDED}, on Linux, and this machine lacks it`);
     const [[name, task]] = tasks;
+    // A file the task matches that cannot be looked at ends the command here, before the task runs.
+    snapshot(root, task, process.env, tree);
     console.log(`RUN      ${name}: ${task.run}  (discover: unenforced, and no stamp written)`);
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-')));
     try {
