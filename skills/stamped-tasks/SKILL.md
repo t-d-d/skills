@@ -215,6 +215,27 @@ Things to tell the user when wiring this up:
 - **Pushes with the default token do not trigger workflows.** The stamp commit would land on the PR with no checks against it. The example workflow takes an optional `STAMP_PUSH_TOKEN` secret (GitHub App token or fine-grained PAT) so the push triggers a normal rerun, which finds everything fresh and commits nothing.
 - **Self-hosted runners** need a kernel with Landlock ABI 2 or later, python3, and ptrace permitted in the container for `strace` to work. Verify with a one-task run before relying on it.
 
+## Who can trust a stamp
+
+Tell the user this when wiring the tier up. A stamp makes three claims, and each rests on something different:
+
+| Claim | Rests on |
+|---|---|
+| Every repo file the task read is one its globs declare | The kernel, on each enforced run |
+| The task ran and passed on those inputs | Whoever wrote the file in `.stamps` |
+| A rerun would pass again | `audit` |
+
+The second is the weak one, and the first leans on it, since `"enforced": true` can be typed too. A changed task or glob shows in review, and a forged stamp looks like any other. § Where stamps live gives three ways to hold it:
+
+- **Development machines write stamps.** Nothing checks one before the merge, and `audit` reruns it that night.
+- **CI writes them, with no key.** Each changed input gets a CI run before the merge, and a stamp committed by hand is taken as CI's.
+- **CI writes and signs them.** A stamp CI did not sign is rerun before the merge. That stops a mistake, a conflict resolved by hand and an agent's shortcut.
+
+None stops a person who can push a branch and means to forge. The `stamp` job runs the branch's own workflow, script and task, so that person can read the key, or have CI sign what they like. A signature says the stamp was written with the key, not that the run was honest. Running the workflow and the script from main, and signing in a job that runs no code from the branch, would leave the task as the only way in, and review reads the task. The skill does not do that yet. The signature is in the stamp and not on the commit, so it survives a squash or rebase merge.
+
+- **Enough** where everyone whose stamps reach main is trusted not to forge, and the faults to catch are mistakes and shortcuts. With no key that takes in the author of a fork's pull request. A wrong stamp can sit on main until the next `audit`, so where a release must not ship on one, run `audit` before the release.
+- **Not enough** where one of them may forge on purpose, or where a pass must stand as evidence to someone outside the team. Run such a check as an ordinary required step on every pull request, and stamp nothing.
+
 ## Concurrent PRs
 
 This is the main operational cost of keeping results in git, so explain it when setting the tier up.
