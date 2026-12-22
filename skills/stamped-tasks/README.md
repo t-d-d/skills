@@ -47,6 +47,15 @@ When it adds a slow check or a slow build whose outputs are committed, when `sta
   Slow checks and committed build outputs are stamped. Before adding one, or when a stamp is stale, run the `stamped-tasks` skill.
   ```
 
+## Who it suits
+
+The kernel proves a stamp's hash covers what the task read. Nothing proves the run happened: a stamp is a file, and a forged one looks like any other in review.
+
+- **It suits** a repo where everyone who can push is trusted not to forge. A key in CI then stops a stamp written by mistake or as a shortcut, and the nightly `audit` reruns the rest.
+- **It does not suit** a repo where someone who can push may forge on purpose, or where a pass must stand as evidence to someone outside the team. CI runs the branch's own workflow, script and task, so a signature says where a stamp was made, not that the run was honest. Run such a check on every pull request, unstamped.
+
+The skill's "Who can trust a stamp" has the detail.
+
 ## What it cannot see
 
 - **What enforcement does not see.** The skill's "What enforcement does not see" lists it: folder listings, content read through git, a daemon started before the run, a second mount of the repo, among others.
