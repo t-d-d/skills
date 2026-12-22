@@ -231,7 +231,7 @@ The second is the weak one. A changed task or glob shows in review, and a forged
 - **CI writes them, with no key.** Each changed input gets a CI run before the merge, and a stamp committed by hand is taken as CI's.
 - **CI writes and signs them.** A stamp CI did not sign is rerun before the merge. That stops a mistake, a conflict resolved by hand and an agent's shortcut.
 
-None stops a person who can push a branch and means to forge. The `stamp` job runs the branch's own workflow, script and task, so that person can read the key, or have CI sign what they like. A signature says where a stamp was made, not that the run was honest. It is in the stamp and not on the commit, so it survives a squash or rebase merge.
+None stops a person who can push a branch and means to forge. The `stamp` job runs the branch's own workflow, script and task, so that person can read the key, or have CI sign what they like. A signature says where a stamp was made, not that the run was honest. Running the workflow and the script from main, and not from the branch, would close this, and the skill does not do it yet. The signature is in the stamp and not on the commit, so it survives a squash or rebase merge.
 
 - **Enough** where everyone who can push is trusted not to forge, and the faults to catch are mistakes and shortcuts. A wrong stamp can sit on main until the next `audit`, so where a release must not ship on one, run `audit` before the release.
 - **Not enough** where someone who can push may forge on purpose, or where a pass must stand as evidence to someone outside the team. Run such a check as an ordinary required step on every pull request, and stamp nothing.
